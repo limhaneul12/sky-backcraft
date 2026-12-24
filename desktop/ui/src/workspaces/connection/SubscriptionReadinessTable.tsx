@@ -1,7 +1,7 @@
 import type { RealtimeSubscriptionReadiness } from '@/lib/contracts';
 import { formatClock, formatUtcDetail } from '@/lib/decimal';
 import { StatusBadge } from '@/components/ui/StatusBadge';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { formatAgeFromUtc } from './format';
 
 export function SubscriptionReadinessTable({

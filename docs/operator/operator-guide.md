@@ -51,10 +51,11 @@ running.
 
 ## Request files
 
-`collect`, `plan`, `job`, `job-control`, `evidence-register`, `policy-write`,
-`policy-query` and `history-query` accept JSON or TOML with `--request`. Files are
-limited to 256 KiB. A `.toml` suffix selects TOML; other suffixes are parsed as JSON.
-Unknown fields are rejected by the typed request contracts.
+CLI tool calls (`backcraft call <tool> --request <file | ->`) and offline
+commands (`preflight`, `daily-debrief`, `daily-debrief-receipt`) accept JSON or
+TOML with `--request`. Files are limited to 256 KiB. A `.toml` suffix selects
+TOML; other suffixes are parsed as JSON. Unknown fields are rejected by the
+typed request contracts.
 
 Minimal collection JSON:
 
@@ -80,84 +81,41 @@ excess of 3,600 seconds rather than rounding the excess to one day.
 
 ## Direct commands
 
-### Probe
+### Probe (stateless)
 
 ```sh
 cargo run -p backcraft-cli -- probe \
   --market KRW-BTC \
   --interval h1 \
-  --count 2 \
-  --data-root data
+  --count 2
 ```
 
 `count` is `1..=199`. The client reserves one upstream row so a forming candle can be
-removed within Upbit's 200-row maximum. `--no-save` disables database/raw publication;
-otherwise the complete bounded response is stored before HTTP or payload rejection.
+removed within Upbit's 200-row maximum. `probe` is stateless and never opens SQLite
+storage (use `backcraft call probe_upbit` to persist a probe through the running server).
 
-### Collect
+### Research, planning, policy and job calls (`backcraft call`)
+
+Direct-open offline DB subcommands (`collect`, `plan`, `job`, `job-control`,
+`evidence-register`, `policy-write`, `policy-query`, `history-query`, `derive-dataset`,
+`research-suite`, `collection-schedule`, `storage-maintenance`, `reseed-policies`) and
+`EvidenceSnapshot` authoring have been retired. Invoke all research, policy, planning,
+collection, paper and maintenance tools through the running server's loopback CLI
+endpoint (`<data-root>/.cli-endpoint.json`):
 
 ```sh
-cargo run -p backcraft-cli -- collect \
-  --request requests/collect.json \
-  --data-root data
+backcraft tools
+backcraft tool-schema <tool> [--action <name>]
+backcraft call <tool> --request <file | ->
 ```
 
-Collection pages backward with an exclusive `to` cursor, persists raw bytes before
-page/database references, commits checkpoints, normalizes/deduplicates rows, records
-quality findings and freezes an immutable dataset. A `BLOCKED_DATA` dataset is stored
-for inspection and the command exits with a typed data-gap error.
+Policies are user-authored finite `RULES` JSON DSL lineages with family `OTHER`.
+Built-in seeded strategies have been retired.
 
-### Derive a dataset
+Create the runnable custom EMA-cross policy example via `backcraft call policy_write`:
 
 ```sh
-cargo run -p backcraft-cli -- derive-dataset \
-  --source <dataset-id> \
-  --interval h4 \
-  --data-root data
-```
-
-The target is `h1`, `h4` or `d1`. The source dataset is loaded by typed ID, resampled
-deterministically from its observations and persisted with the source ID, derivation
-version and constituent provenance. The command does not fetch replacement data.
-
-### Register Evidence
-
-```sh
-cargo run -p backcraft-cli -- evidence-register \
-  --request requests/evidence.json \
-  --data-root data
-```
-
-The request must set `public_non_sensitive_ack=true`. Each version carries its body,
-body hash, scope, timing, provenance, mapping version and weight multiplier. The tool
-does not fetch, summarize or infer Evidence. A declared latest version does not become
-historical point-in-time proof.
-
-### Freeze a plan
-
-```sh
-cargo run -p backcraft-cli -- plan \
-  --request requests/plan.json \
-  --data-root data
-```
-
-The request is a `PlanRequest` containing a caller-owned `request_id` and a complete
-`ExperimentSpec`. Planning validates every material assumption, loads immutable
-datasets/Evidence, calculates admissions and freezes config/input digests. It does not
-collect missing data, invent Evidence, adjust fees, shorten warmup or optimize strategy
-parameters.
-
-### Author and revise policies
-
-Opening a data root seeds editable built-in policies for S1-S5, Buy-and-Hold and the
-S1 coverage control. Their stable policy IDs are `builtin-s1`, `builtin-s2`,
-`builtin-s3`, `builtin-s4`, `builtin-s5`, `builtin-buy-and-hold` and
-`builtin-s1-coverage-control`. A user-created rules policy has family `OTHER`.
-
-Create the runnable custom EMA-cross policy example:
-
-```sh
-cargo run -p backcraft-cli -- policy-write \
+backcraft call policy_write \
   --request docs/operator/examples/policy-create-custom.json \
   --data-root data
 ```
@@ -207,9 +165,8 @@ Revisions use compare-and-set against the current head. Copy the exact definitio
 }
 ```
 
-A stale parent fails with `CONFLICT`; no earlier revision is overwritten. Built-in
-families remain S1-S5/comparison metadata across revisions, while a custom `RULES`
-policy remains family `OTHER`. Family is not revision identity and does not select a
+A stale parent fails with `CONFLICT`; no earlier revision is overwritten. Custom `RULES`
+policies keep family `OTHER`. Family is not revision identity and does not select a
 mutable implementation.
 
 The rules language is a finite typed JSON tree, not arbitrary code. It supports the
@@ -221,16 +178,16 @@ access, dynamic SQL or shell execution. Definitions are capped at 64 KiB, 128 AS
 nodes, depth 12, 16 indicators, 16 rules, eight states, 5,000 bars per window and
 20,000 aggregate window slots.
 
-### Freeze a policy-based v2 plan
+### Freeze a policy-based v3 plan
 
-Experiment schema `2.0` uses exact policy revisions instead of legacy strategy bodies:
+Experiment schema `3.0` uses exact policy revisions with declared policy warm-up:
 
 ```json
 {
   "request_id": "plan-policy-example-001",
   "spec": {
-    "schema_version": "2.0",
-    "strategies": [],
+    "schema_version": "3.0",
+    "causal_execution": "DECLARED_POLICY_WARMUP",
     "policy_selections": [
       {
         "policy_id": "<policy-id>",
@@ -244,8 +201,9 @@ Experiment schema `2.0` uses exact policy revisions instead of legacy strategy b
 ```
 
 Replace the placeholders with a returned reference and retain every other explicit
-`ExperimentSpec` field shown by the normal plan request. Version `2.0` requires
-`strategies=[]`; version `1.0` requires no `policy_selections`. Planning loads each
+`ExperimentSpec` field shown by the normal plan request. Version `3.0` requires
+`causal_execution="DECLARED_POLICY_WARMUP"`; version `2.0` omits `causal_execution`.
+Planning loads each
 exact revision, rejects a missing or changed digest, preserves selection order, embeds
 the complete immutable definitions in `ResolvedPlan.policy_revisions`, and writes the
 same reference into every corresponding model admission. A later policy edit cannot
@@ -272,7 +230,7 @@ request ID, kind, current status, attempt count and current attempt ID. Continue
 the returned `next_cursor`; limits are `1..=100` and truncation is explicit.
 
 Policy authoring (`policy_write`) and the read-only `policy_query` and
-`history_query` are CLI-only tools (not on the Local or OAuth MCP): invoke them with
+`history_query` are CLI-only tools (not on Local or Trading MCP): invoke them with
 `backcraft call <tool>`. Policy-based runs use the
 normal frozen-plan, durable-job and result/export paths.
 
@@ -435,12 +393,15 @@ cargo run -p backcraft-cli -- mcp-serve \
   --data-root data
 ```
 
-There is no unauthenticated public mode: binding beyond loopback requires an authentication
-mode such as OAuth (`--oauth --public-url`), and Local `/mcp` is loopback-only.
+All listeners are strictly loopback-only (`127.0.0.1`); public domain exposure,
+Cloudflare Tunnel and browser OAuth 2.1 have been removed. Passing `--trading-mcp`
+publishes `<data-root>/.mcp-endpoint.json` (`0600`) with rotating `read_token` and
+`control_token` for `backcraft mcp-stdio --role <read|control>`.
 
-Endpoint rule: MCP = grant-gated live/account/automation/realtime-private tools
-only; everything else is CLI. OAuth with remote trading lists exactly these 14
-tools; OAuth without it and Local list `realtime_status` only. The 14 are: `live_status`,
+Endpoint rule: MCP = local-trading-role live/account/automation/realtime-private
+tools only; everything else is CLI. Loopback Trading MCP (`--trading-mcp`) lists
+exactly these 14 tools; Local `/mcp` without `--trading-mcp` lists `realtime_status`
+only. The 14 are: `live_status`,
 `portfolio_overview`, `realtime_status`, `trading_control`, `live_order_control`, `automation_session_query`,
 `automation_session_write`, `automation_adoption_write`,
 `automation_capital_write`, `upbit_account_balances`, `upbit_order_chance`,
@@ -478,12 +439,13 @@ exposed. The authoring, sweep, paper-write, and maintenance tools
 `paper_review_query`, `paper_session_write`, `plan_backtest`, `policy_write`,
 `portfolio_backtest`, `preflight_backtest`, `research_suite`,
 `resource_delete_preview`, `resource_hard_delete`, `storage_maintenance`) are
-served on Desktop and the loopback CLI endpoint, not on Local or OAuth MCP. Private Upbit read (`automation_session_query`, including `approval_check`/
+served on Desktop and the loopback CLI endpoint, not on Local or Trading MCP. Private Upbit read (`automation_session_query`, including `approval_check`/
 `adoption_policy`/`account_capital_cap`/`session_capital`; `live_status`;
 `portfolio_overview`) and trading control
 tools (`automation_session_write`, `automation_adoption_write`,
 `automation_capital_write`, `trading_control`, `live_order_control`) require
-Desktop authority or explicit OAuth trading scopes as documented in
+Desktop authority or local Trading MCP roles (`--role read` / `--role control`;
+`live_order_control(enable)` is Desktop-only) as documented in
 [live-trading-mcp.md](../mcp_guide/live-trading-mcp.md). The CLI lane does not serve these
 tools or `realtime_status` (it has no private trading access), so they are not in
 `backcraft tools`.
@@ -530,7 +492,7 @@ not full durable-job, accounting, export or public-client E2E proof.
 ### HTTPS trust boundary
 
 - RMCP enables `reqwest-tls-no-provider`; the application owns provider installation.
-- Rustls `0.23.45` is direct, with default features disabled and only `ring`, `std`
+- Rustls `0.23.47` is direct, with default features disabled and only `ring`, `std`
   and `tls12` enabled.
 - Both pinned Reqwest versions use the same Ring provider.
 - RMCP HTTPS uses `rustls-platform-verifier 0.7.0`. The lock includes trust backends

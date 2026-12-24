@@ -6,8 +6,9 @@
 
 use backcraft_contracts::{
     CandleInterval, CandleRecord, LabError, MAX_INSTRUMENT_QUERY_MARKETS, MAX_ORDERBOOK_UNITS,
-    MAX_TRADE_LIMIT, MarketDataOrigin, MarketId, OrderbookSnapshot, ProbeCount, TradeTick,
-    UpbitInstrumentRule, UpbitKrwMarketEntry, UtcTimestamp,
+    MAX_TICKER_QUERY_MARKETS, MAX_TRADE_LIMIT, MarketDataOrigin, MarketId, OrderbookSnapshot,
+    ProbeCount, TradeTick, UpbitInstrumentRule, UpbitKrwMarketEntry, UpbitTickerSnapshot,
+    UtcTimestamp,
 };
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -17,8 +18,11 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+#[cfg(test)]
 use crate::upbit_candles::decode_candles;
-use crate::upbit_catalog::{decode_orderbook_instruments, parse_krw_market_catalog_details};
+use crate::upbit_catalog::{
+    decode_krw_tickers, decode_orderbook_instruments, parse_krw_market_catalog_details,
+};
 use crate::upbit_microstructure::{decode_orderbooks, decode_trade_ticks};
 
 pub const UPBIT_PUBLIC_BASE: &str = "https://api.upbit.com";
@@ -443,6 +447,47 @@ impl UpbitClient {
         Ok((entries, observed_at))
     }
 
+    /// Fetch exact-Decimal 24h ticker snapshots (`GET /v1/ticker?markets=...`)
+    /// for unique `KRW` markets in bounded chunks of at most 100 markets per
+    /// paced request.
+    ///
+    /// # Errors
+    /// Rejects empty or duplicate market lists and propagates HTTP/transport/decode errors.
+    pub async fn fetch_krw_tickers(
+        &self,
+        markets: &[MarketId],
+    ) -> Result<(Vec<UpbitTickerSnapshot>, UtcTimestamp), LabError> {
+        if markets.is_empty() {
+            return Err(LabError::InvalidConfig(
+                "ticker request requires at least one KRW market".into(),
+            ));
+        }
+        let mut unique = BTreeSet::new();
+        for market in markets {
+            let code = market.code();
+            if !unique.insert(code.clone()) {
+                return Err(LabError::InvalidConfig(format!(
+                    "duplicate market in ticker request: {code}"
+                )));
+            }
+        }
+        let mut all = Vec::with_capacity(markets.len());
+        let mut last_observed = UtcTimestamp::now();
+        for chunk in markets.chunks(MAX_TICKER_QUERY_MARKETS) {
+            let query = chunk
+                .iter()
+                .map(MarketId::code)
+                .collect::<Vec<_>>()
+                .join(",");
+            let url = format!("{}/v1/ticker?markets={query}", self.base_url);
+            let (body, observed_at) = self.fetch_public_paced_json(&url, "ticker").await?;
+            last_observed = observed_at;
+            all.extend(decode_krw_tickers(&body, observed_at)?);
+        }
+        all.sort_by_key(|snapshot| snapshot.market.code());
+        Ok((all, last_observed))
+    }
+
     /// Fetch exact-Decimal orderbook instrument rules
     /// (`GET /v1/orderbook/instruments?markets=...`) for `1..=30` unique `KRW`
     /// markets, sharing the process-wide `next_probe` pacing gate and
@@ -717,22 +762,6 @@ pub fn validate_continuity(
         }
     }
     Ok(())
-}
-
-/// Pure parse + time normalization. `fetched_at` decides completeness:
-/// candle `[t, t+step)` is completed iff `t+step <= fetched_at`.
-///
-/// # Errors
-///
-/// [`LabError::ContractParse`] on malformed JSON, mismatched market codes or
-/// out-of-contract numeric literals.
-pub fn parse_candle_bytes(
-    raw: &[u8],
-    market: &MarketId,
-    interval: CandleInterval,
-    fetched_at: UtcTimestamp,
-) -> Result<Vec<CandleRecord>, LabError> {
-    decode_candles(raw, market, interval, fetched_at)
 }
 
 #[cfg(test)]

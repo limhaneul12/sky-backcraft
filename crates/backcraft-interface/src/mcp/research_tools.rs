@@ -12,7 +12,7 @@ use crate::contracts::{
     CandleInterval, CandleObservation, CollectRequest, ContentHash, DatasetId, DatasetManifest,
     DatasetStatus, HistoryQuery, JobControl, JobPayload, JobSubmission, LabError, MarketDataOrigin,
     MarketId, PlanRequest, PolicyQuery, PolicyWrite, ProbeCount, QualityKind, QualitySeverity,
-    RunRequest, UtcRange, UtcTimestamp, page_cursor,
+    RunRequest, UtcRange, UtcTimestamp,
 };
 use rmcp::{
     ErrorData as McpError,
@@ -68,8 +68,6 @@ pub struct DatasetQueryParams {
     pub dataset_id: Option<DatasetId>,
     /// The previous answer's `next_cursor`, unchanged; absent for the first page.
     pub cursor: Option<u64>,
-    /// Deprecated name of `cursor`; send one of them, not both.
-    pub offset: Option<u64>,
     /// Page size; 50 when omitted.
     #[serde(default = "crate::contracts::default_page_limit")]
     pub limit: u32,
@@ -221,10 +219,9 @@ impl LabMcpService {
     )]
     async fn dataset_query(&self, arguments: JsonObject) -> Result<CallToolResult, McpError> {
         let params: DatasetQueryParams = parse_arguments("dataset_query", arguments)?;
-        validate_page_limit(params.limit).map_err(|error| invalid_params(&error))?;
-        let offset = page_cursor(params.cursor, params.offset, "offset")
-            .map_err(|error| invalid_params(&error))?
-            .unwrap_or(0);
+        crate::contracts::validate_page_limit(params.limit, MAX_DATASET_PAGE_RECORDS)
+            .map_err(|error| invalid_params(&error))?;
+        let offset = params.cursor.unwrap_or(0);
         let result = match params.action {
             DatasetQueryAction::List => {
                 if params.dataset_id.is_some() {
@@ -324,13 +321,14 @@ impl LabMcpService {
                 run_id,
                 kind,
                 cursor,
-                offset,
                 limit,
             } => {
-                validate_portfolio_page_limit(limit).map_err(|error| invalid_params(&error))?;
-                let offset = page_cursor(cursor, offset, "offset")
-                    .map_err(|error| invalid_params(&error))?
-                    .unwrap_or(0);
+                crate::contracts::validate_page_limit(
+                    limit,
+                    crate::contracts::MAX_PORTFOLIO_PROJECTION_PAGE,
+                )
+                .map_err(|error| invalid_params(&error))?;
+                let offset = cursor.unwrap_or(0);
                 result_or_error(
                     self.database
                         .call("portfolio_facts", move |store| {
@@ -339,15 +337,13 @@ impl LabMcpService {
                         .await,
                 )
             }
-            crate::contracts::PortfolioAction::List {
-                cursor,
-                offset,
-                limit,
-            } => {
-                validate_portfolio_page_limit(limit).map_err(|error| invalid_params(&error))?;
-                let offset = page_cursor(cursor, offset, "offset")
-                    .map_err(|error| invalid_params(&error))?
-                    .unwrap_or(0);
+            crate::contracts::PortfolioAction::List { cursor, limit } => {
+                crate::contracts::validate_page_limit(
+                    limit,
+                    crate::contracts::MAX_PORTFOLIO_PROJECTION_PAGE,
+                )
+                .map_err(|error| invalid_params(&error))?;
+                let offset = cursor.unwrap_or(0);
                 result_or_error(
                     self.database
                         .call("portfolio_list", move |store| {
@@ -390,17 +386,17 @@ impl LabMcpService {
         let result = match write {
             PolicyWrite::Sweep {
                 request_id,
-                family,
-                template,
+                rules_template,
+                decision_interval,
                 mode,
                 research,
             } => {
                 self.database
-                    .call("mcp_policy_sweep", move |store| {
-                        Ok(serde_json::to_value(store.sweep_policy(
+                    .call("mcp_policy_rules_sweep", move |store| {
+                        Ok(serde_json::to_value(store.sweep_rules_policy(
                             &request_id,
-                            family,
-                            &template,
+                            &rules_template,
+                            decision_interval,
                             &mode,
                             research.as_ref(),
                             now,
@@ -409,16 +405,22 @@ impl LabMcpService {
                     .await
             }
             PolicyWrite::Preflight {
-                family,
-                template,
+                rules_template,
+                decision_interval,
                 mode,
                 research,
                 ..
-            } => crate::contracts::preflight_parameter_sweep(
-                family,
-                &template,
+            } => crate::contracts::preflight_rules_parameter_sweep(
+                &rules_template,
                 &mode,
                 research.as_ref(),
+                |spec| {
+                    backcraft_engine::policy_compiler::compile_compact_policy(
+                        spec,
+                        decision_interval,
+                    )
+                    .map(|report| report.definition)
+                },
             )
             .and_then(|report| serde_json::to_value(report).map_err(LabError::from)),
             PolicyWrite::CompilePreview {
@@ -456,12 +458,7 @@ impl LabMcpService {
         let result = self
             .database
             .call("mcp_policy_query", move |store| match query {
-                PolicyQuery::List {
-                    cursor,
-                    after_policy_id,
-                    limit,
-                } => {
-                    let cursor = page_cursor(cursor, after_policy_id, "after_policy_id")?;
+                PolicyQuery::List { cursor, limit } => {
                     serde_json::to_value(store.list_policies(cursor.as_ref(), limit)?)
                         .map_err(Into::into)
                 }
@@ -472,14 +469,9 @@ impl LabMcpService {
                 PolicyQuery::History {
                     policy_id,
                     cursor,
-                    before_revision_number,
                     limit,
-                } => {
-                    let cursor =
-                        page_cursor(cursor, before_revision_number, "before_revision_number")?;
-                    serde_json::to_value(store.policy_history(&policy_id, cursor, limit)?)
-                        .map_err(Into::into)
-                }
+                } => serde_json::to_value(store.policy_history(&policy_id, cursor, limit)?)
+                    .map_err(Into::into),
                 PolicyQuery::Runs {
                     reference,
                     cursor,
@@ -649,21 +641,12 @@ impl LabMcpService {
     }
 }
 
-/// Portfolio fact and run pages share the projection page cap.
-pub(super) fn validate_portfolio_page_limit(limit: u32) -> Result<(), LabError> {
-    crate::contracts::validate_page_limit(limit, crate::contracts::MAX_PORTFOLIO_PROJECTION_PAGE)
-}
-
 fn required_dataset_id(id: Option<DatasetId>, action: &str) -> Result<DatasetId, McpError> {
     id.ok_or_else(|| {
         invalid_params(&LabError::InvalidConfig(format!(
             "dataset {action} requires dataset_id"
         )))
     })
-}
-
-fn validate_page_limit(limit: u32) -> Result<(), LabError> {
-    crate::contracts::validate_page_limit(limit, MAX_DATASET_PAGE_RECORDS)
 }
 
 fn validate_policy_query(query: &PolicyQuery) -> Result<(), LabError> {

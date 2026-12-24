@@ -17,8 +17,9 @@ pub mod reproduction;
 const REVIEW_FILE: &str = "review.json";
 const LEDGER_FILE: &str = "ledger.json.gz";
 const MANIFEST_FILE: &str = "manifest.json";
-/// V5 reviews name the policy rule that fired each episode exit.
-const EXPORT_SCHEMA_VERSION: &str = "backcraft-export-v5";
+/// V6 removes retired research-evidence fields from exports and reviews.
+const EXPORT_SCHEMA_VERSION: &str = "backcraft-export-v6";
+const LEGACY_EXPORT_SCHEMA_V5: &str = "backcraft-export-v5";
 const LEGACY_EXPORT_SCHEMA_V4: &str = "spot-lab-export-v4";
 const LEGACY_EXPORT_SCHEMA_V3: &str = "spot-lab-export-v3";
 const LEGACY_EXPORT_SCHEMA_V1: &str = "spot-lab-export-v1";
@@ -66,7 +67,6 @@ pub struct ExportManifest {
     pub raw_fill_price_cost_unit: Option<backcraft_contracts::PriceCostAttributionUnit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_price_cost_unit: Option<backcraft_contracts::PriceCostAttributionUnit>,
-    pub evidence_snapshot_id: Option<backcraft_contracts::EvidenceSnapshotId>,
     pub raw_objects_embedded: bool,
     pub raw_object_dependencies: Vec<backcraft_contracts::RawObjectId>,
     /// Hashes every artifact except this manifest, avoiding a circular self-hash.
@@ -255,6 +255,7 @@ pub fn read_export_package(directory: &Path) -> Result<ReadExportResult, LabErro
         LEGACY_EXPORT_SCHEMA_V2,
         LEGACY_EXPORT_SCHEMA_V3,
         LEGACY_EXPORT_SCHEMA_V4,
+        LEGACY_EXPORT_SCHEMA_V5,
         EXPORT_SCHEMA_VERSION,
     ]
     .contains(&schema_version)
@@ -317,10 +318,16 @@ fn verify_review_projection(
 ) -> Result<(), LabError> {
     if matches!(
         manifest.schema_version.as_str(),
-        EXPORT_SCHEMA_VERSION | LEGACY_EXPORT_SCHEMA_V4 | LEGACY_EXPORT_SCHEMA_V3
+        EXPORT_SCHEMA_VERSION
+            | LEGACY_EXPORT_SCHEMA_V5
+            | LEGACY_EXPORT_SCHEMA_V4
+            | LEGACY_EXPORT_SCHEMA_V3
     ) {
         let mut expected = build_review(bundle)?;
-        if manifest.schema_version != EXPORT_SCHEMA_VERSION {
+        if matches!(
+            manifest.schema_version.as_str(),
+            LEGACY_EXPORT_SCHEMA_V4 | LEGACY_EXPORT_SCHEMA_V3
+        ) {
             // Reviews written before v5 never carried exit rule ids.
             for episode in expected
                 .models
@@ -369,7 +376,6 @@ fn scoped_bundle(bundle: &RunBundle, scope: &ExportScope) -> Result<RunBundle, L
         manifest: bundle.manifest.clone(),
         plan: bundle.plan.clone(),
         datasets: bundle.datasets.clone(),
-        evidence: bundle.evidence.clone(),
         models,
         semantic_digest: bundle.semantic_digest.clone(),
     };
@@ -457,7 +463,6 @@ fn write_attempt(
             backcraft_contracts::PriceCostAttributionUnit::KrwPerBaseUnit,
         ),
         review_price_cost_unit: Some(backcraft_contracts::PriceCostAttributionUnit::Krw),
-        evidence_snapshot_id: bundle.evidence.as_ref().map(|snapshot| snapshot.id.clone()),
         raw_objects_embedded: false,
         raw_object_dependencies,
         artifacts: vec![review_ref.clone(), ledger_ref.clone()],
@@ -477,12 +482,12 @@ struct LedgerHashes {
 
 fn write_ledger(path: &Path, bundle: &RunBundle) -> Result<LedgerHashes, LabError> {
     let file = create_file(path)?;
-    let compressed = HashingWriter::new(file, MAX_COMPRESSED_LEDGER_BYTES);
+    let compressed = Hashing::new(file, MAX_COMPRESSED_LEDGER_BYTES);
     let gzip = GzBuilder::new()
         .mtime(0)
         .operating_system(255)
         .write(compressed, Compression::default());
-    let mut uncompressed = HashingWriter::new(gzip, MAX_DECODED_LEDGER_BYTES);
+    let mut uncompressed = Hashing::new(gzip, MAX_DECODED_LEDGER_BYTES);
     serde_json::to_writer(&mut uncompressed, bundle).map_err(json_error)?;
     uncompressed.flush().map_err(io_error)?;
     let (gzip, uncompressed_hash) = uncompressed.finish()?;
@@ -499,7 +504,7 @@ fn read_ledger(path: &Path, artifact: &ArtifactRef) -> Result<RunBundle, LabErro
     let file = File::open(path).map_err(io_error)?;
     let buffered = BufReader::new(file);
     let gzip = GzDecoder::new(buffered);
-    let mut decoded = HashingReader::new(gzip, MAX_DECODED_LEDGER_BYTES);
+    let mut decoded = Hashing::new(gzip, MAX_DECODED_LEDGER_BYTES);
     let bundle: RunBundle = serde_json::from_reader(&mut decoded).map_err(json_error)?;
     let (gzip, actual) = decoded.finish()?;
     if artifact.uncompressed_bytes != Some(actual.bytes)
@@ -520,7 +525,7 @@ fn read_ledger(path: &Path, artifact: &ArtifactRef) -> Result<RunBundle, LabErro
 
 fn write_json(path: &Path, value: &impl Serialize, limit: u64) -> Result<FileHash, LabError> {
     let file = create_file(path)?;
-    let mut writer = HashingWriter::new(file, limit);
+    let mut writer = Hashing::new(file, limit);
     serde_json::to_writer(&mut writer, value).map_err(json_error)?;
     writer.flush().map_err(io_error)?;
     let (file, hash) = writer.finish()?;
@@ -557,7 +562,9 @@ fn exact_artifact<'a>(
         ));
     }
     let identity_path = match manifest.schema_version.as_str() {
-        EXPORT_SCHEMA_VERSION => Some(catalog_path(&manifest.run_id, &manifest.scope, path)),
+        EXPORT_SCHEMA_VERSION | LEGACY_EXPORT_SCHEMA_V5 => {
+            Some(catalog_path(&manifest.run_id, &manifest.scope, path))
+        }
         LEGACY_EXPORT_SCHEMA_V4 => Some(legacy_v4_catalog_path(
             &manifest.run_id,
             &manifest.scope,
@@ -604,7 +611,6 @@ fn verify_manifest_dependencies(
         .iter()
         .map(|dataset| dataset.manifest.id.clone())
         .collect();
-    let evidence_id = bundle.evidence.as_ref().map(|snapshot| snapshot.id.clone());
     let policy_revisions: Vec<_> = bundle
         .plan
         .policy_revisions
@@ -675,6 +681,7 @@ fn verify_manifest_dependencies(
         LEGACY_EXPORT_SCHEMA_V2
             | LEGACY_EXPORT_SCHEMA_V3
             | LEGACY_EXPORT_SCHEMA_V4
+            | LEGACY_EXPORT_SCHEMA_V5
             | EXPORT_SCHEMA_VERSION
     ) {
         manifest.policy_revisions == policy_revisions
@@ -686,7 +693,6 @@ fn verify_manifest_dependencies(
         || manifest.dataset_ids != dataset_ids
         || !policy_catalog_valid
         || !presentation_units_valid
-        || manifest.evidence_snapshot_id != evidence_id
         || manifest.raw_object_dependencies != raw_dependencies
         || !scope_valid
         || !catalog_valid
@@ -704,7 +710,10 @@ fn valid_presentation_units(manifest: &ExportManifest) -> bool {
         manifest.raw_fill_price_cost_unit.is_none() && manifest.review_price_cost_unit.is_none()
     } else if matches!(
         schema_version,
-        LEGACY_EXPORT_SCHEMA_V3 | LEGACY_EXPORT_SCHEMA_V4 | EXPORT_SCHEMA_VERSION
+        LEGACY_EXPORT_SCHEMA_V3
+            | LEGACY_EXPORT_SCHEMA_V4
+            | LEGACY_EXPORT_SCHEMA_V5
+            | EXPORT_SCHEMA_VERSION
     ) {
         manifest.raw_fill_price_cost_unit
             == Some(backcraft_contracts::PriceCostAttributionUnit::KrwPerBaseUnit)
@@ -725,14 +734,7 @@ fn verify_file_hash(path: &Path, artifact: &ArtifactRef, limit: u64) -> Result<(
     }
     let mut file = File::open(path).map_err(io_error)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 8 * 1024];
-    loop {
-        let read = file.read(&mut buffer).map_err(io_error)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
+    io::copy(&mut file, &mut HashSink(&mut hasher)).map_err(io_error)?;
     let actual = hash_from_hasher(hasher)?;
     if actual != artifact.sha256 {
         return Err(LabError::InputHashMismatch(format!(
@@ -847,15 +849,16 @@ struct FileHash {
     sha256: ContentHash,
 }
 
-struct HashingWriter<W> {
-    inner: W,
+/// Hashes and counts the bytes that pass through it, as a writer or a reader.
+struct Hashing<T> {
+    inner: T,
     hasher: Sha256,
     bytes: u64,
     limit: u64,
 }
 
-impl<W> HashingWriter<W> {
-    fn new(inner: W, limit: u64) -> Self {
+impl<T> Hashing<T> {
+    fn new(inner: T, limit: u64) -> Self {
         Self {
             inner,
             hasher: Sha256::new(),
@@ -863,7 +866,7 @@ impl<W> HashingWriter<W> {
             limit,
         }
     }
-    fn finish(self) -> Result<(W, FileHash), LabError> {
+    fn finish(self) -> Result<(T, FileHash), LabError> {
         Ok((
             self.inner,
             FileHash {
@@ -874,7 +877,7 @@ impl<W> HashingWriter<W> {
     }
 }
 
-impl<W: Write> Write for HashingWriter<W> {
+impl<W: Write> Write for Hashing<W> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let length =
             u64::try_from(bytes.len()).map_err(|_| io::Error::other("write length overflow"))?;
@@ -896,34 +899,7 @@ impl<W: Write> Write for HashingWriter<W> {
     }
 }
 
-struct HashingReader<R> {
-    inner: R,
-    hasher: Sha256,
-    bytes: u64,
-    limit: u64,
-}
-
-impl<R> HashingReader<R> {
-    fn new(inner: R, limit: u64) -> Self {
-        Self {
-            inner,
-            hasher: Sha256::new(),
-            bytes: 0,
-            limit,
-        }
-    }
-    fn finish(self) -> Result<(R, FileHash), LabError> {
-        Ok((
-            self.inner,
-            FileHash {
-                bytes: self.bytes,
-                sha256: hash_from_hasher(self.hasher)?,
-            },
-        ))
-    }
-}
-
-impl<R: Read> Read for HashingReader<R> {
+impl<R: Read> Read for Hashing<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let remaining = self.limit.saturating_sub(self.bytes);
         if remaining == 0 {

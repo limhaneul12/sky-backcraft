@@ -74,7 +74,7 @@ impl PublishedEndpoint {
         };
         let bytes = serde_json::to_vec(&record)?;
         let path = data_root.join(ENDPOINT_FILE_NAME);
-        write_private_atomically(&path, &bytes)?;
+        write_private_atomically(&path, ENDPOINT_FILE_NAME, &bytes)?;
         Ok(Self {
             path,
             token: record.token,
@@ -247,12 +247,12 @@ fn invalid_endpoint(reason: &str) -> LabError {
     LabError::InvalidConfig(format!("refusing {ENDPOINT_FILE_NAME}: {reason}"))
 }
 
-fn endpoint_url(port: u16) -> String {
+pub(crate) fn endpoint_url(port: u16) -> String {
     format!("{LOOPBACK_URL_PREFIX}{port}{MCP_PATH}")
 }
 
 /// Accept exactly the URL shape the server writes; anything else is refused.
-fn loopback_url_port(url: &str) -> Option<u16> {
+pub(crate) fn loopback_url_port(url: &str) -> Option<u16> {
     let digits = url
         .strip_prefix(LOOPBACK_URL_PREFIX)?
         .strip_suffix(MCP_PATH)?;
@@ -264,13 +264,13 @@ fn is_hex_token(token: &str) -> bool {
     token.len() == TOKEN_BYTES * 2 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-fn random_hex_token() -> Result<String, LabError> {
+pub(crate) fn random_hex_token() -> Result<String, LabError> {
     use std::fmt::Write as _;
     let mut bytes = [0_u8; TOKEN_BYTES];
     std::fs::File::open("/dev/urandom")
         .and_then(|mut file| file.read_exact(&mut bytes))
         .map_err(|error| {
-            LabError::InvalidConfig(format!("CLI endpoint token randomness: {error}"))
+            LabError::InvalidConfig(format!("loopback endpoint token randomness: {error}"))
         })?;
     let mut token = String::with_capacity(TOKEN_BYTES * 2);
     for byte in bytes {
@@ -280,8 +280,12 @@ fn random_hex_token() -> Result<String, LabError> {
 }
 
 /// Write a 0600 file through a 0600 temporary file and an atomic rename.
-fn write_private_atomically(path: &Path, bytes: &[u8]) -> Result<(), LabError> {
-    let temporary = path.with_file_name(format!("{ENDPOINT_FILE_NAME}.{}.tmp", std::process::id()));
+pub(crate) fn write_private_atomically(
+    path: &Path,
+    file_name: &str,
+    bytes: &[u8],
+) -> Result<(), LabError> {
+    let temporary = path.with_file_name(format!("{file_name}.{}.tmp", std::process::id()));
     remove_if_present(&temporary)?;
     let written = create_private(&temporary)
         .and_then(|mut file| {
@@ -292,7 +296,7 @@ fn write_private_atomically(path: &Path, bytes: &[u8]) -> Result<(), LabError> {
     if let Err(error) = written {
         let _best_effort = remove_if_present(&temporary);
         return Err(LabError::InvalidConfig(format!(
-            "publish {ENDPOINT_FILE_NAME}: {error}"
+            "publish {file_name}: {error}"
         )));
     }
     Ok(())
@@ -301,7 +305,7 @@ fn write_private_atomically(path: &Path, bytes: &[u8]) -> Result<(), LabError> {
 /// Create a new file that is 0600 from its first instant; never follows an existing path.
 /// Open without following a final symlink and without blocking on a FIFO swapped
 /// in after the type check; the caller still requires a regular file.
-fn open_descriptor(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_descriptor(path: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(O_NOFOLLOW_FLAG | O_NONBLOCK_FLAG)
@@ -316,7 +320,7 @@ fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
-fn remove_if_present(path: &Path) -> Result<(), LabError> {
+pub(crate) fn remove_if_present(path: &Path) -> Result<(), LabError> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),

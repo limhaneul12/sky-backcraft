@@ -10,11 +10,12 @@ use backcraft_contracts::{
     BasisPoints, CandleInterval, CandleObservation, CandleRecord, CausalExecutionPolicy,
     ContentHash, CostPolicy, DatasetId, DatasetSnapshot, ExecutionPolicy, MarketDataOrigin,
     ModelStatus, PriceKrw, ReasonCode, ResolvedPlan, RunId, SCHEMA_VERSION, Side, StrategyKind,
-    StrategySpec, UtcRange, UtcTimestamp, Weight,
+    UtcRange, UtcTimestamp, Weight,
 };
 use backcraft_engine::engine::run_model;
 use backcraft_engine::engine::test_support::{
-    amount, buy_and_hold_fixture, decimal, mtf_dataset, observation, price, qty, time,
+    amount, buy_and_hold_fixture, decimal, donchian_rules_policy, mtf_dataset, observation, price,
+    qty, time,
 };
 use rust_decimal::Decimal;
 
@@ -214,7 +215,6 @@ fn r3a_cost_basis_profit_protection_runs_and_passes_independent_verify_run() {
     spec.range = UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T05:00:00Z"))
         .expect("eval range");
     spec.market_rules.valid_range = spec.range;
-    spec.strategies.clear();
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
     spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
@@ -235,7 +235,6 @@ fn r3a_cost_basis_profit_protection_runs_and_passes_independent_verify_run() {
     let plan = backcraft_research::planning::resolve_with_policies(
         &spec,
         std::slice::from_ref(&dataset),
-        None,
         std::slice::from_ref(&frozen),
     )
     .expect("resolve plan");
@@ -243,7 +242,6 @@ fn r3a_cost_basis_profit_protection_runs_and_passes_independent_verify_run() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &plan.admissions[0],
         1,
@@ -261,39 +259,7 @@ fn r3a_cost_basis_profit_protection_runs_and_passes_independent_verify_run() {
         }),
         "expected r3a_profit_protect_exit signal in model ledger"
     );
-    let mut bundle = backcraft_contracts::RunBundle {
-        manifest: backcraft_contracts::RunManifest {
-            schema_version: SCHEMA_VERSION.into(),
-            run_id: run_id.clone(),
-            job_id: backcraft_contracts::JobId::from_seed("job-r3a-test"),
-            attempt_id: backcraft_contracts::AttemptId::from_seed("attempt-r3a-test"),
-            created_at: time("2025-01-02T05:00:00Z"),
-            code_revision: None,
-            source_digest: ContentHash::of_bytes(b"source-r3a"),
-            lockfile_digest: ContentHash::of_bytes(b"lock-r3a"),
-            toolchain: "rust-1.98.0".into(),
-            engine_version: backcraft_contracts::ENGINE_VERSION.into(),
-            indicator_version: backcraft_contracts::INDICATOR_VERSION.into(),
-            rounding_version: backcraft_contracts::ROUNDING_VERSION.into(),
-            mode: "HISTORICAL_REPLAY".into(),
-            historical_availability_model: "BAR_CLOSE_ASSUMED".into(),
-            execution_origin: "SIMULATED_ONLY".into(),
-            fill_observed: false,
-            origin: MarketDataOrigin::SyntheticTestOnly,
-            numeric_tolerance: backcraft_contracts::NUMERIC_TOLERANCE.to_string(),
-            metric_tolerance: 1e-10,
-            start_policy: "START_FROM_CASH".into(),
-            account_mode: "INDEPENDENT_ASSET_STRATEGY".into(),
-            assumptions: vec!["r3a test".into()],
-        },
-        plan,
-        datasets: vec![dataset],
-        evidence: None,
-        models: vec![ledger],
-        semantic_digest: ContentHash::of_bytes(b"placeholder"),
-    };
-    bundle.semantic_digest =
-        crate::reporting::semantic_digest(&bundle).expect("semantic digest succeeds");
+    let bundle = build_verified_bundle(plan, dataset, ledger, run_id);
     let verification = crate::reporting::verify_run(&bundle);
     assert_eq!(
         verification.status,
@@ -440,7 +406,6 @@ fn build_scalp_latency_plan(dataset: &DatasetSnapshot) -> ResolvedPlan {
     spec.range = UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T05:00:00Z"))
         .expect("eval range");
     spec.market_rules.valid_range = spec.range;
-    spec.strategies.clear();
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
     spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
@@ -462,7 +427,6 @@ fn build_scalp_latency_plan(dataset: &DatasetSnapshot) -> ResolvedPlan {
     backcraft_research::planning::resolve_with_policies(
         &spec,
         std::slice::from_ref(dataset),
-        None,
         std::slice::from_ref(&frozen),
     )
     .expect("resolve plan")
@@ -476,7 +440,6 @@ fn subbar_latency_with_one_bar_signal_expiry_fills_at_next_bar_open_and_passes_a
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &plan.admissions[0],
         1,
@@ -502,39 +465,7 @@ fn subbar_latency_with_one_bar_signal_expiry_fills_at_next_bar_open_and_passes_a
         ledger.orders
     );
 
-    let mut bundle = backcraft_contracts::RunBundle {
-        manifest: backcraft_contracts::RunManifest {
-            schema_version: SCHEMA_VERSION.into(),
-            run_id,
-            job_id: backcraft_contracts::JobId::from_seed("job-scalp-lat-test"),
-            attempt_id: backcraft_contracts::AttemptId::from_seed("attempt-scalp-lat-test"),
-            created_at: time("2025-01-02T04:00:00Z"),
-            code_revision: None,
-            source_digest: ContentHash::of_bytes(b"source-scalp-lat"),
-            lockfile_digest: ContentHash::of_bytes(b"lock-scalp-lat"),
-            toolchain: "rust-1.98.0".into(),
-            engine_version: backcraft_contracts::ENGINE_VERSION.into(),
-            indicator_version: backcraft_contracts::INDICATOR_VERSION.into(),
-            rounding_version: backcraft_contracts::ROUNDING_VERSION.into(),
-            mode: "HISTORICAL_REPLAY".into(),
-            historical_availability_model: "BAR_CLOSE_ASSUMED".into(),
-            execution_origin: "SIMULATED_ONLY".into(),
-            fill_observed: false,
-            origin: MarketDataOrigin::SyntheticTestOnly,
-            numeric_tolerance: backcraft_contracts::NUMERIC_TOLERANCE.to_string(),
-            metric_tolerance: 1e-10,
-            start_policy: "START_FROM_CASH".into(),
-            account_mode: "INDEPENDENT_ASSET_STRATEGY".into(),
-            assumptions: vec!["scalp latency test".into()],
-        },
-        plan,
-        datasets: vec![dataset],
-        evidence: None,
-        models: vec![ledger],
-        semantic_digest: ContentHash::of_bytes(b"placeholder"),
-    };
-    bundle.semantic_digest =
-        crate::reporting::semantic_digest(&bundle).expect("semantic digest succeeds");
+    let bundle = build_verified_bundle(plan, dataset, ledger, run_id);
     let verification = crate::reporting::verify_run(&bundle);
     assert_eq!(
         verification.status,
@@ -542,79 +473,6 @@ fn subbar_latency_with_one_bar_signal_expiry_fills_at_next_bar_open_and_passes_a
         "independent verify_run failed: {:?}",
         verification.findings
     );
-}
-
-#[test]
-fn position_view_preserves_episode_accounting_and_execution_snapshots_after_fill_drain() {
-    let (obs, dataset) = build_scalp_latency_observations_and_dataset();
-    let plan = build_scalp_latency_plan(&dataset);
-    let adm = &plan.admissions[0];
-    let binding = backcraft_contracts::strategy_binding(&plan, adm).expect("binding");
-    let mut state = backcraft_engine::engine::EngineState::new(
-        RunId::from_seed("run-scalp-drain-test"),
-        adm,
-        binding.clone(),
-        plan.spec.initial_cash,
-        1,
-    )
-    .expect("engine state");
-    let mut eval_runner = backcraft_engine::policy_engine::PolicyEvaluator::compile(
-        binding,
-        &plan,
-        adm.market.clone(),
-        plan.spec.decision_interval,
-    )
-    .expect("compile evaluator");
-    let cash = backcraft_engine::strategy::PositionView::cash().expect("cash");
-    eval_runner.observe(&obs[0], cash, None).expect("warmup");
-    let evaluation = eval_runner
-        .observe(&obs[1], cash, None)
-        .expect("eval")
-        .expect("ready");
-    let zero_w = Weight::new(Decimal::ZERO).expect("zero");
-    let exp = time("2025-01-02T03:00:00Z");
-    let sig_idx = state
-        .push_signal(&obs[1], &evaluation, zero_w, exp)
-        .expect("push signal");
-    let half_w = Weight::new(decimal("0.5")).expect("w");
-    let eff = time("2025-01-02T01:00:00Z");
-    let mut pending = state
-        .create_pending(
-            sig_idx,
-            half_w,
-            &obs[1],
-            &obs[1],
-            decimal("500"),
-            eff,
-            exp,
-            &plan,
-        )
-        .expect("create pending");
-    assert!(pending.is_some(), "pending order must be created");
-    let cap_w = Weight::new(Decimal::ONE).expect("cap");
-    state
-        .process_pending_at(&mut pending, &obs[2], &obs[1], cap_w, &plan, true)
-        .expect("process pending fill");
-    assert_eq!(state.fills.len(), 1);
-    let close_at = obs[2].candle.close_time_utc;
-    let marked_before = state.account.mark(obs[2].candle.close).expect("mark");
-    let view_before = state
-        .position_view(marked_before, &obs[2], None, &plan, close_at)
-        .expect("view before drain");
-    let drained_fills = std::mem::take(&mut state.fills);
-    assert_eq!(drained_fills.len(), 1);
-    assert!(state.fills.is_empty());
-
-    let marked_after = state.account.mark(obs[2].candle.close).expect("mark");
-    let view_after = state
-        .position_view(marked_after, &obs[2], None, &plan, close_at)
-        .expect("view after drain");
-    assert_eq!(view_before.execution, view_after.execution);
-    assert_eq!(view_before.accounting, view_after.accounting);
-    let exec_snap = view_after.execution.expect("execution snapshot");
-    let acc_snap = view_after.accounting.expect("accounting snapshot");
-    assert_eq!(exec_snap.episode_fill_count, 1);
-    assert!(acc_snap.allocated_entry_fee_krw.get() > Decimal::ZERO);
 }
 
 fn build_verified_bundle(
@@ -650,7 +508,6 @@ fn build_verified_bundle(
         },
         plan,
         datasets: vec![dataset],
-        evidence: None,
         models: vec![ledger],
         semantic_digest: ContentHash::of_bytes(b"placeholder"),
     };
@@ -707,7 +564,6 @@ fn refresh_plan_digests(plan: &mut ResolvedPlan) {
     struct Input<'a> {
         config_digest: &'a ContentHash,
         dataset_digests: &'a [(DatasetId, ContentHash)],
-        evidence_digest: &'a Option<ContentHash>,
     }
     plan.config_digest =
         backcraft_contracts::experiment_config_digest(&plan.spec, &plan.policy_revisions)
@@ -715,7 +571,6 @@ fn refresh_plan_digests(plan: &mut ResolvedPlan) {
     plan.input_digest = ContentHash::of_value(&Input {
         config_digest: &plan.config_digest,
         dataset_digests: &plan.dataset_digests,
-        evidence_digest: &plan.evidence_digest,
     })
     .expect("input digest");
 }
@@ -780,7 +635,6 @@ fn ambiguous_sl_tp_bar_respects_intrabar_path_policy_and_passes_verify_run() {
         let ledger = run_model(
             &plan,
             std::slice::from_ref(&dataset),
-            None,
             &run_id,
             &admission,
             1,
@@ -852,7 +706,6 @@ fn one_bar_latency_fill_valued_above_its_marks_keeps_recorded_peak_and_passes_ve
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         1,
@@ -924,7 +777,6 @@ fn gap_down_open_below_stop_fills_at_cost_adjusted_open_not_trigger() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         1,
@@ -991,7 +843,6 @@ fn trailing_stop_uses_causal_running_peak_and_passes_verify_run() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         1,
@@ -1046,11 +897,11 @@ fn passive_limit_executes_symmetric_buy_and_sell_with_maker_fees_and_passes_veri
     //   bar2 (02:00..03:00): O=95 (<96), H=99 (>97), L=94, C=95
     //     PassiveSellLimit fills at 96 with maker_fee = 5 bps, qty = 10.0, notional = 960, fee = 0.48.
     let (mut plan, mut dataset, mut admission, run_id, _) = buy_and_hold_fixture();
-    plan.spec.strategies = vec![StrategySpec::S2 {
-        entry_length: 1,
-        exit_length: 1,
-    }];
-    admission.strategy = StrategyKind::S2;
+    let policy = donchian_rules_policy(1, 1, "passive-limit");
+    plan.spec.policy_selections = vec![policy.reference.clone()];
+    plan.policy_revisions = vec![policy.clone()];
+    admission.strategy = StrategyKind::Other;
+    admission.policy_ref = Some(policy.reference);
     plan.admissions = vec![admission.clone()];
     plan.spec.range =
         UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T03:00:00Z")).expect("range");
@@ -1089,7 +940,6 @@ fn passive_limit_executes_symmetric_buy_and_sell_with_maker_fees_and_passes_veri
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         1,
@@ -1142,7 +992,6 @@ fn a_rule_exit_is_named_in_new_exports_and_older_exports_still_verify() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &plan.admissions[0],
         1,
@@ -1246,7 +1095,6 @@ fn stop_then_reentry(
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         1,

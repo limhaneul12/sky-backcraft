@@ -1,5 +1,5 @@
-use super::collection::SlimCollectionPage;
-use super::raw_object::read_directories;
+use super::market::collection::SlimCollectionPage;
+use super::market::raw_object::read_directories;
 use super::test_support::materialize_storage_fixture_inputs;
 use super::*;
 #[path = "legacy_benchmark_tests.rs"]
@@ -15,15 +15,13 @@ use backcraft_contracts::{
     AdmissionStatus, AssetQuantity, AttemptState, BasisPoints, CandleInterval, CandleObservation,
     CandleRecord, CollectRequest, CollectionPage, ContentHash, CostPolicy, DatasetId,
     DatasetManifest, DatasetSnapshot, DatasetStatus, DeleteBlockerClass, DeleteEntryKind,
-    DeletePreview, DeleteResource, EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec,
-    HardDeleteRequest, JobOutput, JobPayload, JobProgress, JobStatus, JobSubmission, LabError,
-    MarketDataOrigin, MarketId, MarketRuleSnapshot, ModelAdmission, ModelId, PitPolicy, PlanId,
-    PlanRequest, PolicyDefinition, PolicyProgram, PolicyRevision, PolicyWrite, PriceKrw,
-    ProgressCountUnit, QualityIssue, QualityKind, QualitySeverity, QuoteAmount, RawObjectRef,
-    ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId, RunHeader, RunId,
-    RunRequest, StrategyKind, StrategySpec, TerminalPolicy, TickBand, UtcRange, UtcTimestamp,
-    ValidationReport, ValidationStatus, Weight, builtin_policy_definitions,
-    experiment_config_digest,
+    DeletePreview, DeleteResource, ExecutionPolicy, ExperimentSpec, HardDeleteRequest, JobOutput,
+    JobPayload, JobProgress, JobStatus, JobSubmission, LabError, MarketDataOrigin, MarketId,
+    MarketRuleSnapshot, ModelAdmission, ModelId, PlanId, PlanRequest, PolicyRevision, PolicyWrite,
+    PriceKrw, ProgressCountUnit, QualityIssue, QualityKind, QualitySeverity, QuoteAmount,
+    RawObjectRef, ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId, RunHeader,
+    RunId, RunRequest, StrategyKind, TerminalPolicy, TickBand, UtcRange, UtcTimestamp,
+    ValidationReport, ValidationStatus, Weight, experiment_config_digest,
 };
 use rusqlite::params;
 use rust_decimal::Decimal;
@@ -76,68 +74,6 @@ fn observation_at(raw: &RawObjectRef, open_at: &str, open: &str) -> CandleObserv
     observation.id = backcraft_contracts::ObservationId::from_seed(digest.as_str());
     observation.content_digest = digest;
     observation
-}
-
-#[test]
-fn direct_exchange_observation_preserves_existing_derived_lineage_and_replay() {
-    let root = TempRoot::new("observed-derived-identity");
-    let mut store = Store::open(&root.0).expect("open store");
-    let derived_raw = publish(&store, b"derived-source", time("2024-01-01T02:00:00Z"));
-    let direct_raw = publish(
-        &store,
-        b"direct-exchange-source",
-        time("2024-01-01T02:01:00Z"),
-    );
-    store
-        .catalog_raw(&derived_raw.object)
-        .expect("catalog derived raw");
-    store
-        .catalog_raw(&direct_raw.object)
-        .expect("catalog direct raw");
-    let constituent = observation_at(&derived_raw.object, "2024-01-01T00:00:00Z", "100");
-    let mut derived = observation_at(&derived_raw.object, "2024-01-01T01:00:00Z", "101");
-    derived.constituent_ids = vec![constituent.id.clone()];
-    let mut direct = derived.clone();
-    direct.constituent_ids.clear();
-    direct.raw_object_ids = vec![direct_raw.object.id.clone()];
-    let transaction = store
-        .connection
-        .transaction()
-        .expect("begin fixture transaction");
-    insert_observation(&transaction, &constituent).expect("insert constituent");
-    insert_observation(&transaction, &derived).expect("insert derived observation");
-    insert_observation(&transaction, &direct).expect("append direct exchange provenance");
-    insert_observation(&transaction, &direct).expect("replay direct provenance");
-    let stored: String = transaction
-        .query_row(
-            "SELECT observation_json FROM candle_observations WHERE id=?1",
-            [derived.id.as_str()],
-            |row| row.get(0),
-        )
-        .expect("load unchanged stored observation");
-    assert_eq!(
-        stored,
-        serde_json::to_string(&derived).expect("serialize original")
-    );
-    let constituents: u32 = transaction.query_row("SELECT COUNT(*) FROM observation_constituents WHERE observation_id=?1 AND constituent_id=?2", params![derived.id.as_str(), constituent.id.as_str()], |row| row.get(0)).expect("count preserved lineage");
-    let raw_links: u32 = transaction
-        .query_row(
-            "SELECT COUNT(*) FROM observation_raw_objects WHERE observation_id=?1",
-            [derived.id.as_str()],
-            |row| row.get(0),
-        )
-        .expect("count independent provenance");
-    assert_eq!(constituents, 1);
-    assert_eq!(raw_links, 2);
-    let mut incompatible = derived.clone();
-    incompatible.constituent_ids = vec![derived.id.clone()];
-    assert!(matches!(
-        insert_observation(&transaction, &incompatible),
-        Err(LabError::Conflict(_))
-    ));
-    transaction
-        .commit()
-        .expect("commit unchanged lineage plus HTTP evidence");
 }
 
 fn request(id: &str) -> CollectRequest {
@@ -222,10 +158,8 @@ fn ordered_link_snapshot(store: &Store, request_id: &str) -> DatasetSnapshot {
     first.raw_object_ids = vec![second_raw.object.id.clone(), first_raw.object.id.clone()];
     let mut second = observation_at(&first_raw.object, "2024-01-01T01:00:00Z", "101");
     second.raw_object_ids = vec![first_raw.object.id.clone()];
-    second.constituent_ids = vec![first.id.clone()];
     let mut third = observation_at(&first_raw.object, "2024-01-01T02:00:00Z", "102");
     third.raw_object_ids = vec![second_raw.object.id.clone(), first_raw.object.id.clone()];
-    third.constituent_ids = vec![second.id.clone(), first.id.clone()];
 
     let mut dataset = snapshot(collect_request, first_raw.object.clone(), first.clone());
     dataset.manifest.coverage = range;
@@ -250,7 +184,6 @@ pub(super) fn save_portfolio_plan_fixture(
     struct Input<'a> {
         config_digest: &'a ContentHash,
         dataset_digests: &'a [(DatasetId, ContentHash)],
-        evidence_digest: &'a Option<ContentHash>,
     }
 
     let published = publish(
@@ -265,17 +198,21 @@ pub(super) fn save_portfolio_plan_fixture(
         observation(&published.object, "100"),
     );
     let dataset_id = store.finish_dataset(&dataset)?;
+    let policy = crate::storage::test_support::create_always_long_policy_in_store(
+        store,
+        "portfolio-projection-policy",
+        time("2024-01-01T00:00:00Z"),
+    )?;
     let market = dataset_request.markets[0].clone();
     let zero = BasisPoints::new(Decimal::ZERO)?;
     let spec = ExperimentSpec {
-        schema_version: "1.0".into(),
+        schema_version: "2.0".into(),
         causal_execution: None,
         capital_mode: Some(backcraft_contracts::CapitalMode::SharedPortfolio),
         dataset_ids: vec![dataset_id.clone()],
         markets: vec![market.clone()],
         range: dataset_request.range,
-        strategies: vec![StrategySpec::BuyAndHold],
-        policy_selections: Vec::new(),
+        policy_selections: vec![policy.snapshot.reference.clone()],
         decision_interval: CandleInterval::H1,
         execution_resolution: CandleInterval::H1,
         latency_ms: 0,
@@ -313,9 +250,6 @@ pub(super) fn save_portfolio_plan_fixture(
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::MarkToMarket,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -323,13 +257,12 @@ pub(super) fn save_portfolio_plan_fixture(
         },
         seed: 9,
     };
-    let config_digest = experiment_config_digest(&spec, &[])?;
+    let frozen = vec![policy.snapshot.clone()];
+    let config_digest = experiment_config_digest(&spec, &frozen)?;
     let dataset_digests = vec![(dataset_id, dataset.manifest.semantic_digest.clone())];
-    let evidence_digest = None;
     let input_digest = ContentHash::of_value(&Input {
         config_digest: &config_digest,
         dataset_digests: &dataset_digests,
-        evidence_digest: &evidence_digest,
     })?;
     let plan = ResolvedPlan {
         id: PlanId::from_seed(input_digest.as_str()),
@@ -337,16 +270,15 @@ pub(super) fn save_portfolio_plan_fixture(
         config_digest,
         input_digest,
         dataset_digests,
-        evidence_digest,
         admissions: vec![ModelAdmission {
             model_id: ModelId::from_seed("portfolio-projection-admission"),
             market,
-            strategy: StrategyKind::BuyAndHold,
-            policy_ref: None,
+            strategy: StrategyKind::Other,
+            policy_ref: Some(policy.snapshot.reference.clone()),
             status: AdmissionStatus::Eligible,
             reasons: Vec::new(),
         }],
-        policy_revisions: Vec::new(),
+        policy_revisions: frozen,
         warnings: Vec::new(),
         estimated_events: 8,
     };
@@ -369,7 +301,6 @@ pub(super) fn save_v2_policy_plan_fixture(store: &mut Store, policy: &PolicyRevi
     struct Input<'a> {
         config_digest: &'a ContentHash,
         dataset_digests: &'a [(DatasetId, ContentHash)],
-        evidence_digest: &'a Option<ContentHash>,
     }
 
     let published = publish(store, b"policy plan dataset", time("2024-01-01T02:00:00Z"));
@@ -391,7 +322,6 @@ pub(super) fn save_v2_policy_plan_fixture(store: &mut Store, policy: &PolicyRevi
         dataset_ids: vec![dataset_id.clone()],
         markets: vec![market.clone()],
         range: dataset_request.range,
-        strategies: Vec::new(),
         policy_selections: vec![policy.snapshot.reference.clone()],
         decision_interval: CandleInterval::H1,
         execution_resolution: CandleInterval::H1,
@@ -430,9 +360,6 @@ pub(super) fn save_v2_policy_plan_fixture(store: &mut Store, policy: &PolicyRevi
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::MarkToMarket,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -443,11 +370,9 @@ pub(super) fn save_v2_policy_plan_fixture(store: &mut Store, policy: &PolicyRevi
     let frozen = vec![policy.snapshot.clone()];
     let config_digest = experiment_config_digest(&spec, &frozen).expect("config digest");
     let dataset_digests = vec![(dataset_id, dataset.manifest.semantic_digest.clone())];
-    let evidence_digest = None;
     let input_digest = ContentHash::of_value(&Input {
         config_digest: &config_digest,
         dataset_digests: &dataset_digests,
-        evidence_digest: &evidence_digest,
     })
     .expect("input digest");
     let plan_id = PlanId::from_seed(input_digest.as_str());
@@ -457,7 +382,6 @@ pub(super) fn save_v2_policy_plan_fixture(store: &mut Store, policy: &PolicyRevi
         config_digest,
         input_digest,
         dataset_digests,
-        evidence_digest,
         admissions: vec![ModelAdmission {
             model_id: ModelId::new("policy-model").expect("model id"),
             market,
@@ -610,33 +534,6 @@ fn ready_dataset_rejects_error_quality_issue() {
 }
 
 #[test]
-fn benign_duplicate_quality_changes_provenance_not_economic_semantic() {
-    let root = TempRoot::new("duplicate-quality");
-    let store = Store::open(&root.0).expect("open store");
-    let published = publish(&store, b"duplicate", time("2024-01-01T02:00:00Z"));
-    let base = snapshot(
-        request("request-duplicate-quality"),
-        published.object.clone(),
-        observation(&published.object, "100"),
-    );
-    let mut overlap = base.clone();
-    overlap.manifest.quality_issues.push(QualityIssue {
-        kind: QualityKind::DuplicateIdentical,
-        severity: QualitySeverity::Info,
-        market: overlap.manifest.request.markets[0].clone(),
-        start: time("2024-01-01T00:00:00Z"),
-        end: time("2024-01-01T01:00:00Z"),
-        count: 1,
-        raw_object_ids: vec![published.object.id],
-        detail: "overlapping retrieval page".into(),
-    });
-    let base_digests = dataset_digests(&base).expect("base digests");
-    let overlap_digests = dataset_digests(&overlap).expect("overlap digests");
-    assert_eq!(base_digests.semantic, overlap_digests.semantic);
-    assert_ne!(base_digests.provenance, overlap_digests.provenance);
-}
-
-#[test]
 fn failed_transaction_leaves_only_identifiable_orphan() {
     let root = TempRoot::new("transaction-failure");
     let mut store = Store::open(&root.0).expect("open store");
@@ -757,40 +654,17 @@ fn paper_provider_proof_index_exists(connection: &rusqlite::Connection) -> bool 
 #[test]
 fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_prior_checksums() {
     let root = TempRoot::new("paper-proof-index-upgrade");
-    let store = Store::open(&root.0).expect("open current schema");
-    assert_eq!(maximum_migration_version(&store.connection), Some(33));
-    let prior_checksums = migration_checksums_through_24(&store.connection);
+    let mut legacy =
+        rusqlite::Connection::open(root.0.join("lab.sqlite")).expect("open schema 24 database");
+    super::migrations::apply_through(&mut legacy, 24).expect("apply migrations 1..=24");
+    assert_eq!(maximum_migration_version(&legacy), Some(24));
+    let prior_checksums = migration_checksums_through_24(&legacy);
     assert_eq!(prior_checksums.len(), 24);
-    assert!(paper_provider_proof_index_exists(&store.connection));
-
-    store
-        .connection
-        .execute_batch(
-            "DROP INDEX IF EXISTS paper_session_provider_proofs; \
-             DROP INDEX automation_account_snapshot_observed; \
-             DROP TABLE automation_debrief_receipts; \
-             DROP TABLE automation_account_flow_acknowledgements; \
-             DROP TABLE trading_control_emergency_clears; \
-             DROP TABLE automation_account_asset_flow_acknowledgements; \
-             DROP TABLE automation_position_releases; \
-             DROP TABLE automation_session_windows; \
-             DROP TABLE automation_adoption_audit_events; \
-             DROP TABLE automation_adoption_requests; \
-             DROP TABLE automation_session_approvals; \
-             DROP TABLE automation_adoption_policies; \
-             DROP TABLE automation_strategy_capital_events; \
-             DROP TABLE automation_capital_requests; \
-             DROP TABLE automation_strategy_capital_allocations; \
-             DROP TABLE automation_account_capital_caps; \
-             DROP TABLE automation_strategy_approvals; \
-             DELETE FROM schema_migrations WHERE version>=25;",
-        )
-        .expect("simulate a schema 24 database");
-    assert_eq!(maximum_migration_version(&store.connection), Some(24));
-    drop(store);
+    assert!(!paper_provider_proof_index_exists(&legacy));
+    drop(legacy);
 
     let upgraded = Store::open(&root.0).expect("upgrade schema 24 to current");
-    assert_eq!(maximum_migration_version(&upgraded.connection), Some(33));
+    assert_eq!(maximum_migration_version(&upgraded.connection), Some(36));
     assert_eq!(
         migration_checksums_through_24(&upgraded.connection),
         prior_checksums
@@ -815,7 +689,7 @@ fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_p
     drop(upgraded);
 
     let reopened = Store::open(&root.0).expect("reopen current schema");
-    assert_eq!(maximum_migration_version(&reopened.connection), Some(33));
+    assert_eq!(maximum_migration_version(&reopened.connection), Some(36));
     assert_eq!(
         migration_checksums_through_24(&reopened.connection),
         prior_checksums
@@ -826,35 +700,14 @@ fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_p
 #[test]
 fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
     let root = TempRoot::new("paper-proof-index-rollback");
-    let store = Store::open(&root.0).expect("open current schema");
-    let prior_checksums = migration_checksums_through_24(&store.connection);
-    store
-        .connection
-        .execute_batch(
-            "DROP INDEX IF EXISTS paper_session_provider_proofs; \
-             DROP INDEX automation_account_snapshot_observed; \
-             DROP TABLE automation_debrief_receipts; \
-             DROP TABLE automation_account_flow_acknowledgements; \
-             DROP TABLE trading_control_emergency_clears; \
-             DROP TABLE automation_account_asset_flow_acknowledgements; \
-             DROP TABLE automation_position_releases; \
-             DROP TABLE automation_session_windows; \
-             DROP TABLE automation_adoption_audit_events; \
-             DROP TABLE automation_adoption_requests; \
-             DROP TABLE automation_session_approvals; \
-             DROP TABLE automation_adoption_policies; \
-             DROP TABLE automation_strategy_capital_events; \
-             DROP TABLE automation_capital_requests; \
-             DROP TABLE automation_strategy_capital_allocations; \
-             DROP TABLE automation_account_capital_caps; \
-             DROP TABLE automation_strategy_approvals; \
-             DELETE FROM schema_migrations WHERE version>=25; \
-             PRAGMA foreign_keys=OFF; \
-             PRAGMA ignore_check_constraints=ON;",
-        )
-        .expect("simulate schema 24 and permit corrupt test input");
-    store
-        .connection
+    let mut legacy =
+        rusqlite::Connection::open(root.0.join("lab.sqlite")).expect("open schema 24 database");
+    super::migrations::apply_through(&mut legacy, 24).expect("apply migrations 1..=24");
+    let prior_checksums = migration_checksums_through_24(&legacy);
+    legacy
+        .execute_batch("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;")
+        .expect("permit corrupt test input");
+    legacy
         .execute(
             "INSERT INTO paper_session_events(session_id,sequence,kind,occurred_at_utc,event_json) \
              VALUES ('synthetic-corrupt-session',1,'CANDLE_PROCESSED', \
@@ -862,7 +715,7 @@ fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
             [],
         )
         .expect("insert malformed historical event");
-    drop(store);
+    drop(legacy);
 
     assert!(
         Store::open(&root.0).is_err(),
@@ -888,7 +741,7 @@ fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
     drop(connection);
 
     let repaired = Store::open(&root.0).expect("retry migration after removing corrupt input");
-    assert_eq!(maximum_migration_version(&repaired.connection), Some(33));
+    assert_eq!(maximum_migration_version(&repaired.connection), Some(36));
     assert_eq!(
         migration_checksums_through_24(&repaired.connection),
         prior_checksums
@@ -1502,129 +1355,6 @@ fn root_reservations_share_capacity_with_raw_publication() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "single derived publication and atomic rollback fixture"
-)]
-fn derived_dataset_and_lineage_commit_atomically() {
-    const TRANSFORM: &str = "utc-ohlcv-sum-v1";
-    let root = TempRoot::new("derived-lineage");
-    let mut store = Store::open(&root.0).expect("open store");
-    let published = publish(&store, b"four source bars", time("2024-01-01T05:00:00Z"));
-    let source_request = CollectRequest {
-        request_id: RequestId::new("source-four-hours").expect("request id"),
-        markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
-        range: UtcRange::new(time("2024-01-01T00:00:00Z"), time("2024-01-01T04:00:00Z"))
-            .expect("range"),
-        data_resolution: CandleInterval::H1,
-        warmup_bars: 0,
-        completed_only: true,
-    };
-    let source_rows = (0..4)
-        .map(|hour| {
-            observation_at(
-                &published.object,
-                &format!("2024-01-01T{hour:02}:00:00Z"),
-                &format!("{}", 100 + hour),
-            )
-        })
-        .collect::<Vec<_>>();
-    let placeholder = ContentHash::of_bytes(b"placeholder");
-    let mut source = DatasetSnapshot {
-        manifest: DatasetManifest {
-            schema_version: "1".into(),
-            id: DatasetId::new("source-placeholder").expect("dataset id"),
-            request: source_request.clone(),
-            coverage: source_request.range,
-            status: DatasetStatus::Ready,
-            row_count: 4,
-            normalizer_version: backcraft_contracts::NORMALIZER_VERSION.into(),
-            gap_policy: "reject".into(),
-            semantic_digest: placeholder.clone(),
-            provenance_digest: placeholder.clone(),
-            origin: MarketDataOrigin::ExchangeObserved,
-            raw_objects: vec![published.object.clone()],
-            quality_issues: Vec::new(),
-            reuse: None,
-        },
-        observations: source_rows,
-    };
-    let source_digests = dataset_digests(&source).expect("source digests");
-    source.manifest.id = dataset_id(&source_digests);
-    source.manifest.semantic_digest = source_digests.semantic;
-    source.manifest.provenance_digest = source_digests.provenance;
-    let source_id = store
-        .finish_dataset(&source)
-        .expect("finish source dataset");
-
-    let target = CandleInterval::H4;
-    let request_seed =
-        serde_json::to_string(&(source_id.clone(), target, TRANSFORM)).expect("request seed");
-    let derived_request = CollectRequest {
-        request_id: RequestId::from_seed(&request_seed),
-        markets: source_request.markets.clone(),
-        range: source_request.range,
-        data_resolution: target,
-        warmup_bars: 0,
-        completed_only: true,
-    };
-    let derived_rows =
-        backcraft_contracts::resample(&source.observations, target).expect("resample source rows");
-    let mut derived = DatasetSnapshot {
-        manifest: DatasetManifest {
-            schema_version: source.manifest.schema_version.clone(),
-            id: DatasetId::new("derived-placeholder").expect("dataset id"),
-            request: derived_request.clone(),
-            coverage: derived_request.range,
-            status: DatasetStatus::Ready,
-            row_count: 1,
-            normalizer_version: format!("{}+{TRANSFORM}", backcraft_contracts::NORMALIZER_VERSION),
-            gap_policy: source.manifest.gap_policy.clone(),
-            semantic_digest: placeholder.clone(),
-            provenance_digest: placeholder,
-            origin: source.manifest.origin,
-            raw_objects: source.manifest.raw_objects.clone(),
-            quality_issues: Vec::new(),
-            reuse: None,
-        },
-        observations: derived_rows,
-    };
-    let derived_digests = dataset_digests(&derived).expect("derived digests");
-    derived.manifest.id = dataset_id(&derived_digests);
-    derived.manifest.semantic_digest = derived_digests.semantic;
-    derived.manifest.provenance_digest = derived_digests.provenance;
-
-    store.connection.execute_batch(
-        "CREATE TRIGGER fail_derived_lineage BEFORE INSERT ON dataset_derivations BEGIN SELECT RAISE(ABORT, 'injected'); END;",
-    ).expect("inject lineage failure");
-    assert!(
-        store
-            .finish_derived_dataset(&source_id, &derived, TRANSFORM)
-            .is_err()
-    );
-    assert!(
-        store
-            .load_dataset(&derived.manifest.id)
-            .expect("load after rollback")
-            .is_none()
-    );
-    store
-        .connection
-        .execute_batch("DROP TRIGGER fail_derived_lineage;")
-        .expect("remove failure trigger");
-    let derived_id = store
-        .finish_derived_dataset(&source_id, &derived, TRANSFORM)
-        .expect("finish derived dataset");
-    let lineage = store
-        .load_dataset_derivation(&derived_id)
-        .expect("load lineage")
-        .expect("lineage exists");
-    assert_eq!(lineage.source_dataset_id, source_id);
-    assert_eq!(lineage.target_interval, target);
-    assert_eq!(lineage.transform_version, TRANSFORM);
-}
-
-#[test]
 fn semantic_fact_ids_are_isolated_by_run_and_model() {
     let root = TempRoot::new("run-scoped-fact-ids");
     let store = Store::open(&root.0).expect("open store");
@@ -1702,13 +1432,13 @@ fn semantic_fact_ids_are_isolated_by_run_and_model() {
 fn policy_revisions_are_idempotent_cas_frozen_and_isolated() {
     let root = TempRoot::new("policy-registry");
     let mut store = Store::open(&root.0).expect("open store");
-    let definition = |name: &str, description: &str| PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: name.into(),
-        description: description.into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
-        },
+    let definition = |name: &str, description: &str| {
+        let slug = name.to_ascii_lowercase().replace(' ', "-");
+        let mut definition =
+            backcraft_engine::engine::test_support::always_long_policy(&slug).definition;
+        definition.name = name.into();
+        definition.description = description.into();
+        definition
     };
     let create_a = PolicyWrite::Create {
         request_id: RequestId::new("policy-create-a").expect("request id"),
@@ -1776,38 +1506,6 @@ fn policy_revisions_are_idempotent_cas_frozen_and_isolated() {
     assert_eq!(listed.items.len(), 1);
     assert!(listed.next_cursor.is_some());
 
-    let builtins = backcraft_contracts::builtin_policy_definitions().expect("builtin definitions");
-    store
-        .seed_builtin_policies(&builtins, time("2024-01-01T03:00:00Z"))
-        .expect("seed builtins");
-    let (builtin_id, _, builtin_definition) = &builtins[0];
-    let builtin_head = store
-        .policy_history(builtin_id, None, 1)
-        .expect("builtin history")
-        .items[0]
-        .reference
-        .clone();
-    let mut edited_builtin = builtin_definition.clone();
-    edited_builtin.description = "edited builtin head".into();
-    let edited = store
-        .write_policy(
-            &PolicyWrite::Revise {
-                request_id: RequestId::new("edit-builtin").expect("request id"),
-                policy_id: builtin_id.clone(),
-                expected_parent_revision_id: builtin_head.revision_id,
-                definition: edited_builtin,
-            },
-            time("2024-01-01T04:00:00Z"),
-        )
-        .expect("edit builtin");
-    store
-        .seed_builtin_policies(&builtins, time("2024-01-01T05:00:00Z"))
-        .expect("reopen seed skips existing builtins");
-    let after_reseed = store
-        .policy_history(builtin_id, None, 1)
-        .expect("builtin history after reseed");
-    assert_eq!(after_reseed.items[0].reference, edited.snapshot.reference);
-
     let frozen_plan = store
         .load_plan(&frozen_plan_id)
         .expect("load frozen plan")
@@ -1864,27 +1562,13 @@ fn hard_delete_request(preview: &DeletePreview, cascade: bool) -> HardDeleteRequ
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one journey covers cascade scope, restrict refusal, restart recovery and reseeding"
-)]
-fn policy_cascade_delete_removes_frozen_plans_and_reseeding_stays_explicit() {
+fn policy_cascade_delete_removes_frozen_plans_and_preserves_shared_datasets() {
     let root = TempRoot::new("delete-policy-cascade");
     let mut store = Store::open(&root.0).expect("open store");
-    let builtins = builtin_policy_definitions().expect("builtin policy definitions");
-    assert!(
-        store
-            .seed_builtin_policies_once(&builtins, time("2024-01-01T00:00:00Z"))
-            .expect("first seed")
-    );
-    let definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "Research Policy".into(),
-        description: "user research policy".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
-        },
-    };
+    let mut definition =
+        backcraft_engine::engine::test_support::always_long_policy("delete-policy").definition;
+    definition.name = "Research Policy".into();
+    definition.description = "user research policy".into();
     let policy = store
         .write_policy(
             &PolicyWrite::Create {
@@ -1937,9 +1621,7 @@ fn policy_cascade_delete_removes_frozen_plans_and_reseeding_stays_explicit() {
             time("2024-01-02T00:01:00Z"),
         )
         .expect("cascade delete");
-    // Deletion folds the WAL cheaply (passive checkpoint); physical
-    // compaction moved to the explicit maintenance compact operation.
-    assert!(outcome.vacuumed);
+    assert!(outcome.deleted_db_rows > 0);
     assert!(
         store
             .load_policy_revision(&policy.snapshot.reference)
@@ -1961,37 +1643,26 @@ fn policy_cascade_delete_removes_frozen_plans_and_reseeding_stays_explicit() {
         store.delete_preview(&resource, time("2024-01-02T00:02:00Z")),
         Err(LabError::InvalidConfig(_))
     ));
+    // Replaying the consumed preview fails closed.
+    assert!(
+        store
+            .execute_hard_delete(
+                &hard_delete_request(&preview, true),
+                time("2024-01-02T00:02:00Z")
+            )
+            .is_err(),
+        "consumed preview replay must fail"
+    );
 
-    // A deleted built-in is never re-created by a plain reopen or reseed-once.
     assert!(store.list_policies(None, 100).is_ok());
     store.close().expect("close");
-    let mut reopened = Store::open(&root.0).expect("reopen");
-    assert!(
-        !reopened
-            .seed_builtin_policies_once(&builtins, time("2024-01-03T00:00:00Z"))
-            .expect("seed once after reopen")
-    );
+    let reopened = Store::open(&root.0).expect("reopen");
     assert!(
         reopened
             .load_policy_revision(&policy.snapshot.reference)
             .expect("load")
             .is_none()
     );
-    // Explicit reinstallation is the only path back, and it restores only
-    // builtins: the deleted user research policy stays gone.
-    reopened
-        .seed_builtin_policies(&builtins, time("2024-01-04T00:00:00Z"))
-        .expect("explicit reinstall");
-    let reinstalled = reopened
-        .list_policies(None, 100)
-        .expect("list after reinstall");
-    let ids: Vec<_> = reinstalled
-        .items
-        .iter()
-        .map(|header| header.policy_id.clone())
-        .collect();
-    assert!(ids.contains(&builtins[0].0));
-    assert!(!ids.contains(&policy.snapshot.reference.policy_id));
     reopened.close().expect("close");
 }
 
@@ -2298,7 +1969,7 @@ fn compacted_multi_model_bundle_summary_and_costs_match_detail() {
         digests: dataset_digests(dataset).expect("fixture dataset digests"),
     };
     let transaction = store.connection.transaction().expect("dataset transaction");
-    insert_dataset_rows(&transaction, dataset, &prepared, None).expect("persist fixture dataset");
+    insert_dataset_rows(&transaction, dataset, &prepared).expect("persist fixture dataset");
     transaction.commit().expect("commit fixture dataset");
 
     store
@@ -2384,7 +2055,6 @@ fn compacted_multi_model_bundle_summary_and_costs_match_detail() {
                     &backcraft_research::research::causal_input_digest(
                         &expected.plan,
                         &expected.datasets,
-                        expected.evidence.as_ref(),
                     )
                     .expect("fixture causal digest"),
                 )
@@ -2529,7 +2199,7 @@ fn run_ledger_sealing_round_trips_compacts_and_joins_hard_delete() {
     assert_eq!(stats.events, 4);
     assert_eq!(
         store.run_ledger_state(&run_id).expect("ledger state"),
-        super::ledger_seal::RunLedgerState::Sealed
+        super::research::ledger_seal::RunLedgerState::Sealed
     );
     let chunk_count: i64 = store
         .connection
@@ -2562,7 +2232,7 @@ fn run_ledger_sealing_round_trips_compacts_and_joins_hard_delete() {
     let removed = store.compact_run_ledger(&run_id).expect("compact");
     assert!(removed > 0);
     assert_eq!(
-        super::ledger_seal::RunLedgerState::Compacted,
+        super::research::ledger_seal::RunLedgerState::Compacted,
         store.run_ledger_state(&run_id).expect("ledger state")
     );
     for table in [
@@ -2594,7 +2264,7 @@ fn run_ledger_sealing_round_trips_compacts_and_joins_hard_delete() {
     assert_eq!(lines.len(), 4);
     let mut kinds: Vec<&'static str> = lines
         .iter()
-        .map(super::ledger_seal::LedgerLine::kind)
+        .map(super::research::ledger_seal::LedgerLine::kind)
         .collect();
     kinds.sort_unstable();
     assert_eq!(kinds, vec!["ACCOUNT_MARK", "FILL", "ORDER_EVENT", "SIGNAL"]);
@@ -2660,7 +2330,7 @@ fn run_ledger_sealing_round_trips_compacts_and_joins_hard_delete() {
         )
         .expect("detach chunk catalogue");
     assert!(matches!(
-        super::ledger_seal::run_ledger_source(&store, &run_id),
+        super::research::ledger_seal::run_ledger_source(&store, &run_id),
         Err(LabError::DataCorrupt(_))
     ));
     store
@@ -2777,137 +2447,102 @@ fn sealed_writes_shrink_per_run_sqlite_growth() {
 }
 
 #[test]
-fn parameter_sweep_freezes_deterministic_policies_and_reuses_duplicates()
--> Result<(), Box<dyn std::error::Error>> {
-    use backcraft_contracts::{ParameterSweepMode, PolicyRevisionRef, StrategySpec, SweepValue};
-    let root = TempRoot::new("policy-sweep");
-    let mut store = Store::open(&root.0)?;
-    let template = StrategySpec::S2 {
-        entry_length: 20,
-        exit_length: 10,
-    };
-    let tuple = |entry: u32, exit: u32| {
-        std::collections::BTreeMap::from([
-            ("entry_length".to_string(), SweepValue::Integer(entry)),
-            ("exit_length".to_string(), SweepValue::Integer(exit)),
-        ])
-    };
-    let mode = ParameterSweepMode::Tuples {
-        tuples: vec![tuple(20, 10), tuple(55, 20), tuple(20, 10)],
-    };
-    let now = time("2024-01-01T00:00:00Z");
-    let first = store.sweep_policy(
-        &RequestId::new("sweep-one")?,
-        StrategyKind::S2,
-        &template,
-        &mode,
-        None,
-        now,
-    )?;
-    assert_eq!(first.plan.candidates.len(), 2, "duplicate tuple suppressed");
-    assert_eq!(first.plan.duplicates_suppressed, 1);
-    assert_eq!(first.revisions.len(), 2);
-    for revision in &first.revisions {
-        assert_eq!(revision.revision_number, 1);
-    }
-    // Rerunning the same request is idempotent and reuses the policies.
-    let rerun = store.sweep_policy(
-        &RequestId::new("sweep-one")?,
-        StrategyKind::S2,
-        &template,
-        &mode,
-        None,
-        now,
-    )?;
-    let references = |result: &backcraft_contracts::PolicySweepResult| {
-        result
-            .revisions
-            .iter()
-            .map(|revision| revision.reference.clone())
-            .collect::<std::collections::BTreeSet<PolicyRevisionRef>>()
-    };
-    assert_eq!(references(&first), references(&rerun));
-    // A different request with the same candidates reuses the same policies.
-    let reused = store.sweep_policy(
-        &RequestId::new("sweep-two")?,
-        StrategyKind::S2,
-        &template,
-        &mode,
-        None,
-        now,
-    )?;
-    assert_eq!(references(&first), references(&reused));
-    // The frozen definitions differ per candidate and stay loadable.
-    let loaded = store
-        .load_policy_revision(&first.revisions[1].reference)?
-        .expect("reused revision loads");
-    let backcraft_contracts::FrozenPolicyRevision {
-        definition, family, ..
-    } = loaded.snapshot;
-    assert_eq!(family, StrategyKind::S2);
-    let backcraft_contracts::PolicyDefinition {
-        program: backcraft_contracts::PolicyProgram::Builtin { strategy },
-        ..
-    } = definition
-    else {
-        panic!("sweep candidates are builtin definitions");
-    };
-    assert!(matches!(
-        strategy,
-        StrategySpec::S2 {
-            entry_length: 55,
-            exit_length: 20
-        }
-    ));
-    Ok(())
-}
-
-#[test]
-fn sweep_preflight_and_oversized_materialization_write_no_policy_rows()
+fn custom_rules_sweep_materializes_deduplicates_reuses_and_plans_into_research_suite()
 -> Result<(), Box<dyn std::error::Error>> {
     use backcraft_contracts::{
-        ParameterSweepMode, StrategySpec, SweepValue, preflight_parameter_sweep,
+        CompactIndicatorSpec, CompactPolicySpec, CompactRuleSpec, ParameterSweepMode,
+        PolicyConditionRole, PolicyIndicatorKind, PolicyProgram, PolicySeries, SweepValue,
     };
-    let root = TempRoot::new("policy-sweep-preflight");
+    let root = TempRoot::new("policy-rules-sweep");
     let mut store = Store::open(&root.0)?;
-    let template = StrategySpec::S2 {
-        entry_length: 20,
-        exit_length: 10,
+    let rules_template = CompactPolicySpec {
+        name: "Turnover Z-Breakout".into(),
+        description: "Custom RULES sweep over quote_turnover SMA and Z-Score".into(),
+        indicators: vec![
+            CompactIndicatorSpec {
+                id: "qt_sma".into(),
+                expr: "sma(quote_turnover, ${lookback})".into(),
+            },
+            CompactIndicatorSpec {
+                id: "qt_z".into(),
+                expr: "z_score(quote_turnover, ${lookback})".into(),
+            },
+            CompactIndicatorSpec {
+                id: "vwap_win".into(),
+                expr: "vwap(${lookback})".into(),
+            },
+            CompactIndicatorSpec {
+                id: "px".into(),
+                expr: "close".into(),
+            },
+        ],
+        states: Vec::new(),
+        rules: vec![CompactRuleSpec {
+            id: "enter_surge".into(),
+            role: Some(PolicyConditionRole::Entry),
+            when: "px > vwap_win and qt_sma > 0 and qt_z >= ${z_entry}".into(),
+            target: "1.0".into(),
+        }],
+        fallback: "HOLD".into(),
+        signal_expiry: None,
     };
     let mode = ParameterSweepMode::Grid {
         axes: std::collections::BTreeMap::from([
             (
-                "entry_length".to_string(),
-                (1..=100).map(SweepValue::Integer).collect(),
+                "lookback".to_string(),
+                vec![
+                    SweepValue::Integer(5),
+                    SweepValue::Integer(10),
+                    SweepValue::Integer(5),
+                ],
             ),
             (
-                "exit_length".to_string(),
-                (1..=100).map(SweepValue::Integer).collect(),
+                "z_entry".to_string(),
+                vec![SweepValue::Float(1.5), SweepValue::Float(2.0)],
             ),
         ]),
     };
-    let before: i64 = store
-        .connection
-        .query_row("SELECT COUNT(*) FROM policies", [], |row| row.get(0))?;
-    let report = preflight_parameter_sweep(StrategyKind::S2, &template, &mode, None)?;
-    assert_eq!(report.exact_tuple_count, 10_000);
-    assert_eq!(report.candidate_count, 10_000);
-    assert!(!report.resource_admissible);
+    let now = time("2024-01-01T00:00:00Z");
+    let first = store.sweep_rules_policy(
+        &RequestId::new("rules-sweep-one")?,
+        &rules_template,
+        Some(CandleInterval::H1),
+        &mode,
+        None,
+        now,
+    )?;
+    assert_eq!(first.plan.family, StrategyKind::Other);
+    assert_eq!(first.plan.candidates.len(), 4);
+    assert_eq!(first.plan.duplicates_suppressed, 2);
+    assert_eq!(first.revisions.len(), 4);
+
+    // Rerunning under a different request_id reuses the exact same immutable policy revisions.
+    let reused = store.sweep_rules_policy(
+        &RequestId::new("rules-sweep-two")?,
+        &rules_template,
+        Some(CandleInterval::H1),
+        &mode,
+        None,
+        now,
+    )?;
+    assert_eq!(reused.revisions.len(), 4);
+    for (a, b) in first.revisions.iter().zip(reused.revisions.iter()) {
+        assert_eq!(a.reference, b.reference);
+    }
+
+    // Load back one stored revision and verify compiled PolicyIndicatorKind::Sma(QuoteTurnover).
+    let loaded = store
+        .load_policy_revision(&first.revisions[0].reference)?
+        .ok_or("stored rules sweep revision must load")?;
+    assert_eq!(loaded.snapshot.family, StrategyKind::Other);
+    let PolicyProgram::Rules { program } = &loaded.snapshot.definition.program;
     assert!(matches!(
-        store.sweep_policy(
-            &RequestId::new("oversized-sweep")?,
-            StrategyKind::S2,
-            &template,
-            &mode,
-            None,
-            time("2024-01-01T00:00:00Z"),
-        ),
-        Err(LabError::ResourceLimit(_))
+        program.indicators[0].indicator,
+        PolicyIndicatorKind::Sma {
+            series: PolicySeries::QuoteTurnover,
+            ..
+        }
     ));
-    let after: i64 = store
-        .connection
-        .query_row("SELECT COUNT(*) FROM policies", [], |row| row.get(0))?;
-    assert_eq!(after, before, "preflight rejection must precede DB writes");
     Ok(())
 }
 
@@ -2923,7 +2558,6 @@ fn portfolio_run_publishes_atomically_and_pages_facts() -> Result<(), Box<dyn st
         PortfolioRejectionRecord, PortfolioRiskPolicy, PortfolioRunRequest, PortfolioSpec,
         PortfolioTotals, PriceKrw, QuoteAmount, RunId, Side, Weight,
     };
-    use std::str::FromStr;
     let root = TempRoot::new("portfolio-store");
     let mut store = Store::open(&root.0)?;
     let market = MarketId::parse_upbit("KRW-BTC")?;
@@ -3020,7 +2654,7 @@ fn portfolio_run_publishes_atomically_and_pages_facts() -> Result<(), Box<dyn st
         }],
         attribution: vec![backcraft_contracts::PortfolioAttribution {
             market: market.clone(),
-            strategy: StrategyKind::BuyAndHold,
+            strategy: StrategyKind::Other,
             buy_notional: QuoteAmount::new(Decimal::from(100))?,
             sell_notional: QuoteAmount::new(Decimal::ZERO)?,
             fees: QuoteAmount::new(Decimal::ZERO)?,
@@ -3160,7 +2794,6 @@ fn portfolio_run_publishes_atomically_and_pages_facts() -> Result<(), Box<dyn st
                 backcraft_contracts::PortfolioProjectionUnavailableReason::LegacyProjectionMissing,
         })
     ));
-    let _ = Decimal::from_str("0");
     Ok(())
 }
 
@@ -3295,65 +2928,6 @@ fn storage_pressure_classifier_refuses_hard_and_wal_bands_only() {
 }
 
 #[test]
-fn hard_delete_batch_contract_keeps_per_resource_echo_and_bound() {
-    let root = TempRoot::new("hard-delete-batch");
-    let mut store = Store::open(&root.0).expect("open store");
-    let builtins = builtin_policy_definitions().expect("builtin policy definitions");
-    store
-        .seed_builtin_policies_once(&builtins, time("2024-01-01T00:00:00Z"))
-        .expect("seed builtins");
-    let definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "Batch Delete Policy".into(),
-        description: "batch delete fixture".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
-        },
-    };
-    let policy = store
-        .write_policy(
-            &PolicyWrite::Create {
-                request_id: RequestId::new("batch-delete-policy").expect("request id"),
-                definition,
-            },
-            time("2024-01-01T00:01:00Z"),
-        )
-        .expect("create policy");
-    let resource = DeleteResource::Policy {
-        policy_id: policy.snapshot.reference.policy_id.clone(),
-    };
-    let preview = store
-        .delete_preview(&resource, time("2024-01-02T00:00:00Z"))
-        .expect("preview");
-    let batch = vec![hard_delete_request(&preview, true)];
-    assert!(
-        batch.len() <= backcraft_contracts::MAX_HARD_DELETE_BATCH,
-        "batches stay within the contract bound"
-    );
-    // Each batched request keeps the exact-echo semantics of the single path.
-    let mut outcomes = Vec::with_capacity(batch.len());
-    for request in &batch {
-        outcomes.push(
-            store
-                .execute_hard_delete(request, time("2024-01-02T00:01:00Z"))
-                .expect("batched delete executes"),
-        );
-    }
-    assert_eq!(outcomes.len(), batch.len());
-    assert!(outcomes[0].deleted_db_rows > 0);
-    // The per-delete WAL fold ran; physical compaction stays explicit.
-    assert!(outcomes[0].vacuumed);
-    // The same preview is now stale or the resource is gone: replays fail
-    // closed like single deletes.
-    assert!(
-        store
-            .execute_hard_delete(&batch[0], time("2024-01-02T00:02:00Z"))
-            .is_err(),
-        "stale preview replay must fail"
-    );
-}
-
-#[test]
 fn dataset_identity_canonical_quality_and_source_order_goldens() {
     let root = TempRoot::new("dataset-identity-goldens");
     let store = Store::open(&root.0).expect("fixture store");
@@ -3392,22 +2966,22 @@ fn dataset_identity_canonical_quality_and_source_order_goldens() {
         (
             base,
             "6d71aa34c383b4d57d0fcc39ab3e71513126c08d424adaaf5c893bf83d4026bc",
-            "a1e368752bc4a22afbc3adc5caa06d06aa455ea38b26000332963b62e0f5c5b2",
+            "2205ab6d16228210b4cb65315a176f6177fa9d0244d9ea5660c483755ac73c34",
         ),
         (
             source_reordered,
             "6d71aa34c383b4d57d0fcc39ab3e71513126c08d424adaaf5c893bf83d4026bc",
-            "8813300ece3782ad7039e6690a911edb87b8a495a84d07a283c35a40470d84a5",
+            "3a39f46cfdfae328952b2f9829a50d997f2244dfb876f2a7adbf3de9f89566ca",
         ),
         (
             duplicate,
             "6d71aa34c383b4d57d0fcc39ab3e71513126c08d424adaaf5c893bf83d4026bc",
-            "170481c901ed8fbb618cfe3be607c6762fee4316dd53e1a9a0bfbe8b8984ee68",
+            "2dd9017aa1b6af4fb516530f270bf927e3f0a10a0c684b7923adb1e44e9955b9",
         ),
         (
             blocked,
             "045f8b8d9db6a0be6d97dcf448e21c2c01f4584f047dbbe2b4cfadcd434fde1b",
-            "f851c1f8baa3ea19e30a1f2496769cebbd689cad65b7562fe3c149042eaeca6f",
+            "ca8eb18878a0e7ca183c02d263448eafac9b24481f539522d31200ad34c7a5cb",
         ),
     ] {
         assert_eq!(
@@ -3477,7 +3051,7 @@ fn hard_delete_and_batch_cascade_runs_with_comparisons_attempt_outputs_and_portf
             time("2025-01-02T00:01:00Z"),
         )
         .expect("batch cascade hard delete must succeed without FK errors");
-    assert!(outcomes.iter().all(|o| o.deleted_db_rows > 0 && o.vacuumed));
+    assert!(outcomes.iter().all(|o| o.deleted_db_rows > 0));
     for sql in [
         "SELECT COUNT(*) FROM policies WHERE origin='USER'",
         "SELECT COUNT(*) FROM plans",

@@ -27,6 +27,5 @@ Side effect: read.
 - Copy references verbatim. A wrong `definition_digest` fails later as `INPUT_HASH_MISMATCH`.
 - Before `policy_write` `revise`, read the head with `get` and pass its `revision_id` as
   `expected_parent_revision_id`.
-- Older paging names (`after_policy_id`, `before_revision_number`) still work but not with `cursor`.
 
 Schema: [`schema/tools/policy_query.json`](schema/tools/policy_query.json).

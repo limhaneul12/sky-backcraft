@@ -17,26 +17,14 @@ fn ts(hour: u32, minute: u32) -> UtcTimestamp {
     reason = "One explicit hand-computed fixture spells out linked typed candles, partial fills, fees and opening evidence"
 )]
 pub(super) fn fixture() -> AutomationReviewSnapshot {
-    let (policy_id, family, definition) = builtin_policy_definitions().expect("seeds").remove(0);
-    let policy_ref = PolicyRevisionRef {
-        policy_id,
-        revision_id: PolicyRevisionId::from_seed("review"),
-        definition_digest: ContentHash::of_value(&definition).expect("digest"),
-    };
+    let frozen_policy = backcraft_engine::engine::test_support::always_long_policy("review");
+    let policy_ref = frozen_policy.reference.clone();
     let session = AutomationReviewSession {
         session_id: AutomationSessionId::from_seed("review"), mode: AutomationSessionMode::Mock,
-        state: AutomationSessionState::Stopped, policy_ref: policy_ref.clone(),
+        state: AutomationSessionState::Stopped, policy_ref,
         market: MarketId::parse_upbit("KRW-BTC").expect("market"), decision_interval: CandleInterval::H1,
         risk: serde_json::from_value(json!({"max_order_notional_krw":"1000","max_daily_notional_krw":"10000","max_asset_exposure_krw":"10000","max_daily_loss_krw":"1000","max_open_orders":3,"max_orders_per_interval":3,"max_balance_age_seconds":30,"max_feed_age_seconds":30})).expect("risk"),
         created_at_utc: ts(0,0), updated_at_utc: ts(3,0),
-    };
-    let frozen_policy = FrozenPolicyRevision {
-        reference: policy_ref,
-        revision_number: 1,
-        parent_revision_id: None,
-        family,
-        origin: PolicyOrigin::Builtin,
-        definition,
     };
     let mut snapshot = AutomationReviewSnapshot {
         session,
@@ -830,6 +818,120 @@ fn same_time_opening_snapshot_is_ambiguous_even_when_quantity_is_zero() {
         .observed_at_utc = snapshot.orders[0].order.created_at_utc;
     assert!(matches!(
         build_performance(&snapshot),
+        Err(LabError::DataCorrupt(_))
+    ));
+}
+
+fn synthetic_interior_observation(open: UtcTimestamp, close: UtcTimestamp) -> CandleObservation {
+    let px = PriceKrw::new(dec("95")).expect("price");
+    let candle = CandleRecord {
+        market: "KRW-BTC".into(),
+        interval: CandleInterval::H1,
+        open_time_utc: open,
+        close_time_utc: close,
+        open: px,
+        high: px,
+        low: px,
+        close: px,
+        volume: AssetQuantity::new(Decimal::ZERO).expect("zero volume"),
+        quote_turnover: QuoteAmount::new(Decimal::ZERO).expect("zero turnover"),
+        completed: true,
+    };
+    let digest = observation_digest(&candle).expect("digest");
+    CandleObservation {
+        id: ObservationId::from_seed(digest.as_str()),
+        candle,
+        content_digest: digest,
+        raw_object_ids: vec![],
+        constituent_ids: vec![],
+    }
+}
+
+#[test]
+fn synthetic_intrabar_and_tactical_decisions_review_and_reject_tampering() {
+    let mut snapshot = fixture();
+    let interior = ts(1, 30);
+    let observation = synthetic_interior_observation(ts(0, 30), interior);
+    let intent_id = AutomationIntentId::from_seed("synthetic-intrabar-stop");
+    let evaluation = json!({
+        "decision_time_utc": interior,
+        "reasons": ["HARD_STOP_LOSS_BREACHED"],
+        "intrabar_protection": { "trigger_kind": "HARD_STOP_LOSS_BREACHED" }
+    });
+    let evaluation_digest = ContentHash::of_value(&evaluation).expect("eval digest");
+    snapshot.decisions.push(AutomationDecisionRecord {
+        session_id: snapshot.session.session_id.clone(),
+        intent_id: intent_id.clone(),
+        observation_id: observation.id.clone(),
+        decision_time_utc: interior,
+        recorded_at_utc: interior,
+        action: AutomationReviewAction::Sell,
+        state: "REJECTED".into(),
+        candle: observation.clone(),
+        evaluation_digest: evaluation_digest.clone(),
+        evaluation,
+    });
+    let next_seq = snapshot
+        .events
+        .iter()
+        .map(|e| e.sequence)
+        .max()
+        .unwrap_or(0)
+        + 1;
+    snapshot.events.push(AutomationEvent {
+        session_id: snapshot.session.session_id.clone(),
+        sequence: next_seq,
+        kind: AutomationEventKind::SignalObserved,
+        at_utc: interior,
+        detail: json!({
+            "intent_id": intent_id,
+            "action": "SELL",
+            "decision_time_utc": interior,
+            "evaluation_digest": evaluation_digest,
+            "intrabar": true
+        }),
+    });
+
+    assert!(build_performance(&snapshot).is_ok());
+    assert!(build_trade_episodes(&snapshot).is_ok());
+    assert!(export_manifest(&snapshot).is_ok());
+
+    // 1. Missing synthetic event flag must fail closed.
+    let mut missing_flag = snapshot.clone();
+    missing_flag
+        .events
+        .last_mut()
+        .expect("event")
+        .detail
+        .as_object_mut()
+        .expect("object")
+        .remove("intrabar");
+    assert!(matches!(
+        build_performance(&missing_flag),
+        Err(LabError::DataCorrupt(_))
+    ));
+
+    // 2. Synthetic candle leaking into snapshot.candles must fail closed.
+    let mut leaked_candle = snapshot.clone();
+    leaked_candle.candles.push(observation);
+    assert!(matches!(
+        build_performance(&leaked_candle),
+        Err(LabError::DataCorrupt(_))
+    ));
+
+    // 3. Regular (unmarked) decision missing from snapshot.candles must still fail closed.
+    let mut unmarked = snapshot;
+    let decision = unmarked.decisions.last_mut().expect("decision");
+    decision
+        .evaluation
+        .as_object_mut()
+        .expect("eval obj")
+        .remove("intrabar_protection");
+    decision.evaluation_digest = ContentHash::of_value(&decision.evaluation).expect("digest");
+    let updated_digest = decision.evaluation_digest.clone();
+    unmarked.events.last_mut().expect("event").detail["evaluation_digest"] = json!(updated_digest);
+    assert!(matches!(
+        build_performance(&unmarked),
         Err(LabError::DataCorrupt(_))
     ));
 }

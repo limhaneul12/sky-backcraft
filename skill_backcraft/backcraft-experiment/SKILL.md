@@ -21,13 +21,15 @@ request ends at the saved revision.
 
 ## Surfaces
 
-Every tool in stages 1 and 2 is on the CLI lane: run `backcraft call <tool> --request <file | ->` on the
-server host and read the tool's page before its first call (links below; manual: [CLI.md](../cli_skill_guide/CLI.md)).
+Every tool in stages 1 and 2 is on the CLI lane: run `backcraft call <tool> --request <file | -> [--wait]`
+on the server host (pass `--wait` or `--wait-job [--timeout-secs <1..=3600>]` to wait for async jobs to
+reach a terminal state) and read the tool's page before its first call (links below; manual:
+[CLI.md](../cli_skill_guide/CLI.md)).
 Discover with `backcraft tools` and `backcraft tool-schema <tool> --action <name>` (full schemas are large,
 `policy_write` is about 40 KB). Without a shell on the server host, hand the exact command and typed request
 JSON to the host executor as [backcraft-connect](../backcraft-connect/SKILL.md) describes, and
-**never** include trading tokens, Upbit API keys, or owner approval codes in the handoff. While a server owns the data
-root never run direct-open commands (`backcraft policy-write`, `plan`, `collect`, ...) or touch SQLite.
+**never** include trading tokens or Upbit API keys in the handoff. While a server owns the data
+root never run offline direct-open commands (`backcraft backup`, `backcraft restore`) or touch SQLite.
 
 ## 0. Check before running
 
@@ -41,7 +43,9 @@ root never run direct-open commands (`backcraft policy-write`, `plan`, `collect`
 3. Amounts, quantities, weights and bps are decimal strings. Never invent tunnel addresses, past
    run/dataset IDs or keys.
 4. Markets: `1..=20` per collection, schedule, experiment, portfolio or paper session (`MAX_MODELS = 84`).
-   Inspect names, `investment_warning`/`caution` and authoritative `tick_size_krw` with
+   Screen all listed Upbit `KRW-*` markets by 24h turnover, change rate, intraday volatility range, or
+   spread with [market_screener_query](../cli_skill_guide/market_screener_query.md), and inspect names,
+   `investment_warning`/`caution` and authoritative `tick_size_krw` with
    [market_catalog_query](../cli_skill_guide/market_catalog_query.md). Tick size, quantity step and minimum order
    remain explicit experiment inputs; say when assumptions differ from real rules, because that weakens the
    fill simulation.
@@ -56,11 +60,13 @@ root never run direct-open commands (`backcraft policy-write`, `plan`, `collect`
 3. Parent conflict: compare the read original, the intended change and the latest head. Reapply only
    independent changes on the latest parent with a new `request_id`; if the same field or related
    conditions conflict, show the difference and let the user choose. Never rewrite existing revisions.
-4. `BUILTIN` parameters can change, or `RULES` can replace the program; `family` is only a label.
-   User policies are a finite JSON DSL, never Python/Rust/SQL. Before hand-writing a nested AST, use
+4. Policies are authored as finite `RULES` JSON DSL programs (`family` is `OTHER`); never Python/Rust/SQL. Before hand-writing a nested AST, use
    `policy_write` `compile_preview` (compact expressions → validated `PolicyDefinition`, minimum
-   `warmup_bars`, `condition_roles`, `static_warnings`, no storage). The operator catalog (price/volume,
-   moving averages, volatility, Bollinger, MACD, position/time, cost and liquidation P&L, watermarks,
+   `warmup_bars`, `condition_roles`, `static_warnings`, no storage). Window indicators accept any OHLCV /
+   turnover series (`open`, `high`, `low`, `close`, `volume`, `quote_turnover`, e.g. `sma(volume, 20)`,
+   `z_score(quote_turnover, 20)`) plus rolling `vwap(N)`; expanded limits allow up to 512 AST nodes,
+   depth 20, 48 indicators/rules, 24 states, and 60,000 window slots. The operator catalog (price/volume,
+   moving averages, volatility, Bollinger, MACD, VWAP, position/time, cost and liquidation P&L, watermarks,
    candle microstructure, fill events) is in the [definition schema](../cli_skill_guide/schema/policy-definition.json).
 5. For short-term `RULES` policies declare exit rules first (stop-loss, trailing, take-profit, maximum
    holding time) so entries cannot shadow them. The first matching rule wins and state updates read the
@@ -68,9 +74,8 @@ root never run direct-open commands (`backcraft policy-write`, `plan`, `collect`
    state (`GLOBAL`, or `EPISODE`, which resets on re-entry and in cash). Fill-event operators read 0 while
    flat, so a re-entry cooldown needs a `GLOBAL` counter.
 6. Re-read the returned revision. New experiments with declared warmup use schema `3.0`,
-   `strategies: []`, `policy_selections: [exact references]`,
-   `causal_execution: "DECLARED_POLICY_WARMUP"`, `pit_policy: "STRICT_PIT"`. Reproductions of v1/v2 runs
-   keep their original contract (no `causal_execution` in v2).
+   `policy_selections: [exact references]`, `causal_execution: "DECLARED_POLICY_WARMUP"`.
+   Schema `2.0` reproductions omit `causal_execution`.
 
 Multi-timeframe and cross-market rules: an indicator's `source_interval` (`m1`..`d1`) and optional
 `source_market` read only completed bars closed at or before the decision time; missing constituents and
@@ -100,8 +105,7 @@ warm an H1 EMA50); a backtest referencing another market must include its datase
    Fill policies (`ExperimentSpec.execution`): `NEXT_BAR_OPEN`, buy-only `PASSIVE_BUY`, two-sided
    `PASSIVE_LIMIT`. Optional `ExperimentSpec.protection` freezes intrabar OCO stop-loss, take-profit and
    trailing stops with an explicit `intrabar_path`.
-5. Blocked models without stored evidence are `BLOCKED_EVIDENCE` in the plan, not 0 returns; never drop
-   them silently or fabricate evidence (MCP evidence registration is retired).
+5. Never drop blocked models silently or fabricate evidence.
 6. Independent models: [run_backtests](../cli_skill_guide/run_backtests.md) with `{request_id, plan_id, input_digest}`
    exactly as the plan returned. Shared cash (`SHARED_PORTFOLIO`) goes through backcraft-research; a sum
    of independent accounts is never a shared portfolio.
@@ -139,10 +143,14 @@ warm an H1 EMA50); a backtest referencing another market must include its datase
 
 ## 5. Real-time paper session
 
-1. Check startability with [paper_session_query](../cli_skill_guide/paper_session_query.md) `start_options`.
+1. Check startability and presets (including `"upbit-krw-spot-realistic"` with `5 bps` fees, `5,000 KRW`
+   min order, 11 Upbit KRW tick bands, and live orderbook VWAP defaults) with
+   [paper_session_query](../cli_skill_guide/paper_session_query.md) `start_options`.
 2. Start with [paper_session_write](../cli_skill_guide/paper_session_write.md) (exact `policy_ref`, `1..=20` markets,
-   virtual accounts only). The session receives completed bars over the Upbit WebSocket and, after a
-   disconnect or restart, causally backfills the gap via REST before returning to WebSocket.
+   virtual accounts only, plus optional `orderbook_execution` for immediate live-bar orderbook VWAP fills
+   with automatic causal `NEXT_BAR_OPEN` fallback on historical catch-up bars). The session receives
+   completed bars over the Upbit WebSocket and, after a disconnect or restart, causally backfills the gap
+   via REST before returning to WebSocket.
 3. `RECOVERY_REQUIRED` causes differ: `FEED_GAP` is unconfirmed or broken continuity that needs
    investigation; verified exchange no-trade/maintenance spans are stored as `ProviderAbsenceSpan`, and
    `PROVIDER_GAP` blocks only when that proof is missing or contradicted. A thin reference market
@@ -171,9 +179,9 @@ start must already have:
 - protection is read from `dashboard.protection_availability` and watched off-host with
   `scripts/python/protection_watch.py`; fills are ordered by `receipt_sequence`.
 
-On the production trading server every valid OAuth request, `mcp trading:read` included, resolves to
-`SCOPED_OAUTH_TRADING_READ_AND_CONTROL` once the owner approves, and the PKCE consent (never a refresh)
-opens the send switch. Never mutate trading state for research.
+LIVE execution requires loopback Trading MCP (`backcraft mcp-stdio --role control`) and an owner-enabled
+Desktop `LIVE SEND` switch (`live_order_control(enable)` is Desktop-only). Never mutate trading state for
+research.
 
 ## Report
 

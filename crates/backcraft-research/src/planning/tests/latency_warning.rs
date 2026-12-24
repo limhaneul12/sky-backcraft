@@ -5,7 +5,7 @@ use super::{base_plan_warnings, latency_rounding_warning, sample_spec};
 use backcraft_contracts::CandleInterval;
 
 fn rounding(execution_resolution: CandleInterval, latency_ms: u64) -> Option<String> {
-    let mut spec = sample_spec(None);
+    let mut spec = sample_spec();
     spec.execution_resolution = execution_resolution;
     spec.latency_ms = latency_ms;
     latency_rounding_warning(&spec)
@@ -37,7 +37,7 @@ fn sub_bar_latency_is_reported_as_a_lower_bound_in_whole_bars() {
 fn whole_bar_or_zero_latency_is_not_rounded_and_stored_warnings_never_mention_latency() {
     assert_eq!(rounding(CandleInterval::H1, 3_600_000), None);
     assert_eq!(rounding(CandleInterval::D1, 0), None);
-    let mut spec = sample_spec(None);
+    let mut spec = sample_spec();
     spec.execution_resolution = CandleInterval::D1;
     spec.latency_ms = 60_000;
     assert!(

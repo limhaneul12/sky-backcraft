@@ -2,7 +2,7 @@
 
 `collect-h1.json` requests completed public Upbit candles for a fixed seven-day UTC window with 256 warmup bars. Review the dates rather than assuming they represent the latest week.
 
-Run collection, then replace the placeholder in `plan-h1.json` with the returned immutable dataset ID. The plan explicitly includes S1-S5, Buy & Hold and the S5 coverage control for all three supported markets. With no eligible Evidence snapshot, S5 and its coverage control are blocked and retain null performance.
+Run collection and create a `RULES` policy, then replace the dataset ID and `policy_selections` placeholders in `plan-h1.json` with the returned immutable IDs and digest.
 
 `policy-create-custom.json` shows a minimal `RULES` EMA crossover policy, and `policy-create-daytrader-rules.json` shows an Exit-First multi-timeframe intraday `RULES` policy (`D1` trend filter + `M15` opening-range breakout + `-80 bps` stop / `TRAILING_DRAWDOWN_BPS` / `+160 bps` `2R` target / `72`-bar time stop).
 

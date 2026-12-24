@@ -2,7 +2,7 @@
 //!
 //! These routes live exclusively behind the desktop loopback access boundary
 //! (`SERVICE_DESKTOP_ACCESS_TOKEN` + loopback Host + desktop Origin allowlist)
-//! to provide single-round-trip read bundles and immediate OAuth grant controls
+//! to provide single-round-trip read bundles and desktop operator controls
 //! without MCP session handshake overhead.
 
 #[path = "desktop_charts_paper.rs"]
@@ -20,7 +20,6 @@ pub use desktop_charts_paper::{
 };
 
 use crate::contracts::LabError;
-use crate::oauth::{OAuthGrantsSnapshot, OAuthState};
 use axum::{
     Router,
     body::Bytes,
@@ -35,29 +34,14 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone)]
 pub(super) struct DesktopApiState {
     pub(super) database: DatabaseHandle,
-    pub(super) oauth: Option<OAuthState>,
     pub(super) jobs: Option<backcraft_runtime::jobs::JobService>,
     pub(super) trading_control: Option<backcraft_runtime::control_services::TradingControlService>,
     pub(super) live_order_control:
         Option<backcraft_runtime::control_services::LiveOrderControlService>,
-    #[expect(
-        dead_code,
-        reason = "retained in DesktopApiState for desktop runtime handlers"
-    )]
     pub(super) exchange: Option<backcraft_upbit::upbit::UpbitExchangeService>,
     /// Issues operator approvals for gate-attested desktop operator commands.
     pub(super) approval:
         Option<std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>>,
-}
-
-/// Request payload for `POST /desktop/ui/oauth-revoke`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OAuthRevokeRequest {
-    #[serde(default)]
-    pub client_id: Option<String>,
-    #[serde(default)]
-    pub purge_clients: bool,
 }
 
 /// Request payload for `POST /desktop/ui/storage-prune`.
@@ -120,10 +104,9 @@ pub struct DirectResourceDeleteRequest {
 
 /// Construct the Desktop UI helper router (`/desktop/ui/*`) without live runtime handles
 /// (used by lightweight database-only unit tests).
-pub fn router(database: DatabaseHandle, oauth: Option<OAuthState>) -> Router {
+pub fn router(database: DatabaseHandle) -> Router {
     let state = DesktopApiState {
         database,
-        oauth,
         jobs: None,
         trading_control: None,
         live_order_control: None,
@@ -137,7 +120,6 @@ pub fn router(database: DatabaseHandle, oauth: Option<OAuthState>) -> Router {
 /// for realtime telemetry, paper/live sessions, and trading/order control readback.
 pub fn router_with_runtime(
     database: DatabaseHandle,
-    oauth: Option<OAuthState>,
     jobs: backcraft_runtime::jobs::JobService,
     exchange: backcraft_upbit::upbit::UpbitExchangeService,
     controls: backcraft_runtime::control_services::ExchangeControlServices,
@@ -146,7 +128,6 @@ pub fn router_with_runtime(
     let (trading_control, live_order_control) = controls.into_parts();
     let state = DesktopApiState {
         database,
-        oauth,
         jobs: Some(jobs),
         trading_control: Some(trading_control),
         live_order_control: Some(live_order_control),
@@ -158,8 +139,6 @@ pub fn router_with_runtime(
 
 fn build_router(state: DesktopApiState) -> Router {
     Router::new()
-        .route("/desktop/ui/oauth-grants", get(oauth_grants))
-        .route("/desktop/ui/oauth-revoke", post(oauth_revoke))
         .route(
             "/desktop/ui/run-chart-bundle",
             post(desktop_charts_paper::run_chart_bundle),
@@ -209,56 +188,6 @@ fn build_router(state: DesktopApiState) -> Router {
             post(desktop_operator::account_read_refresh),
         )
         .with_state(state)
-}
-
-async fn oauth_grants(State(state): State<DesktopApiState>) -> Response {
-    let Some(oauth) = &state.oauth else {
-        return json_response(
-            StatusCode::OK,
-            &OAuthGrantsSnapshot {
-                oauth_enabled: false,
-                issuer: None,
-                clients: Vec::new(),
-                total_active_access_tokens: 0,
-                total_active_refresh_tokens: 0,
-                total_persisted_refresh_grants: 0,
-            },
-        );
-    };
-    match oauth.list_oauth_client_grants().await {
-        Ok(snapshot) => json_response(StatusCode::OK, &snapshot),
-        Err(error) => lab_error_response(&error),
-    }
-}
-
-async fn oauth_revoke(State(state): State<DesktopApiState>, body: Bytes) -> Response {
-    let request: OAuthRevokeRequest = match parse_optional_json_body(&body, "oauth-revoke") {
-        Ok(parsed) => parsed,
-        Err(response) => return *response,
-    };
-    if let Some(client_id) = &request.client_id
-        && client_id.trim().is_empty()
-    {
-        return error_response(
-            StatusCode::BAD_REQUEST,
-            "INVALID_REQUEST",
-            "client_id must be non-empty when specified",
-        );
-    }
-    let Some(oauth) = &state.oauth else {
-        return error_response(
-            StatusCode::CONFLICT,
-            "CONFLICT",
-            "OAuth is not enabled on this server",
-        );
-    };
-    match oauth
-        .revoke_oauth_grants_with_options(request.client_id.as_deref(), request.purge_clients)
-        .await
-    {
-        Ok(outcome) => json_response(StatusCode::OK, &outcome),
-        Err(error) => lab_error_response(&error),
-    }
 }
 
 async fn datasets_catalog(State(state): State<DesktopApiState>) -> Response {
@@ -551,7 +480,6 @@ pub(super) fn lab_error_response(error: &LabError) -> Response {
 mod tests {
     use super::*;
     use crate::contracts::UtcTimestamp;
-    use axum::body::to_bytes;
     use backcraft_storage::storage::owner::DatabaseOwner;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -621,79 +549,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oauth_routes_report_disabled_and_revoke_when_enabled() {
-        let root = ApiTempRoot::new("oauth");
-        let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
-
-        // Disabled OAuth reports oauth_enabled=false and rejects revoke with 409.
-        let disabled_app = router(owner.handle(), None);
-        let (status, body) = call_route(
-            disabled_app.clone(),
-            TestMethod::Get,
-            "/desktop/ui/oauth-grants",
-            b"",
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["oauth_enabled"], false);
-        assert_eq!(body["clients"], serde_json::json!([]));
-
-        let (revoke_status, _) = call_route(
-            disabled_app,
-            TestMethod::Post,
-            "/desktop/ui/oauth-revoke",
-            b"{}",
-        )
-        .await;
-        assert_eq!(revoke_status, StatusCode::CONFLICT);
-
-        // Enabled OAuth lists registered clients and revokes cleanly.
-        let oauth = OAuthState::new("https://skybackcraft.store", "owner-code-123456".into())
-            .expect("valid oauth")
-            .with_persistent_clients(owner.handle())
-            .await
-            .expect("bind db");
-        let enabled_app = router(owner.handle(), Some(oauth));
-
-        let (list_status, list_body) = call_route(
-            enabled_app.clone(),
-            TestMethod::Get,
-            "/desktop/ui/oauth-grants",
-            b"",
-        )
-        .await;
-        assert_eq!(list_status, StatusCode::OK);
-        assert_eq!(list_body["oauth_enabled"], true);
-        assert_eq!(list_body["issuer"], "https://skybackcraft.store");
-
-        let (bad_revoke, _) = call_route(
-            enabled_app.clone(),
-            TestMethod::Post,
-            "/desktop/ui/oauth-revoke",
-            br#"{"client_id": "   "}"#,
-        )
-        .await;
-        assert_eq!(bad_revoke, StatusCode::BAD_REQUEST);
-
-        let (ok_revoke, revoke_body) = call_route(
-            enabled_app,
-            TestMethod::Post,
-            "/desktop/ui/oauth-revoke",
-            br#"{"client_id": null}"#,
-        )
-        .await;
-        assert_eq!(ok_revoke, StatusCode::OK);
-        assert_eq!(revoke_body["revoked_access_tokens"], 0);
-        assert_eq!(revoke_body["revoked_persisted_refresh_grants"], 0);
-
-        owner.shutdown().expect("shutdown owner");
-    }
-
-    #[tokio::test]
     async fn run_chart_bundle_rejects_unknown_run_and_malformed_payload() {
         let root = ApiTempRoot::new("bundle");
         let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
-        let app = router(owner.handle(), None);
+        let app = router(owner.handle());
 
         let (bad_json_status, _) = call_route(
             app.clone(),
@@ -713,12 +572,6 @@ mod tests {
         .await;
         assert_eq!(missing_status, StatusCode::BAD_REQUEST);
         assert_eq!(missing_body["error"]["category"], "INVALID_CONFIG");
-
-        let response = json_response(StatusCode::OK, &serde_json::json!({"ok": true}));
-        let raw = to_bytes(response.into_body(), 1024)
-            .await
-            .expect("read json response");
-        assert_eq!(raw.as_ref(), br#"{"ok":true}"#);
 
         owner.shutdown().expect("shutdown owner");
     }
@@ -749,6 +602,7 @@ mod tests {
                         execution: ExecutionPolicy::NextBarOpen {
                             participation_cap: Weight::new(Decimal::ONE)?,
                         },
+                        orderbook_execution: None,
                         markets: vec![PaperMarketStart {
                             market: MarketId::parse_upbit("KRW-BTC")?,
                             initial_cash: QuoteAmount::new(Decimal::from(100_000))?,
@@ -788,8 +642,8 @@ mod tests {
         use crate::contracts::{
             BoolExpr, CandleInterval, CompareOp, NumericExpr, POLICY_SCHEMA_VERSION,
             PolicyConditionRole, PolicyConditionRoleDeclaration, PolicyDefinition, PolicyIndicator,
-            PolicyIndicatorKind, PolicyProgram, PolicyRule, PolicySignalExpiry, PolicyState,
-            PolicyStateScope, PolicyTarget, RulesProgram,
+            PolicyIndicatorKind, PolicyProgram, PolicyRule, PolicySeries, PolicySignalExpiry,
+            PolicyState, PolicyStateScope, PolicyTarget, RulesProgram,
         };
 
         PolicyDefinition {
@@ -801,19 +655,28 @@ mod tests {
                     indicators: vec![
                         PolicyIndicator {
                             id: "ema_fast".to_owned(),
-                            indicator: PolicyIndicatorKind::Ema { window: 20 },
+                            indicator: PolicyIndicatorKind::Ema {
+                                window: 20,
+                                series: PolicySeries::Close,
+                            },
                             source_interval: None,
                             source_market: None,
                         },
                         PolicyIndicator {
                             id: "ema_h4".to_owned(),
-                            indicator: PolicyIndicatorKind::Ema { window: 60 },
+                            indicator: PolicyIndicatorKind::Ema {
+                                window: 60,
+                                series: PolicySeries::Close,
+                            },
                             source_interval: Some(CandleInterval::H4),
                             source_market: None,
                         },
                         PolicyIndicator {
                             id: "rsi14".to_owned(),
-                            indicator: PolicyIndicatorKind::Rsi { window: 14 },
+                            indicator: PolicyIndicatorKind::Rsi {
+                                window: 14,
+                                series: PolicySeries::Close,
+                            },
                             source_interval: None,
                             source_market: None,
                         },
@@ -880,7 +743,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn policies_overview_summarizes_rules_builtins_and_reference_counts() {
+    async fn policies_overview_summarizes_rules_and_reference_counts() {
         use crate::contracts::{PolicyWrite, RequestId};
 
         let root = ApiTempRoot::new("policies-overview");
@@ -904,7 +767,7 @@ mod tests {
         let user_policy_id = created.snapshot.reference.policy_id.as_str().to_owned();
         let user_policy_ref = created.snapshot.reference.clone();
 
-        let app = router(owner.handle(), None);
+        let app = router(owner.handle());
         let (status, body) = call_route(
             app.clone(),
             TestMethod::Get,
@@ -914,7 +777,7 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::OK);
         let items = body["items"].as_array().expect("items array");
-        assert!(body["total_count"].as_u64().expect("total_count") >= 2);
+        assert_eq!(body["total_count"].as_u64(), Some(1));
         assert_eq!(body["unreferenced_user_count"], 1);
 
         let user_item = items
@@ -936,18 +799,6 @@ mod tests {
         assert_eq!(user_item["active_paper_count"], 0);
         assert_eq!(user_item["active_live_count"], 0);
         assert_eq!(user_item["referenced"], false);
-
-        let builtin_item = items
-            .iter()
-            .find(|item| item["origin"] == "BUILTIN")
-            .expect("builtin policy present");
-        assert_eq!(builtin_item["referenced"], true);
-        assert!(
-            builtin_item["rules_summary"]
-                .as_str()
-                .expect("rules_summary")
-                .starts_with("내장 전략 (")
-        );
 
         let _paper_id = start_fixture_paper_session(
             &owner.handle(),
@@ -1019,7 +870,7 @@ mod tests {
             .await
             .expect("seed policy revisions");
         assert_ne!(first.revision_id, head.revision_id);
-        let app = router(owner.handle(), None);
+        let app = router(owner.handle());
         let detail = |revision_id: Option<&str>| {
             serde_json::json!({
                 "policy_id": first.policy_id.as_str(),
@@ -1079,13 +930,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resource_delete_protects_builtins_and_refs_and_deletes_unreferenced_items() {
+    async fn resource_delete_protects_refs_and_deletes_unreferenced_items() {
         use crate::contracts::{PolicyWrite, RequestId};
 
         let root = ApiTempRoot::new("resource-delete");
         let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
         let now = UtcTimestamp::parse_rfc3339("2026-10-10T00:00:00Z").expect("valid time");
-        let app = router(owner.handle(), None);
+        let app = router(owner.handle());
 
         let (bad_field_status, _) = call_route(
             app.clone(),
@@ -1101,33 +952,9 @@ mod tests {
         assert_eq!(bad_kind_status, StatusCode::BAD_REQUEST);
         assert_eq!(bad_kind_body["error"]["category"], "INVALID_CONFIG");
 
-        let (overview_status, overview_body) = call_route(
-            app.clone(),
-            TestMethod::Get,
-            "/desktop/ui/policies-overview",
-            b"",
-        )
-        .await;
-        assert_eq!(overview_status, StatusCode::OK);
-        let builtin_id = overview_body["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .find(|item| item["origin"] == "BUILTIN")
-            .expect("builtin exists")["policy_id"]
-            .as_str()
-            .expect("builtin policy_id")
-            .to_owned();
-        let (builtin_del_status, builtin_del_body) =
-            call_resource_delete(app.clone(), "policy", &builtin_id).await;
-        assert_eq!(builtin_del_status, StatusCode::CONFLICT);
-        assert_eq!(builtin_del_body["error"]["category"], "CONFLICT");
-
-        let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()
-            .expect("builtin defs")
-            .into_iter()
-            .next()
-            .expect("at least one builtin");
+        let mut definition =
+            backcraft_engine::engine::test_support::always_long_policy("direct-del-policy")
+                .definition;
         definition.name = "Direct Delete Target Policy".into();
         let created_policy = owner
             .handle()
@@ -1188,7 +1015,7 @@ mod tests {
         let root = ApiTempRoot::new("resource-delete-schedule");
         let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
         let now = UtcTimestamp::parse_rfc3339("2026-10-10T00:00:00Z").expect("valid time");
-        let app = router(owner.handle(), None);
+        let app = router(owner.handle());
 
         let schedule = create_schedule(
             CollectionScheduleRequest {
@@ -1236,11 +1063,9 @@ mod tests {
         let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
         let now = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z").expect("valid time");
 
-        let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()
-            .expect("builtin defs")
-            .into_iter()
-            .next()
-            .expect("at least one builtin");
+        let mut definition =
+            backcraft_engine::engine::test_support::always_long_policy("legacy-mock-policy")
+                .definition;
         definition.name = "Legacy Mock Referenced Policy".into();
         let revision = owner
             .handle()
@@ -1298,7 +1123,7 @@ mod tests {
             .await
             .expect("seed stopped legacy MOCK automation row");
 
-        let app = router(owner.handle(), None);
+        let app = router(owner.handle());
         let (status, body) = call_route(
             app.clone(),
             TestMethod::Get,

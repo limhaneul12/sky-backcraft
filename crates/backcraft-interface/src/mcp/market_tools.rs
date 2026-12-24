@@ -8,7 +8,7 @@ use super::tool_result::{
 };
 use crate::contracts::{
     DEFAULT_ORDERBOOK_MAX_AGE_SECONDS, LabError, MarketCatalogQuery, MarketId,
-    MarketMicrostructureQuery, McpDiagnosticError, McpDiagnosticErrorCode,
+    MarketMicrostructureQuery, MarketScreenerQuery, McpDiagnosticError, McpDiagnosticErrorCode,
     MicrostructureSourcePreference, OrderbookLiquidityGuard,
 };
 use backcraft_upbit::upbit::preview::{
@@ -108,6 +108,26 @@ impl LabMcpService {
         let query: MarketCatalogQuery = parse_arguments("market_catalog_query", arguments)?;
         query.validate().map_err(|error| invalid_params(&error))?;
         result_or_error(self.jobs.query_market_catalog(&query).await)
+    }
+
+    #[tool(
+        description = "Screen all listed Upbit KRW spot markets by 24h quote turnover, change rate, intraday volatility range, and optional top-of-book orderbook spread",
+        input_schema = rmcp::handler::server::common::schema_for_type::<MarketScreenerQuery>(),
+        annotations(
+            title = "Market Screener Query",
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn market_screener_query(
+        &self,
+        arguments: JsonObject,
+    ) -> Result<CallToolResult, McpError> {
+        let query: MarketScreenerQuery = parse_arguments("market_screener_query", arguments)?;
+        query.validate().map_err(|error| invalid_params(&error))?;
+        result_or_error(self.jobs.query_market_screener(&query).await)
     }
 
     #[tool(

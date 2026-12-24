@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import type { McpDesktopClient } from '@/lib/api';
-import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
+import { liveStatus, nextAction } from '@/fixtures/liveStatus';
 import { WorkbenchProvider, useWorkbench } from '@/state/workbench';
 import { ActivityWorkspace } from './ActivityWorkspace';
 
@@ -24,7 +24,7 @@ const session = {
   risk: {},
 };
 
-function renderActivity(next: ReturnType<typeof nextAction>) {
+function renderActivity(next: ReturnType<typeof nextAction>, sessionList?: () => Promise<unknown>) {
   const fetchLiveOpsBundle = vi.fn(async () => ({
     server_kst_date: '2026-12-08',
     roster: [{ session, strategy_name: 'S3 RSI 눌림목' }],
@@ -40,8 +40,9 @@ function renderActivity(next: ReturnType<typeof nextAction>) {
   const client = {
     getBaseUrl: () => 'http://127.0.0.1:1',
     getToken: () => 'a'.repeat(64),
-    automationSessionList: async () => ({ items: [session], returned_count: 1, total_count: 1 }),
+    automationSessionList: sessionList ?? (async () => ({ items: [session], returned_count: 1, total_count: 1 })),
     fetchLiveOpsBundle,
+    realtimePrivateRestart,
   } as unknown as McpDesktopClient;
   const Where = () => <output data-testid="where">{useWorkbench().workspace}</output>;
   render(
@@ -54,6 +55,7 @@ function renderActivity(next: ReturnType<typeof nextAction>) {
   );
   return fetchLiveOpsBundle;
 }
+const realtimePrivateRestart = vi.fn();
 
 describe('실거래: steps that are done on 계좌', () => {
   it.each([
@@ -88,5 +90,29 @@ describe('실거래: steps that are done on 계좌', () => {
     fireEvent.click(button);
     await waitFor(() => expect(fetchBundle.mock.calls.length).toBeGreaterThan(reads));
     expect(screen.getByTestId('where')).toHaveTextContent('activity');
+  });
+});
+
+describe('실거래: the account feed restart step', () => {
+  it('opens 웹소켓, where the restart lives, and sends nothing itself', async () => {
+    renderActivity(nextAction({ id: 'RESTART_ACCOUNT_FEED', label_ko: '계좌 연결 다시 시작 (데스크톱)', enabled: true, who: 'OWNER_DESKTOP' }));
+    fireEvent.click(await screen.findByRole('button', { name: '계좌 연결 다시 시작 (데스크톱)' }));
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('connection'));
+    expect(realtimePrivateRestart).not.toHaveBeenCalled();
+  });
+});
+
+describe('실거래: a session list that was not read is not an empty one', () => {
+  it('shows the failure with a retry, never "no sessions" beside it', async () => {
+    renderActivity(nextAction({ who: 'AI' }), () => Promise.reject(new Error('sqlite busy')));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('불러오지 못했습니다'));
+    expect(screen.queryByText('실거래 세션 없음')).toBeNull();
+    expect(screen.getByRole('button', { name: '재조회' })).toBeInTheDocument();
+  });
+
+  it('shows the loading state while the first read is pending, not the empty copy', () => {
+    renderActivity(nextAction({ who: 'AI' }), () => new Promise(() => {}));
+    expect(screen.getByRole('status', { name: /조회 중/ })).toBeInTheDocument();
+    expect(screen.queryByText('실거래 세션 없음')).toBeNull();
   });
 });

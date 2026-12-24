@@ -14,7 +14,7 @@ import {
   type ControlReadView,
 } from '@/lib/liveops/tradingControl';
 import { useWorkbench } from '@/state/workbench';
-import { RelativeTime } from '@/components/ui/RelativeTime';
+import { RelativeTime, refreshedAgo } from '@/components/ui/RelativeTime';
 import { StatusGlyph, type StatusGlyphKind } from '@/components/ui/StatusGlyph';
 
 export interface TradingControlRead {
@@ -75,6 +75,7 @@ export function useTradingControlRead(nowMs: number): TradingControlRead {
     view: {
       status,
       health,
+      ageMs: trading.dataUpdatedAt > 0 ? nowMs - trading.dataUpdatedAt : null,
       authExpired,
       roster: rosterHealth,
       orderControlAvailable: send.data?.live_order_control_available ?? null,
@@ -143,7 +144,7 @@ export function TradingControlBlock({
     view.health === 'FAILED'
       ? '마지막 읽기 실패 · 아래 값은 마지막으로 읽은 값입니다'
       : view.health === 'STALE'
-        ? '오래된 값 · 새로 불러온 뒤에만 제어할 수 있습니다'
+        ? `${refreshedAgo(view.ageMs ?? null)} · 새로 불러온 뒤에만 제어할 수 있습니다`
         : view.health === 'LOADING'
           ? '읽는 중'
           : null;

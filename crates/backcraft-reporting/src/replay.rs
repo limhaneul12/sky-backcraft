@@ -49,7 +49,6 @@ pub fn replay_package_with_cancel(
         manifest: package.bundle.manifest.clone(),
         plan: package.bundle.plan.clone(),
         datasets: package.bundle.datasets.clone(),
-        evidence: package.bundle.evidence.clone(),
         models: replayed_models,
         semantic_digest: package.bundle.semantic_digest.clone(),
     };
@@ -139,7 +138,6 @@ fn replay_models(
         let model = backcraft_engine::engine::run_model_with_cache(
             &source.plan,
             &source.datasets,
-            source.evidence.as_ref(),
             &source.manifest.run_id,
             admission,
             next_sequence,
@@ -387,7 +385,6 @@ mod tests {
                 .iter()
                 .map(|revision| revision.reference.clone())
                 .collect(),
-            evidence_snapshot_id: bundle.evidence.as_ref().map(|evidence| evidence.id.clone()),
             raw_objects_embedded: false,
             raw_object_dependencies: Vec::new(),
             artifacts: Vec::new(),

@@ -4,15 +4,12 @@ import {
   UNAVAILABLE_PLACEHOLDER,
   compareDecimalStrings,
   decimalSign,
-  formatBytes,
   formatClock,
   formatKrw,
-  formatKstDate,
   formatPercentFromRatio,
+  formatPrice,
   formatQty,
-  formatUtcDetail,
   parseDecimal,
-  ratioPercent,
 } from './decimal';
 
 describe('strict decimal helpers', () => {
@@ -56,31 +53,12 @@ describe('strict decimal helpers', () => {
     );
     expect(sortedDesc).toEqual(['10.0000000002', '10.0000000001', '-5', null, undefined]);
   });
-
-  it('computes ratioPercent and byte formatting cleanly', () => {
-    expect(ratioPercent('250', '1000')).toBe(25);
-    expect(ratioPercent('1500', '1000')).toBe(100);
-    expect(ratioPercent('10', '0')).toBeNull();
-    expect(formatBytes(1024 * 1024 * 284)).toBe('284.0 MiB');
-    expect(formatBytes(1024 * 1024 * 1024)).toBe('1.00 GiB');
-  });
 });
 
 describe('KST clock formatting', () => {
   it('rolls the date over at midnight Seoul time', () => {
     expect(formatClock('2026-12-09T15:00:00Z')).toBe('12-10 00:00:00');
     expect(formatClock('2026-12-09T14:59:59Z')).toBe('12-09 23:59:59');
-  });
-
-  it('uses a 24-hour clock with no 24:00 and no DST shift in any month', () => {
-    expect(formatClock('2026-07-01T15:00:00Z')).toBe('07-02 00:00:00');
-    expect(formatClock('2026-01-01T03:04:05Z')).toBe('01-01 12:04:05');
-  });
-
-  it('adds the year and the zone only when asked', () => {
-    expect(formatClock('2026-12-09T15:00:00Z', { year: true })).toBe('2026-12-10 00:00:00');
-    expect(formatClock('2026-12-09T15:00:00Z', { year: true, zone: true })).toBe('2026-12-10 00:00:00 KST');
-    expect(formatClock('2026-12-09T15:00:00Z', { zone: true })).toBe('12-10 00:00:00 KST');
   });
 
   it('keeps missing input missing and returns an unparseable value unchanged', () => {
@@ -90,12 +68,17 @@ describe('KST clock formatting', () => {
     expect(formatClock('not-a-time')).toBe('not-a-time');
   });
 
-  it('formats the KST calendar date and the UTC hover detail', () => {
-    expect(formatKstDate('2026-12-09T15:00:00Z')).toBe('2026-12-10');
-    expect(formatKstDate('2026-12-09T14:59:59Z')).toBe('2026-12-09');
-    expect(formatKstDate(null)).toBe(UNAVAILABLE_PLACEHOLDER);
-    expect(formatUtcDetail('2026-12-09T15:00:00Z')).toBe('2026-12-09 15:00:00 UTC');
-    expect(formatUtcDetail(null)).toBe(UNAVAILABLE_PLACEHOLDER);
-  });
+});
 
+describe('formatPrice', () => {
+  it('keeps every digit the projection gave and never rounds to whole won', () => {
+    expect(formatPrice('100000000')).toBe('₩100,000,000');
+    expect(formatPrice('0.00001234')).toBe('₩0.00001234');
+    expect(formatPrice('1234.50')).toBe('₩1,234.5');
+  });
+  it('shows a missing price as missing and a masked price as masked', () => {
+    expect(formatPrice(null)).toBe('—');
+    expect(formatPrice(undefined)).toBe('—');
+    expect(formatPrice('1', { masked: true })).toBe('••••••');
+  });
 });

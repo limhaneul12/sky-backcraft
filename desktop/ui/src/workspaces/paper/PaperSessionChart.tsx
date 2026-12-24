@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import type { SessionChartResponse, SessionChartSpan } from '@/lib/contracts';
+import type { EquityChartPoint, SessionChartResponse, SessionChartSpan } from '@/lib/contracts';
 import type { McpDesktopClient } from '@/lib/api';
 import { formatClock, formatPrice } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 import { EmptyState, MoneyValue, QtyValue } from '@/components/ui/Primitives';
 import { barsOfCandles, ChartAttribution, outsideCounts, placeFills, ResearchMultiPaneChart } from '@/components/ResearchMultiPaneChart';
 import { RelativeTime } from '@/components/ui/RelativeTime';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { useLastTradePrice } from './liveChartFeed';
 import { baseAsset } from './paperModel';
 
 const CHART_FAILED_KO = '차트 데이터를 불러오지 못했습니다';
+const EMPTY_EQUITY_POINTS: EquityChartPoint[] = [];
 /** A running session re-reads its newest bars on this cadence while the window is visible; a stopped one is read once. */
 const RUNNING_REFRESH_MS = 5_000;
 /** The whole-session read aggregates up to 10,080 stored bars on the server, so it is re-read less often. */
@@ -208,7 +209,7 @@ export function PaperSessionChart({ client, sessionId, running, fillCountByMarke
             priceOnly
             candles={chart.candles}
             formingCandle={chart.forming_candle}
-            equityPoints={[]}
+            equityPoints={EMPTY_EQUITY_POINTS}
             markers={chart.markers}
             showEma={false}
             showMarkers
@@ -301,8 +302,8 @@ export function PaperSessionChart({ client, sessionId, running, fillCountByMarke
         </h2>
         {shown ? (
           <span className="text-caption text-[var(--meta)] num" title={shown.as_of_utc}>
-            완료된 봉 기준 {formatClock(shown.as_of_utc)} KST · 조회 <RelativeTime atMs={query.dataUpdatedAt || null} warnAfterMs={60_000} />
-            {query.isError ? ' · 새로 불러오지 못해 마지막 값입니다' : ''}
+            완료된 봉 기준 {formatClock(shown.as_of_utc)} KST · 갱신 <RelativeTime atMs={query.dataUpdatedAt || null} warnAfterMs={60_000} />
+            {query.isError ? ' · 새로 불러오지 못했습니다' : ''}
           </span>
         ) : null}
       </div>

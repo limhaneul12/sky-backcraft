@@ -19,14 +19,7 @@
   "properties": {
     "cursor": {
       "default": null,
-      "description": "Legacy alias for the provider end-time bound. Prefer `snapshot_end_time_utc`.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "end_time": {
-      "default": null,
+      "description": "Optional provider end-time alias. Prefer `snapshot_end_time_utc`.",
       "type": [
         "string",
         "null"

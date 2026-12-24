@@ -38,7 +38,7 @@ Session state, lists and raw events belong to `paper_session_query`.
 
 ```text
 {"recorded_decision":{"constrained_action":"HOLD","condition_trace_capture":"CAPTURED",
-   "condition_trace":[{"ast_path":"builtin:entry:close_gt_prior_entry_high","engine_result":false,
+   "condition_trace":[{"ast_path":"rule:entry:cond","engine_result":false,
      "evidence":{"comparison":"GT","kind":"COMPARISON","left":63443000.0,"right":63550000.0},"outcome":{"status":"FALSE"}},...]},
  "non_entry_observations":{"saved_outcome":"NO_ACTION","causal_rejection_attribution_available":false,"state_before":"CASH",...},
  "data_quality":{"condition_trace":"CAPTURED","source_provenance":"NOT_CAPTURED",
@@ -51,8 +51,8 @@ Session state, lists and raw events belong to `paper_session_query`.
   `causal_rejection_attribution_available:false`, do not claim which condition was decisive.
   `unavailable_reasons` means unknown, not "no problem".
 - Audits report `VERIFIED`, `UNSUPPORTED`, `INSUFFICIENT_EVIDENCE`, `CONTRADICTION` and so on; report
-  the status as is and never turn `UNSUPPORTED` or `INSUFFICIENT_EVIDENCE` into pass or fail. `BUILTIN`
-  policies and policies that read another market are `UNSUPPORTED` for audits.
+  the status as is and never turn `UNSUPPORTED` or `INSUFFICIENT_EVIDENCE` into pass or fail. Policies
+  that read another market are `UNSUPPORTED` for audits.
 - `compare_contract`: `contract` is `{"approval_evidence_origin":"CALLER_DECLARED","expected":[…],"observed":[]}`.
   Send `observed` empty; the server fills it from storage. Fact kinds: `POLICY_REVISION` (`reference`),
   `DECISION_INTERVAL` / `EXECUTION_INTERVAL` (`interval`), `COLLECTION_CADENCE` (`interval`,

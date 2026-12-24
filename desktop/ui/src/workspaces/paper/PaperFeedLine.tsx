@@ -1,14 +1,16 @@
 import type { ReactNode } from 'react';
 import { Radio } from 'lucide-react';
-import type { PaperWsBannerDto } from '@/lib/contracts';
+import type { PaperWsBannerDto, RealtimeFeedStatus } from '@/lib/contracts';
 import type { QueryStateStatus } from '@/components/ui/QueryState';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusGlyph, type StatusGlyphKind } from '@/components/ui/StatusGlyph';
-import { formatAgeSecondsKo } from './paperModel';
+import { formatAgeSecondsKo, paperWsBannerPresentation } from './paperModel';
 
 interface PaperFeedLineProps {
   status: QueryStateStatus;
   wsBanner: PaperWsBannerDto | null;
+  /** Market feed of the latest realtime status; newer than the 30 s overview read. */
+  marketFeed: RealtimeFeedStatus | null;
   /** The overview read failed; when a banner exists it is the last known value. */
   isError: boolean;
   dataUpdatedAt: number;
@@ -25,6 +27,7 @@ function feedLine(props: PaperFeedLineProps): { glyph: StatusGlyphKind; text: Re
   if (!wsBanner) {
     return { glyph: 'progress', text: '시세 연결 상태 조회 중', tone: 'text-[var(--muted-foreground)]' };
   }
+  const view = paperWsBannerPresentation(wsBanner);
   // The overview read failed after an earlier success: the banner is the last known value, so it
   // is labelled as such with its age and never keeps the green "수신 중" glyph.
   if (isError) {
@@ -32,21 +35,21 @@ function feedLine(props: PaperFeedLineProps): { glyph: StatusGlyphKind; text: Re
       glyph: 'stale',
       text: (
         <>
-          마지막 값 ({<RelativeTime atMs={dataUpdatedAt || null} />}) · {wsBanner.headline_ko} · 새로
+          갱신 <RelativeTime atMs={dataUpdatedAt || null} /> · {view.headlineKo} · 새로
           불러오지 못했습니다
         </>
       ),
       tone: 'text-[var(--foreground)]',
     };
   }
-  const glyph: StatusGlyphKind =
-    wsBanner.tone === 'ok' ? 'ok' : wsBanner.tone === 'warn' ? 'stale' : wsBanner.tone === 'err' ? 'error' : 'off';
-  return { glyph, text: wsBanner.headline_ko, tone: 'text-[var(--foreground)]' };
+  return { glyph: view.glyph, text: view.headlineKo, tone: 'text-[var(--foreground)]' };
 }
 
 export function PaperFeedLine(props: PaperFeedLineProps) {
-  const { wsBanner, isError, onOpenConnectionDrawer } = props;
+  const { wsBanner, marketFeed, isError, onOpenConnectionDrawer } = props;
   const feed = feedLine(props);
+  const bannerView = wsBanner ? paperWsBannerPresentation(wsBanner) : null;
+  const traffic = marketFeed ?? wsBanner;
   return (
     <div
       aria-label="실시간 시세 및 단절 자동 복구 상태"
@@ -60,10 +63,10 @@ export function PaperFeedLine(props: PaperFeedLineProps) {
             {' '}
             (스캔 {wsBanner.recovery_pages_scanned}/{wsBanner.recovery_page_limit} 페이지)
           </span>
-        ) : wsBanner && wsBanner.tone === 'ok' && !isError ? (
+        ) : bannerView && bannerView.tone === 'ok' && !isError ? (
           <span className="text-[var(--muted-foreground)]">
-            {' · '}마지막 수신 <span className="num">{formatAgeSecondsKo(wsBanner.last_received_at_utc)}</span>
-            {' · '}최근 1분 <span className="num">{wsBanner.events_last_60s}건</span> 유입
+            {' · '}마지막 수신 <span className="num">{formatAgeSecondsKo(traffic?.last_received_at_utc)}</span>
+            {' · '}최근 1분 <span className="num">{traffic?.events_last_60s ?? 0}건</span> 유입
           </span>
         ) : null}
       </p>

@@ -1,8 +1,8 @@
 # Durable research automation
 
-Sky Backcraft keeps SQLite and the native domain/port/auth settings. Three tagged
-CLI-endpoint tools (`backcraft call`, not on the Local or OAuth MCP) add research workflow control: `research_suite`, `collection_schedule`
-and `storage_maintenance`. Their CLI names use hyphens. All fills remain simulated;
+Sky Backcraft keeps SQLite and loopback-only local settings. Three tagged
+CLI-endpoint tools (`backcraft call`, not on Local or Trading MCP) add research workflow control: `research_suite`, `collection_schedule`
+and `storage_maintenance`. All fills remain simulated;
 these functions neither submit exchange orders nor establish profitability.
 
 ## Suites
@@ -11,9 +11,9 @@ Create a `ResearchSuiteRequest` with an `ExperimentSpec` template, a tagged
 `design` (`batch` or `walk_forward`) and `cost_sweep.fee_bps` /
 `cost_sweep.slippage_bps`. Candidate parameter tuples are exact immutable policy
 revisions in `template.policy_selections`; create their definitions with the
-existing `policy_write` tool. The template requires schema `3.0`,
-`causal_execution: "DECLARED_POLICY_WARMUP"`, and `pit_policy: "STRICT_PIT"`.
-Old v1/v2 plans and exports retain their prior execution semantics.
+existing `policy_write` tool. The template requires schema `3.0` and
+`causal_execution: "DECLARED_POLICY_WARMUP"`.
+Old v2 plans and exports retain their prior execution semantics.
 
 The sweep generates the fee × slippage scenarios, applying the fee to both sides
 and maker fees. Spread, impact, latency, market-rule provenance and capital remain
@@ -104,6 +104,5 @@ storage closes. The SQLite owner remains one bounded OS-thread actor.
 
 `cargo xtask ci` is the canonical settled-source gate. Runtime acceptance also
 requires actual SQLite/MCP suites and schedule restart, backup restore and
-retention safety journeys. Remote OAuth endpoint and ChatGPT invocation receipts are
-separate and source-fingerprint scoped. A focused test pass alone is not the
+retention safety journeys. A focused test pass alone is not the
 whole-feature acceptance record.

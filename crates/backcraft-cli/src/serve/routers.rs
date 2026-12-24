@@ -1,9 +1,9 @@
-//! Axum/RMCP route composition per listener and authentication mode.
+//! Axum/RMCP route composition per loopback listener and local authentication mode.
 
 use super::ControlledExchange;
 use super::access::{desktop_allowed_hosts, desktop_allowed_origins};
-use super::config::ServerAuth;
-use backcraft_cli::contracts::LabError;
+use backcraft_cli::contracts::{LabError, McpDiagnosticError, McpDiagnosticErrorCode};
+use backcraft_interface::local_auth::LocalTradingTokens;
 use backcraft_interface::mcp::{self, LabMcpService};
 use backcraft_interface::realtime_events::{
     MAX_REALTIME_EVENT_CLIENTS, RealtimeEventAuthorization, RealtimeEventTasks, RealtimeEvents,
@@ -32,21 +32,16 @@ pub(super) fn build_cli_router(
         .with_max_request_body_bytes(backcraft_interface::transport::MAX_REQUEST_BODY_BYTES)
         .with_cancellation_token(cancellation.child_token())
         .with_allowed_hosts(desktop_allowed_hosts(cli_port));
-    let cli_db = database.clone();
-    let cli_upbit = upbit.clone();
-    let cli_jobs = job_service.clone();
-    let cli_exchange = public_upbit_exchange.clone();
+    let cli_mcp = LabMcpService::new_with_exchange(
+        database.clone(),
+        upbit.clone(),
+        job_service.clone(),
+        mcp::McpExposure::Cli,
+        public_upbit_exchange.exchange.clone(),
+        public_upbit_exchange.controls.clone(),
+    );
     let service = StreamableHttpService::new(
-        move || {
-            Ok(LabMcpService::new_with_exchange(
-                cli_db.clone(),
-                cli_upbit.clone(),
-                cli_jobs.clone(),
-                mcp::McpExposure::Cli,
-                cli_exchange.exchange.clone(),
-                cli_exchange.controls.clone(),
-            ))
-        },
+        move || Ok(cli_mcp.clone()),
         LocalSessionManager::default().into(),
         config,
     );
@@ -54,16 +49,16 @@ pub(super) fn build_cli_router(
 }
 
 pub(super) fn build_public_realtime_router(
-    server_auth: &ServerAuth,
+    trading_tokens: Option<&LocalTradingTokens>,
     job_service: &backcraft_runtime::jobs::JobService,
     cancellation: &tokio_util::sync::CancellationToken,
     realtime_tasks: &RealtimeEventTasks,
 ) -> axum::Router {
     let realtime_clients =
         std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_REALTIME_EVENT_CLIENTS));
-    let realtime_authorization = match server_auth {
-        ServerAuth::OAuth(oauth) => RealtimeEventAuthorization::OAuth(oauth.clone()),
-        ServerAuth::None => RealtimeEventAuthorization::PublicMarket,
+    let realtime_authorization = match trading_tokens {
+        Some(tokens) => RealtimeEventAuthorization::TradingTokens(tokens.clone()),
+        None => RealtimeEventAuthorization::PublicMarket,
     };
     RealtimeEvents::new(
         job_service.subscribe_realtime_status(),
@@ -75,109 +70,97 @@ pub(super) fn build_public_realtime_router(
     .router("/realtime/events")
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "router composition binds explicit process-owned auth, storage, exchange and transport handles across auth modes"
-)]
-pub(super) fn build_public_mcp_and_oauth_routers(
-    server_auth: &ServerAuth,
-    trading_mcp: bool,
+pub(super) fn build_mcp_router(
+    trading_tokens: Option<&LocalTradingTokens>,
     database: &DatabaseHandle,
     upbit: &UpbitClient,
     job_service: &backcraft_runtime::jobs::JobService,
     public_upbit_exchange: &ControlledExchange,
     desktop_upbit_exchange: Option<&ControlledExchange>,
     config: rmcp::transport::streamable_http_server::StreamableHttpServerConfig,
-) -> Result<(axum::Router, axum::Router), LabError> {
+) -> Result<axum::Router, LabError> {
     use rmcp::transport::streamable_http_server::{
         StreamableHttpService, session::local::LocalSessionManager,
     };
 
-    let exposure = server_auth.exposure();
-    match server_auth {
-        ServerAuth::OAuth(oauth) => {
-            let oauth_resource_metadata_url = trading_mcp.then(|| oauth.resource_metadata_url());
-            let oauth_db = database.clone();
-            let oauth_upbit = upbit.clone();
-            let oauth_jobs = job_service.clone();
-            let oauth_exchange = if trading_mcp {
-                desktop_upbit_exchange
-                    .ok_or_else(|| {
-                        LabError::InvalidConfig(
-                            "trading MCP requires the credential-backed exchange service".into(),
-                        )
-                    })?
-                    .clone()
-            } else {
-                public_upbit_exchange.clone()
-            };
-            let oauth_service = StreamableHttpService::new(
-                move || {
-                    let service = LabMcpService::new_with_exchange(
-                        oauth_db.clone(),
-                        oauth_upbit.clone(),
-                        oauth_jobs.clone(),
-                        mcp::McpExposure::OAuth,
-                        oauth_exchange.exchange.clone(),
-                        oauth_exchange.controls.clone(),
-                    )
-                    .with_operator_approval(oauth_exchange.approval.clone());
-                    Ok(match &oauth_resource_metadata_url {
-                        Some(url) => service.with_remote_trading_oauth(url.clone()),
-                        None => service,
-                    })
-                },
-                LocalSessionManager::default().into(),
-                config,
-            );
-            let oauth_state = oauth.clone();
-            let protected_oauth = axum::Router::new()
-                .nest_service("/mcp", oauth_service)
-                .route_layer(axum::middleware::from_fn(
-                    move |mut request: axum::http::Request<axum::body::Body>,
-                          next: axum::middleware::Next| {
-                        let state = oauth_state.clone();
-                        async move {
-                            match state.authenticate_request_headers(request.headers()) {
-                                Ok(permissions) => {
-                                    request.extensions_mut().insert(permissions);
-                                    next.run(request).await
-                                }
-                                Err(diagnostic) => {
-                                    backcraft_interface::oauth::diagnostic_to_http_response(
-                                        &diagnostic,
-                                        &state.resource_metadata_url(),
-                                    )
-                                }
-                            }
+    if let Some(tokens) = trading_tokens {
+        let trading_exchange = desktop_upbit_exchange.ok_or_else(|| {
+            LabError::InvalidConfig(
+                "trading MCP requires the credential-backed exchange service".into(),
+            )
+        })?;
+        let trading_mcp = LabMcpService::new_with_exchange(
+            database.clone(),
+            upbit.clone(),
+            job_service.clone(),
+            mcp::McpExposure::Trading,
+            trading_exchange.exchange.clone(),
+            trading_exchange.controls.clone(),
+        )
+        .with_operator_approval(trading_exchange.approval.clone())
+        .with_local_trading();
+        let trading_service = StreamableHttpService::new(
+            move || Ok(trading_mcp.clone()),
+            LocalSessionManager::default().into(),
+            config,
+        );
+        let auth_tokens = tokens.clone();
+        Ok(axum::Router::new()
+            .nest_service("/mcp", trading_service)
+            .route_layer(axum::middleware::from_fn(
+                move |mut request: axum::http::Request<axum::body::Body>,
+                      next: axum::middleware::Next| {
+                    let auth_tokens = auth_tokens.clone();
+                    async move {
+                        if let Some(role) = auth_tokens.authenticate_headers(request.headers()) {
+                            request.extensions_mut().insert(role);
+                            next.run(request).await
+                        } else {
+                            unauthorized_local_trading_response()
                         }
-                    },
-                ));
-            Ok((protected_oauth, oauth.router()))
-        }
-        ServerAuth::None => {
-            let mcp_db = database.clone();
-            let mcp_upbit = upbit.clone();
-            let mcp_jobs = job_service.clone();
-            let mcp_exchange = public_upbit_exchange.clone();
-            let service = StreamableHttpService::new(
-                move || {
-                    Ok(LabMcpService::new_with_exchange(
-                        mcp_db.clone(),
-                        mcp_upbit.clone(),
-                        mcp_jobs.clone(),
-                        exposure,
-                        mcp_exchange.exchange.clone(),
-                        mcp_exchange.controls.clone(),
-                    ))
+                    }
                 },
-                LocalSessionManager::default().into(),
-                config,
-            );
-            let router = axum::Router::new().nest_service("/mcp", service);
-            Ok((router, axum::Router::new()))
-        }
+            )))
+    } else {
+        let local_mcp = LabMcpService::new_with_exchange(
+            database.clone(),
+            upbit.clone(),
+            job_service.clone(),
+            mcp::McpExposure::Local,
+            public_upbit_exchange.exchange.clone(),
+            public_upbit_exchange.controls.clone(),
+        );
+        let service = StreamableHttpService::new(
+            move || Ok(local_mcp.clone()),
+            LocalSessionManager::default().into(),
+            config,
+        );
+        Ok(axum::Router::new().nest_service("/mcp", service))
     }
+}
+
+fn unauthorized_local_trading_response() -> axum::response::Response {
+    let diagnostic = McpDiagnosticError {
+        error_code: McpDiagnosticErrorCode::AuthenticationFailed,
+        rfc_error: "invalid_token".into(),
+        error_description: "Missing or invalid local trading bearer token".into(),
+        remediation: "Connect via `backcraft mcp-stdio --role read|control` or present a valid bearer token from <data-root>/.mcp-endpoint.json.".into(),
+        retry_after_secs: None,
+        required_scope: None,
+    };
+    let body = serde_json::to_string_pretty(&diagnostic).unwrap_or_else(|_| "{}".to_owned());
+    axum::http::Response::builder()
+        .status(axum::http::StatusCode::UNAUTHORIZED)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )
+        .header(
+            axum::http::header::WWW_AUTHENTICATE,
+            "Bearer realm=\"sky-backcraft-local\"",
+        )
+        .body(axum::body::Body::from(body))
+        .unwrap_or_else(|_| axum::response::Response::default())
 }
 
 #[expect(
@@ -191,7 +174,6 @@ pub(super) fn build_desktop_router(
     upbit: &UpbitClient,
     job_service: &backcraft_runtime::jobs::JobService,
     desktop_exchange: &ControlledExchange,
-    oauth_state: Option<backcraft_interface::oauth::OAuthState>,
     cancellation: &tokio_util::sync::CancellationToken,
     realtime_tasks: &RealtimeEventTasks,
 ) -> axum::Router {
@@ -209,22 +191,17 @@ pub(super) fn build_desktop_router(
         .allowed_hosts
         .extend(desktop_allowed_hosts(desktop_listen_port));
 
-    let desktop_db = database.clone();
-    let desktop_upbit = upbit.clone();
-    let desktop_jobs = job_service.clone();
-    let desktop_exchange_clone = desktop_exchange.clone();
+    let desktop_mcp = LabMcpService::new_with_exchange(
+        database.clone(),
+        upbit.clone(),
+        job_service.clone(),
+        mcp::McpExposure::Desktop,
+        desktop_exchange.exchange.clone(),
+        desktop_exchange.controls.clone(),
+    )
+    .with_operator_approval(desktop_exchange.approval.clone());
     let desktop_service = StreamableHttpService::new(
-        move || {
-            Ok(LabMcpService::new_with_exchange(
-                desktop_db.clone(),
-                desktop_upbit.clone(),
-                desktop_jobs.clone(),
-                mcp::McpExposure::Desktop,
-                desktop_exchange_clone.exchange.clone(),
-                desktop_exchange_clone.controls.clone(),
-            )
-            .with_operator_approval(desktop_exchange_clone.approval.clone()))
-        },
+        move || Ok(desktop_mcp.clone()),
         LocalSessionManager::default().into(),
         desktop_config,
     );
@@ -244,7 +221,6 @@ pub(super) fn build_desktop_router(
     .router("/desktop/realtime/events");
     let desktop_ui = mcp::desktop_api::router_with_runtime(
         database.clone(),
-        oauth_state,
         job_service.clone(),
         desktop_exchange.exchange.clone(),
         desktop_exchange.controls.clone(),

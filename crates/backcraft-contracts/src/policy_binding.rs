@@ -2,7 +2,7 @@
 
 use super::{
     ContentHash, ExperimentSpec, FrozenPolicyRevision, LabError, ModelAdmission, PolicyProgram,
-    PolicyRevisionRef, ResolvedPlan, StrategyKind, StrategySpec,
+    PolicyRevisionRef, ResolvedPlan, StrategyKind,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,47 +10,32 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum StrategyBinding {
-    Legacy(StrategySpec),
     Policy {
         reference: PolicyRevisionRef,
         family: StrategyKind,
     },
 }
 
-impl From<StrategySpec> for StrategyBinding {
-    fn from(spec: StrategySpec) -> Self {
-        Self::Legacy(spec)
-    }
-}
-
 impl StrategyBinding {
     #[must_use]
     pub fn kind(&self) -> StrategyKind {
-        match self {
-            Self::Legacy(spec) => spec.kind(),
-            Self::Policy { family, .. } => *family,
-        }
+        let Self::Policy { family, .. } = self;
+        *family
     }
     #[must_use]
     pub fn policy_ref(&self) -> Option<&PolicyRevisionRef> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::Policy { reference, .. } => Some(reference),
-        }
+        let Self::Policy { reference, .. } = self;
+        Some(reference)
     }
     /// Resolve only the immutable body embedded in this plan, never a registry head.
     /// # Errors
     /// Rejects missing, mismatched or altered frozen definitions.
     pub fn program(&self, plan: &ResolvedPlan) -> Result<PolicyProgram, LabError> {
-        match self {
-            Self::Legacy(spec) => Ok(PolicyProgram::Builtin {
-                strategy: spec.clone(),
-            }),
-            Self::Policy { reference, family } => Ok(frozen_policy(plan, reference, *family)?
-                .definition
-                .program
-                .clone()),
-        }
+        let Self::Policy { reference, family } = self;
+        Ok(frozen_policy(plan, reference, *family)?
+            .definition
+            .program
+            .clone())
     }
 }
 
@@ -87,16 +72,6 @@ pub fn strategy_binding(
         plan.spec.schema_version.as_str(),
         plan.spec.causal_execution,
     ) {
-        (None, "1.0", None) => plan
-            .spec
-            .strategies
-            .iter()
-            .find(|strategy| strategy.kind() == admission.strategy)
-            .cloned()
-            .map(StrategyBinding::Legacy)
-            .ok_or_else(|| {
-                LabError::InputHashMismatch("legacy admission has no matching strategy".into())
-            }),
         (Some(reference), "2.0", None)
         | (Some(reference), "3.0", Some(super::CausalExecutionPolicy::DeclaredPolicyWarmup)) => {
             let binding = StrategyBinding::Policy {

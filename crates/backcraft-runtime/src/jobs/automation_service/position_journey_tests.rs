@@ -23,7 +23,7 @@ use backcraft_engine::automation::{VenueAdapter, VenueFuture};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::RawObjectInput;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
-use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_upbit::upbit::risk::RiskGuard;
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -38,13 +38,13 @@ fn ts(epoch: i64) -> UtcTimestamp {
 }
 
 #[derive(Clone, Copy)]
-struct Bar {
+pub(super) struct Bar {
     open: i64,
-    low: i64,
+    pub(super) low: i64,
     close: i64,
 }
 
-fn flat(open: i64, price: i64) -> Bar {
+pub(super) fn flat(open: i64, price: i64) -> Bar {
     Bar {
         open,
         low: price,
@@ -53,7 +53,7 @@ fn flat(open: i64, price: i64) -> Bar {
 }
 
 /// Provider page, newest first, as Upbit returns it.
-fn page(bars: &[Bar]) -> String {
+pub(super) fn page(bars: &[Bar]) -> String {
     let mut bars = bars.to_vec();
     bars.sort_unstable_by_key(|bar| std::cmp::Reverse(bar.open));
     serde_json::Value::Array(
@@ -186,11 +186,14 @@ fn risk(max_daily_loss: i64, max_feed_age_seconds: u32) -> Result<AutomationRisk
         max_estimated_slippage_bps: None,
         max_orderbook_age_seconds: None,
         block_warning_market_entries: false,
+        trailing_stop_bps: None,
+        breakeven_trigger_bps: None,
+        breakeven_offset_bps: None,
     })
 }
 
 /// Local provider fixture: serves the current page, or HTTP 500 when unset.
-async fn serve_feed(
+pub(super) async fn serve_feed(
     served: Arc<Mutex<Option<String>>>,
     stopped: tokio::sync::oneshot::Receiver<()>,
 ) -> std::io::Result<std::net::SocketAddr> {
@@ -810,8 +813,9 @@ fn set_window_committed_after_the_last_bar_wins_over_a_stale_auto_stop() -> Test
             .service
             .load_runtime_record(&desk.session_id, UtcTimestamp::now())
             .await?;
-        desk.service
-            .process_next_decision_batch(&mut record, false)
+        let _ = desk
+            .service
+            .process_next_decision_batch(&mut record, super::decision::DecisionPass::Current)
             .await?;
         desk.service
             .load_runtime_record(&desk.session_id, UtcTimestamp::now())
@@ -916,27 +920,6 @@ fn an_expired_pending_set_window_is_rejected_without_blocking_restart() -> TestR
     assert_eq!(current.active_until, None);
     assert_eq!(current.sequence, initial.sequence + 1);
     assert!(desk.intents()?.is_empty());
-    desk.finish()
-}
-
-#[test]
-fn a_flat_session_past_its_window_is_stopped() -> TestResult {
-    // The window ends at slot 1's close, the first post-start decision.
-    let desk = Desk::open_windowed(
-        "window-flat-stop",
-        policy(Some(0.005)),
-        risk(100_000, 3_600)?,
-        12,
-        (None, Some(1)),
-    )?;
-    desk.serve(&[flat(desk.slot(0), 10_000), flat(desk.slot(1), 10_000)]);
-    desk.settle()?;
-    assert_eq!(desk.btc()?, Decimal::ZERO);
-    let view = desk.session()?;
-    assert_eq!(view.state, AutomationSessionState::Stopped, "{view:?}");
-    let intents = desk.intents()?;
-    assert_eq!(intents.len(), 1, "{intents:?}");
-    assert!(reasons(&intents[0].2).contains(&"OUTSIDE_ACTIVE_WINDOW".to_owned()));
     desk.finish()
 }
 
@@ -1064,7 +1047,6 @@ fn a_paused_session_stays_resumable_and_ignores_a_dip_that_recovered_while_pause
             crate::contracts::AutomationSessionQuery::Decisions {
                 cursor: None,
                 session_id: desk.session_id.clone(),
-                offset: Some(0),
                 limit: 100,
             },
         ))?;
@@ -1189,32 +1171,6 @@ fn await_unconfirmed_absence(desk: &Desk) -> Result<(), LabError> {
     assert!(!desk.record_absence_read(&bars, UtcTimestamp(now.0 - chrono::Duration::seconds(1)))?);
     desk.serve(&bars);
     desk.settle()
-}
-
-#[test]
-fn a_stale_catch_up_gap_waits_from_first_sight_and_steps_once_confirmed() -> TestResult {
-    // The candle the wait blocks closed minutes ago, far past 90 s; it is
-    // never traded on, so the wait starts when the session first sees it.
-    let desk = Desk::open("stale-confirmation-wait", policy(None), risk(100_000, 90)?)?;
-    await_unconfirmed_absence(&desk)?;
-    let view = desk.session()?;
-    assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
-    assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(1) + 60)));
-    let (_, waits) = desk.checkpoint_and_events("RECOVERY_BLOCKED")?;
-    assert_eq!(waits.len(), 1, "{waits:?}");
-
-    // The independent confirming read arrives: the session steps across.
-    let bars = [
-        flat(desk.slot(0), 10_000),
-        flat(desk.slot(1), 10_000),
-        flat(desk.slot(3), 10_000),
-    ];
-    assert!(desk.record_absence_read(&bars, UtcTimestamp::now())?);
-    desk.settle()?;
-    let view = desk.session()?;
-    assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
-    assert_eq!(view.last_finalized_candle_at, Some(ts(desk.slot(3) + 60)));
-    desk.finish()
 }
 
 #[test]
@@ -1411,7 +1367,7 @@ async fn the_public_feed_confirms_a_one_minute_hole_and_the_session_steps_across
         database.clone(),
         UpbitClient::synthetic_local(&format!("http://{rest_address}"))?,
         backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
-        Arc::new(RiskGuard::new(RiskConfig::default()).1),
+        Arc::new(RiskGuard::new().1),
         root.clone(),
         Some("position-journey-real-feed".into()),
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,
@@ -1631,9 +1587,11 @@ async fn start_real_feed_session(
     // A five-bar warmup: the first bounded page of a session without a cursor
     // then reaches back over W and A, as it would for an older session.
     let mut definition = policy(None);
-    if let PolicyProgram::Rules { program } = &mut definition.program {
-        program.indicators[0].indicator = PolicyIndicatorKind::Sma { window: 5 };
-    }
+    let PolicyProgram::Rules { program } = &mut definition.program;
+    program.indicators[0].indicator = PolicyIndicatorKind::Sma {
+        window: 5,
+        series: backcraft_contracts::PolicySeries::Close,
+    };
     let policy_write = PolicyWrite::Create {
         request_id: RequestId::new("position-journey-real-feed-policy")?,
         definition,

@@ -6,6 +6,7 @@ mod credentials;
 mod data_root;
 mod error;
 mod log_writer;
+mod platform;
 mod runtime;
 mod secrets;
 mod self_test;
@@ -54,12 +55,10 @@ fn main() {
         .manage(Arc::clone(&runtime))
         .invoke_handler(tauri::generate_handler![
             commands::get_desktop_bootstrap,
-            commands::get_runtime_status,
             commands::manage_upbit_credentials,
             commands::manage_data_root,
             commands::update_runtime_config,
             commands::control_runtime,
-            commands::copy_oauth_owner_code,
             commands::read_runtime_logs,
         ])
         .setup(move |app| {

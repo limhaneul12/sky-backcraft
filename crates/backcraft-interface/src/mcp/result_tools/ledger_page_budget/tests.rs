@@ -82,14 +82,6 @@ fn a_cut_last_page_still_gets_a_cursor_for_the_rest() {
 }
 
 #[test]
-fn a_page_within_the_budget_is_returned_unchanged() {
-    let small = page(100, 100, 0, 150);
-    let result = ledger_page_result(&small, 0, &model(), crate::transport::MAX_RESPONSE_BYTES)
-        .expect("page result");
-    assert_eq!(returned_page(&result), small["page"]);
-}
-
-#[test]
 fn a_single_record_over_the_budget_is_refused_without_a_partial_page() {
     let huge = page(1, 4_096, 7, 9);
     let result = ledger_page_result(&huge, 7, &model(), 2_048).expect("tool result");

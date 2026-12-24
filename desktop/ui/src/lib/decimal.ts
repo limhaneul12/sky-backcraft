@@ -255,7 +255,8 @@ const KST_PARTS = new Intl.DateTimeFormat('en-GB', {
 
 type KstFields = Record<'year' | 'month' | 'day' | 'hour' | 'minute' | 'second', string>;
 
-function kstFields(date: Date): KstFields {
+/** The KST wall-clock fields of an instant, two-digit and 24-hour. */
+export function kstFields(date: Date): KstFields {
   const out: Record<string, string> = {};
   for (const part of KST_PARTS.formatToParts(date)) out[part.type] = part.value;
   return out as KstFields;
@@ -282,19 +283,19 @@ export function formatClock(iso: string | null | undefined, options: FormatClock
   return `${options.year ? `${f.year}-` : ''}${body}${options.zone ? ' KST' : ''}`;
 }
 
+/** KST wall clock without the date: `HH:mm:ss`. Missing and unparseable input as in {@link formatClock}. */
+export function formatKstHms(iso: string | null | undefined): string {
+  if (!iso) return UNAVAILABLE_PLACEHOLDER;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const f = kstFields(date);
+  return `${f.hour}:${f.minute}:${f.second}`;
+}
+
 /** The same instant in UTC for hover text: `2026-12-09 15:00:00 UTC`. */
 export function formatUtcDetail(iso: string | null | undefined): string {
   if (!iso) return UNAVAILABLE_PLACEHOLDER;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return `${date.toISOString().slice(0, 19).replace('T', ' ')} UTC`;
-}
-
-/** KST calendar date (`YYYY-MM-DD`) of an instant. */
-export function formatKstDate(iso: string | Date | null | undefined): string {
-  if (iso === null || iso === undefined || iso === '') return UNAVAILABLE_PLACEHOLDER;
-  const date = iso instanceof Date ? iso : new Date(iso);
-  if (Number.isNaN(date.getTime())) return typeof iso === 'string' ? iso : UNAVAILABLE_PLACEHOLDER;
-  const f = kstFields(date);
-  return `${f.year}-${f.month}-${f.day}`;
 }

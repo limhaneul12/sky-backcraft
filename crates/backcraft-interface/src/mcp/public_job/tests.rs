@@ -56,12 +56,12 @@ const BLOCKED_INPUT_SITES: &[(&str, &str)] = &[
         "the sanitizer itself",
     ),
     (
-        "backcraft-runtime/src/jobs.rs",
-        "terminal_state: fixed text",
-    ),
-    (
         "backcraft-runtime/src/jobs/collection_reason.rs",
         "collection reason: the caller's request and its dataset's public quality issues",
+    ),
+    (
+        "backcraft-runtime/src/jobs/run_execution.rs",
+        "terminal_state: fixed text",
     ),
 ];
 

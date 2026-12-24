@@ -317,3 +317,121 @@ export interface AutomationSessionView {
   /** LIVE sessions only: net fills minus releases, "0" when none. Omitted when absent. */
   releasable_quantity?: DecimalString;
 }
+
+export type AutomationApprovalEvidenceStatus =
+  | 'VERIFIED_LOCAL'
+  | 'EXTERNAL_REFERENCE'
+  | 'NOT_PROVIDED';
+
+export interface AutomationApprovalLocalEvidenceVerification {
+  policy_revision: AutomationApprovalEvidenceStatus;
+  dataset: AutomationApprovalEvidenceStatus;
+  in_sample_run: AutomationApprovalEvidenceStatus;
+  out_of_sample_run: AutomationApprovalEvidenceStatus;
+  research_suite: AutomationApprovalEvidenceStatus;
+  paper_session: AutomationApprovalEvidenceStatus;
+}
+
+export interface AutomationAdoptionApprovalInput {
+  approval_id: string;
+  account_identity: string;
+  mode: AutomationSessionMode;
+  policy_ref: PolicyRevisionRef;
+  dataset_id: string;
+  dataset_semantic_digest: ContentHash;
+  market: string;
+  decision_interval: CandleInterval;
+  cost_assumptions_digest: ContentHash;
+  fee_bps: number;
+  slippage_bps: number;
+  approved_capital_krw: DecimalString;
+  warmup_bars: number;
+  approved_active_from?: UtcTimestamp | null;
+  approved_active_until?: UtcTimestamp | null;
+  hard_stop_loss_bps?: number | null;
+  reentry_cooldown_bars?: number | null;
+  approved_risk: AutomationRiskPolicy;
+  acceptance_criteria_digest: ContentHash;
+  criteria_frozen_at_utc: UtcTimestamp;
+  evaluation_completed_at_utc: UtcTimestamp;
+  in_sample_run_id: string;
+  out_of_sample_run_id?: string | null;
+  research_suite_id?: string | null;
+  paper_session_id?: string | null;
+  valid_from_utc: UtcTimestamp;
+  valid_until_utc: UtcTimestamp;
+  review_note?: string | null;
+}
+
+export interface AutomationRejectedAdoptionRequestItem {
+  request_id: string;
+  approval_id: string;
+  account_identity: string;
+  created_at_utc: UtcTimestamp;
+  reason: string;
+  reason_code?: string | null;
+  require_local_evidence: boolean;
+  approval: AutomationAdoptionApprovalInput;
+  local_evidence: AutomationApprovalLocalEvidenceVerification;
+  max_stop_loss_krw?: DecimalString | null;
+}
+
+export interface AutomationRejectedAdoptionRequestPage {
+  items: AutomationRejectedAdoptionRequestItem[];
+  returned_count: number;
+  total_count: number;
+  next_cursor: number | null;
+  next_offset?: number | null;
+}
+
+export interface AutomationAccountCapitalCapView {
+  account_identity: string;
+  mode: AutomationSessionMode;
+  max_account_capital_krw: DecimalString;
+  max_account_order_notional_krw: DecimalString;
+  max_account_daily_notional_krw: DecimalString;
+  max_account_asset_exposure_krw: DecimalString;
+  max_account_daily_loss_krw: DecimalString;
+  account_held_funds_krw: DecimalString;
+  version: number;
+  updated_at_utc: UtcTimestamp;
+  request_id: string;
+  operator_note?: string | null;
+}
+
+export interface AutomationAccountCapitalSummaryView {
+  account_identity: string;
+  mode: AutomationSessionMode;
+  account_cap?: AutomationAccountCapitalCapView | null;
+  total_active_allocated_krw: DecimalString;
+  total_active_strategy_held_funds_krw: DecimalString;
+  remaining_allocatable_cap_krw?: DecimalString | null;
+  account_quote_free_krw?: DecimalString | null;
+  account_quote_exchange_locked_krw?: DecimalString | null;
+  account_local_reserved_quote_krw: DecimalString;
+  account_tradable_free_quote_krw?: DecimalString | null;
+  observed_at_utc: UtcTimestamp;
+}
+
+export interface AutomationCapitalWriteResponse {
+  receipt: {
+    request_id: string;
+    action: string;
+    outcome: string;
+    version: number;
+    observed_at_utc: UtcTimestamp;
+    reason?: string | null;
+  };
+  account_cap?: AutomationAccountCapitalCapView | null;
+}
+
+export interface AutomationAdoptionWriteResponse {
+  receipt: {
+    request_id: string;
+    action: string;
+    outcome: string;
+    observed_at_utc: UtcTimestamp;
+    reason?: string | null;
+  };
+  approval?: Record<string, unknown> | null;
+}

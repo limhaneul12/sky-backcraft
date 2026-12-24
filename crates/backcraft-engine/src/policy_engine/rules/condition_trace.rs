@@ -175,9 +175,7 @@ impl<'a> ConditionTraceCollector<'a> {
             | NumericExpr::SecondsSinceLastFill
             | NumericExpr::MoveSinceLastFillBps
             | NumericExpr::UtcHour
-            | NumericExpr::UtcMinute
-            | NumericExpr::EvidenceMultiplier
-            | NumericExpr::EvidenceCoverage => {}
+            | NumericExpr::UtcMinute => {}
         }
     }
 
@@ -327,9 +325,7 @@ impl<'a> ConditionTraceCollector<'a> {
             | NumericExpr::SecondsSinceLastFill
             | NumericExpr::MoveSinceLastFillBps
             | NumericExpr::UtcHour
-            | NumericExpr::UtcMinute
-            | NumericExpr::EvidenceMultiplier
-            | NumericExpr::EvidenceCoverage => false,
+            | NumericExpr::UtcMinute => false,
         }
     }
 

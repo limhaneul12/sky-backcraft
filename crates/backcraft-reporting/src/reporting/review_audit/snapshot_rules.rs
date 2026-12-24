@@ -2,9 +2,9 @@ use backcraft_contracts::policy::{
     BoolExpr, CompareOp, NumericExpr, PolicyProgram, PolicyStateScope, PolicyTarget, RulesProgram,
 };
 use backcraft_contracts::{
-    LabError, NamedPolicyValue, PositionState, ReviewAuditBasis, ReviewAuditDiagnosticCode as Code,
-    ReviewAuditKind, ReviewAuditReport, SavedRuleDecision, SnapshotRuleAuditInput, Weight,
-    observation_digest, validate_frozen_policy,
+    ContentHash, LabError, NamedPolicyValue, PositionState, ReviewAuditBasis,
+    ReviewAuditDiagnosticCode as Code, ReviewAuditKind, ReviewAuditReport, SavedRuleDecision,
+    SnapshotRuleAuditInput, Weight, observation_digest, validate_frozen_policy,
 };
 use chrono::Timelike;
 use rust_decimal::Decimal;
@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use super::common::{
     AuditFindings, MAX_CROSS_VALUES, MAX_VALUES, check_serialized_bound, decimal_to_f64,
-    digest_value, validate_observation, validate_total_links,
+    validate_observation, validate_total_links,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -34,8 +34,6 @@ struct EvalContext<'a> {
     close_location: f64,
     utc_hour: f64,
     utc_minute: f64,
-    evidence_multiplier: f64,
-    evidence_coverage: f64,
     crosses: &'a BTreeMap<String, CrossSample>,
 }
 
@@ -50,8 +48,6 @@ struct PreparedRuleContext {
     close_location: f64,
     utc_hour: f64,
     utc_minute: f64,
-    evidence_multiplier: f64,
-    evidence_coverage: f64,
 }
 
 impl PreparedRuleContext {
@@ -67,8 +63,6 @@ impl PreparedRuleContext {
             close_location: self.close_location,
             utc_hour: self.utc_hour,
             utc_minute: self.utc_minute,
-            evidence_multiplier: self.evidence_multiplier,
-            evidence_coverage: self.evidence_coverage,
             crosses,
         }
     }
@@ -98,12 +92,9 @@ pub fn audit_snapshot_rules(input: &SnapshotRuleAuditInput) -> Result<ReviewAudi
         input.decision_observation.content_digest.clone(),
     ];
     if let Some(prior) = &input.prior_cross_snapshot {
-        evidence_digests.push(digest_value(prior)?);
+        evidence_digests.push(ContentHash::of_value(prior)?);
     }
-    if let Some(evidence) = &input.current.evidence {
-        evidence_digests.push(digest_value(evidence)?);
-    }
-    let evidence_digest = digest_value(input)?;
+    let evidence_digest = ContentHash::of_value(input)?;
     let mut findings = AuditFindings::new(
         ReviewAuditKind::SnapshotRuleAudit,
         ReviewAuditBasis::ReconstructedFromSavedSnapshot,
@@ -115,10 +106,7 @@ pub fn audit_snapshot_rules(input: &SnapshotRuleAuditInput) -> Result<ReviewAudi
         findings.contradiction(Code::PolicyRevisionMismatch, "saved.policy_ref");
         return findings.finish();
     }
-    let PolicyProgram::Rules { program } = &input.policy.definition.program else {
-        findings.unsupported(Code::BuiltinPolicyUnsupported, "policy.program");
-        return findings.finish();
-    };
+    let PolicyProgram::Rules { program } = &input.policy.definition.program;
     let Some(context_values) = prepare_rule_context(input, program, &mut findings)? else {
         return findings.finish();
     };
@@ -199,10 +187,6 @@ fn prepare_rule_context(
         ));
     }
     let actual_weight = decimal_to_f64(input.current.actual_weight.get(), "actual weight")?;
-    let Some((evidence_multiplier, evidence_coverage)) = snapshot_evidence_values(input, findings)?
-    else {
-        return Ok(None);
-    };
     let close_time = input.decision_observation.candle.close_time_utc.0;
     let candle = &input.decision_observation.candle;
     let open = decimal_to_f64(candle.open.get(), "decision candle open")?;
@@ -237,36 +221,7 @@ fn prepare_rule_context(
         close_location,
         utc_hour: f64::from(close_time.hour()),
         utc_minute: f64::from(close_time.minute()),
-        evidence_multiplier,
-        evidence_coverage,
     }))
-}
-
-fn snapshot_evidence_values(
-    input: &SnapshotRuleAuditInput,
-    findings: &mut AuditFindings,
-) -> Result<Option<(f64, f64)>, LabError> {
-    if input.policy.definition.requires_evidence() {
-        let Some(evidence) = &input.current.evidence else {
-            findings.insufficient(Code::MissingRequiredEvidence, "current.evidence");
-            return Ok(None);
-        };
-        if evidence.used_at != input.cutoff_utc {
-            return Err(LabError::DataCorrupt(
-                "snapshot rule audit evidence timestamp mismatch".into(),
-            ));
-        }
-        Ok(Some((
-            decimal_to_f64(evidence.multiplier.get(), "evidence multiplier")?,
-            f64::from(u8::from(evidence.coverage_available)),
-        )))
-    } else if input.current.evidence.is_some() {
-        Err(LabError::DataCorrupt(
-            "snapshot rule audit has unexpected evidence trace".into(),
-        ))
-    } else {
-        Ok(Some((0.0, 0.0)))
-    }
 }
 
 fn evaluate_and_compare(
@@ -352,9 +307,7 @@ pub fn reconstruct_cross_prior_snapshot(
     if previous.saved.policy_ref != previous.policy.reference {
         return Ok(None);
     }
-    let PolicyProgram::Rules { program } = &previous.policy.definition.program else {
-        return Ok(None);
-    };
+    let PolicyProgram::Rules { program } = &previous.policy.definition.program;
     let paths = cross_paths(program);
     if paths.is_empty() {
         return Ok(None);
@@ -362,7 +315,7 @@ pub fn reconstruct_cross_prior_snapshot(
     let mut findings = AuditFindings::new(
         ReviewAuditKind::SnapshotRuleAudit,
         ReviewAuditBasis::ReconstructedFromSavedSnapshot,
-        digest_value(previous)?,
+        ContentHash::of_value(previous)?,
         Vec::new(),
     );
     let Some(context_values) = prepare_rule_context(previous, program, &mut findings)? else {
@@ -439,13 +392,6 @@ fn validate_snapshot_evidence(input: &SnapshotRuleAuditInput) -> Result<(), LabE
     validate_finite_values(&input.current.indicators, "current.indicators")?;
     validate_finite_values(&input.current.state_before, "current.state_before")?;
     validate_finite_values(&input.saved.state_after, "saved.state_after")?;
-    if input.current.evidence.as_ref().is_some_and(|evidence| {
-        evidence.eligible.len() > backcraft_contracts::MAX_REVIEW_AUDIT_EVIDENCE_ITEMS
-    }) {
-        return Err(LabError::ResourceLimit(
-            "snapshot rule audit evidence-item bound exceeded".into(),
-        ));
-    }
     if let Some(prior) = &input.prior_cross_snapshot
         && prior.values.len() > MAX_CROSS_VALUES
     {
@@ -686,9 +632,7 @@ fn collect_cross_paths_numeric(expr: &NumericExpr, path: &str, output: &mut Vec<
         | NumericExpr::SecondsSinceLastFill
         | NumericExpr::MoveSinceLastFillBps
         | NumericExpr::UtcHour
-        | NumericExpr::UtcMinute
-        | NumericExpr::EvidenceMultiplier
-        | NumericExpr::EvidenceCoverage => {}
+        | NumericExpr::UtcMinute => {}
     }
 }
 
@@ -818,9 +762,7 @@ fn collect_current_crosses_numeric(
         | NumericExpr::SecondsSinceLastFill
         | NumericExpr::MoveSinceLastFillBps
         | NumericExpr::UtcHour
-        | NumericExpr::UtcMinute
-        | NumericExpr::EvidenceMultiplier
-        | NumericExpr::EvidenceCoverage => {}
+        | NumericExpr::UtcMinute => {}
     }
     Ok(())
 }
@@ -900,8 +842,6 @@ fn eval_leaf_numeric(
             NumericExpr::CloseLocation => context.close_location,
             NumericExpr::UtcHour => context.utc_hour,
             NumericExpr::UtcMinute => context.utc_minute,
-            NumericExpr::EvidenceMultiplier => context.evidence_multiplier,
-            NumericExpr::EvidenceCoverage => context.evidence_coverage,
             NumericExpr::EntryPrice
             | NumericExpr::UnrealizedReturnBps
             | NumericExpr::TrailingDrawdownBps
@@ -1022,9 +962,7 @@ fn eval_numeric(
         | NumericExpr::SecondsSinceLastFill
         | NumericExpr::MoveSinceLastFillBps
         | NumericExpr::UtcHour
-        | NumericExpr::UtcMinute
-        | NumericExpr::EvidenceMultiplier
-        | NumericExpr::EvidenceCoverage => eval_leaf_numeric(expr, context, path)?,
+        | NumericExpr::UtcMinute => eval_leaf_numeric(expr, context, path)?,
         NumericExpr::Add { left, right } => {
             eval_numeric(left, context, &format!("{path}:left"))?
                 + eval_numeric(right, context, &format!("{path}:right"))?

@@ -91,7 +91,6 @@
         "attempt",
         "run",
         "dataset",
-        "evidence_snapshot",
         "artifact",
         "raw_object",
         "observation",
@@ -255,23 +254,6 @@
           "required": [
             "kind",
             "run_id"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "evidence_snapshot",
-              "type": "string"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "snapshot_id"
           ],
           "type": "object"
         },
@@ -605,15 +587,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "required": [
@@ -751,15 +724,6 @@
     },
     "mode": {
       "$ref": "#/$defs/CheckpointMode"
-    },
-    "offset": {
-      "description": "Deprecated name of `cursor`; send one of them, not both.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
-      ]
     },
     "request_id": {
       "type": "string"

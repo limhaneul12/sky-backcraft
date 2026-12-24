@@ -2,6 +2,9 @@
 //! evaluators for `LiveOps`.
 
 use super::condition_format::group_numeric_text;
+use super::live_status_builder::{
+    buy_refusals as live_buy_refusals, hard_stop_runs_dto, position_holding_dto,
+};
 use super::{
     GateCellDto, GateCellIdDto, GateHeadlineDto, GateModelDto, GateRawReasonDto, LiveOpsGlyphDto,
     LiveRosterRowDto, LiveRosterStatusViewDto, LiveSendStateDto, live_send_status,
@@ -89,72 +92,15 @@ fn detect_session_row_warning(session: &AutomationSessionView) -> bool {
         .any(|code| !is_roster_global_switch_code(code))
 }
 
-pub(super) fn session_status_view(
-    session: &AutomationSessionView,
-    live_send: LiveSendStateDto,
-) -> LiveRosterStatusViewDto {
-    let mode_label = label_of_session_mode(session.mode, live_send);
-    let mode_glyph = match (session.mode, live_send) {
-        (AutomationSessionMode::Live, LiveSendStateDto::On) => Some(LiveOpsGlyphDto::Live),
-        (AutomationSessionMode::Live, LiveSendStateDto::Unknown) => Some(LiveOpsGlyphDto::Unknown),
-        (AutomationSessionMode::Live, LiveSendStateDto::Off) | (AutomationSessionMode::Mock, _) => {
-            None
-        }
-    };
-
+pub(super) fn session_status_view(session: &AutomationSessionView) -> LiveRosterStatusViewDto {
     let has_error = matches!(
         session.state,
         AutomationSessionState::NeedsReconciliation | AutomationSessionState::Faulted
     );
     let has_row_warning = !has_error && detect_session_row_warning(session);
-
-    let (glyph, state_label, stop_only) = match session.state {
-        AutomationSessionState::NeedsReconciliation => (
-            Some(LiveOpsGlyphDto::Error),
-            "대조 필요 · 종료만 가능",
-            true,
-        ),
-        AutomationSessionState::Faulted => (
-            Some(LiveOpsGlyphDto::Error),
-            label_of_session_state(AutomationSessionState::Faulted),
-            true,
-        ),
-        AutomationSessionState::BlockedApproval => (
-            Some(LiveOpsGlyphDto::Warn),
-            label_of_session_state(AutomationSessionState::BlockedApproval),
-            false,
-        ),
-        AutomationSessionState::Running => (
-            Some(if has_row_warning {
-                LiveOpsGlyphDto::Warn
-            } else {
-                LiveOpsGlyphDto::Ok
-            }),
-            label_of_session_state(AutomationSessionState::Running),
-            false,
-        ),
-        AutomationSessionState::Paused => (
-            Some(if has_row_warning {
-                LiveOpsGlyphDto::Warn
-            } else {
-                LiveOpsGlyphDto::Off
-            }),
-            label_of_session_state(AutomationSessionState::Paused),
-            false,
-        ),
-        AutomationSessionState::Stopped => (
-            None,
-            label_of_session_state(AutomationSessionState::Stopped),
-            false,
-        ),
-    };
+    let stop_only = has_error;
 
     LiveRosterStatusViewDto {
-        glyph,
-        state_label: state_label.to_owned(),
-        mode_glyph,
-        mode_label: mode_label.to_owned(),
-        combined_label: format!("{mode_label} · {state_label}"),
         stop_only,
         has_row_warning,
         has_error,
@@ -163,7 +109,7 @@ pub(super) fn session_status_view(
 
 const fn compute_sort_rank(
     session: &AutomationSessionView,
-    status_view: &LiveRosterStatusViewDto,
+    status_view: LiveRosterStatusViewDto,
 ) -> u8 {
     if status_view.has_error {
         return 0;
@@ -185,23 +131,27 @@ const fn compute_sort_rank(
 pub(super) fn build_live_roster(
     sessions: &[AutomationSessionView],
     policy_names: &HashMap<String, String>,
-    live_send: LiveSendStateDto,
 ) -> Vec<LiveRosterRowDto> {
     let mut rows = sessions
         .iter()
         .filter(|session| session.mode == AutomationSessionMode::Live)
         .map(|session| {
-            let status_view = session_status_view(session, live_send);
-            let sort_rank = compute_sort_rank(session, &status_view);
+            let status_view = session_status_view(session);
+            let sort_rank = compute_sort_rank(session, status_view);
             let strategy_name = policy_names
                 .get(session.policy_ref.policy_id.as_str())
                 .cloned()
                 .unwrap_or_else(|| session.policy_ref.policy_id.as_str().to_owned());
+            let holding = position_holding_dto(session);
+            let hard_stop_runs =
+                hard_stop_runs_dto(session.state, session.recovery_reason.as_deref());
             LiveRosterRowDto {
                 session: session.clone(),
                 strategy_name,
                 sort_rank,
                 status_view,
+                holding,
+                hard_stop_runs,
             }
         })
         .collect::<Vec<_>>();
@@ -351,6 +301,15 @@ pub(super) fn build_gate_model(
     let notional_cell = build_notional_cell(session, account_risk.map(|ar| &ar.risk));
     let quota_cell = build_quota_cell(entry_readiness);
 
+    let buy_refusals = session
+        .map(|value| {
+            live_buy_refusals(value)
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
     GateModelDto {
         headline,
         cells: vec![
@@ -362,6 +321,7 @@ pub(super) fn build_gate_model(
             quota_cell,
         ],
         raw_reasons,
+        buy_refusals,
     }
 }
 
@@ -430,7 +390,6 @@ fn build_gate_headline(
 
     GateHeadlineDto {
         glyph,
-        text_with_glyph: format!("{} {text}", glyph.symbol()),
         text,
         reason_count: deduped_reasons.len(),
         reasons: deduped_reasons.to_vec(),
@@ -777,17 +736,6 @@ fn build_quota_cell(entry_readiness: Option<&TradableReadinessBreakdown>) -> Gat
         raw_value_krw: None,
         raw_limit_krw: None,
         ratio_pct: quota_pct,
-    }
-}
-
-const fn label_of_session_state(state: AutomationSessionState) -> &'static str {
-    match state {
-        AutomationSessionState::Running => "실행 중",
-        AutomationSessionState::Paused => "일시정지",
-        AutomationSessionState::Stopped => "종료됨",
-        AutomationSessionState::NeedsReconciliation => "대조 필요",
-        AutomationSessionState::BlockedApproval => "시작되지 않음",
-        AutomationSessionState::Faulted => "장애",
     }
 }
 

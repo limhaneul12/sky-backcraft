@@ -461,15 +461,13 @@ mod tests {
         let root = PaperFeedTestRoot::new()?;
         let mut store = crate::storage::Store::open(&root.0)?;
         let now = UtcTimestamp::parse_rfc3339("2025-01-02T00:00:00Z")?;
-        store
-            .seed_builtin_policies_once(&backcraft_contracts::builtin_policy_definitions()?, now)?;
-        let policy = store
-            .paper_start_options()?
-            .policy_options
-            .into_iter()
-            .find(|policy| policy.reference.policy_id.as_str() == "builtin-buy-and-hold")
-            .ok_or("builtin policy")?
-            .reference;
+        let policy = crate::storage::test_support::create_always_long_policy_in_store(
+            &mut store,
+            "event-budget-policy",
+            now,
+        )?
+        .snapshot
+        .reference;
         let write =
             paper_start_write_for_interval("event-budget", policy, CandleInterval::H1, "KRW-BTC")?;
         let session_id = store.paper_write(&write, now)?.session.session_id;

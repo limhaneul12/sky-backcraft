@@ -94,9 +94,8 @@ export const StorageAndBackupSection = memo(function StorageAndBackupSection({
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
         queryClient.invalidateQueries({ queryKey: ['datasets-catalog'] }),
-        queryClient.invalidateQueries({ queryKey: ['datasets-list'] }),
         queryClient.invalidateQueries({ queryKey: ['collection-schedules'] }),
-        queryClient.invalidateQueries({ queryKey: ['policies-list'] }),
+        queryClient.invalidateQueries({ queryKey: ['policies-overview'] }),
         queryClient.invalidateQueries({ queryKey: ['paper-sessions'] }),
         queryClient.invalidateQueries({ queryKey: ['history-runs'] }),
       ]);

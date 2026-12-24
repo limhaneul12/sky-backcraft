@@ -1,218 +1,15 @@
-//! Policy AST expression compiler, 12-path builtin formula synthesizer,
-//! and Korean condition outcome / evidence formatters for `LiveOps`.
+//! Policy AST expression compiler for `LiveOps`.
+//! UI owns outcome labels, badge tones, evidence formatting, and screen-reader strings.
 
-use super::{
-    ConditionOutcomeStatusDto, ConditionOutcomeToneDto, ResolvedConditionEvidenceDto,
-    ResolvedConditionOutcomeDto, ResolvedConditionRowDto,
-};
+use super::ResolvedConditionRowDto;
 use crate::contracts::{
-    BoolExpr, CandleInterval, CompareOp, NumericExpr, PolicyConditionEvidence,
-    PolicyConditionOutcome, PolicyConditionReason, PolicyConditionRole, PolicyConditionTrace,
-    PolicyIndicator, PolicyIndicatorKind, PolicyProgram, PolicyRevision, PolicyTarget,
-    PositionState, RulesProgram, StateParameters, StrategySpec,
+    BoolExpr, CandleInterval, CompareOp, NumericExpr, PolicyConditionRole, PolicyConditionTrace,
+    PolicyIndicator, PolicyIndicatorKind, PolicyProgram, PolicyRevision, PolicySeries,
+    PolicyTarget, RulesProgram,
 };
 use std::collections::{HashMap, HashSet};
 
-const MAX_AST_FORMAT_DEPTH: usize = 16;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum InequalityNotationMode {
-    NegatedSymbol,
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "test exercises alternate notation mode")
-    )]
-    ObservedClause,
-}
-
-pub(super) struct BuiltinConditionResolution {
-    pub(super) role: PolicyConditionRole,
-    pub(super) display_name: &'static str,
-    pub(super) expression: Option<String>,
-    pub(super) tier: u8,
-}
-
-const fn extract_state_params(spec: &StrategySpec) -> Option<&StateParameters> {
-    match spec {
-        StrategySpec::S1 { state }
-        | StrategySpec::S4 { state, .. }
-        | StrategySpec::S5 { state }
-        | StrategySpec::S1CoverageControl { state } => Some(state),
-        StrategySpec::S2 { .. } | StrategySpec::S3 { .. } | StrategySpec::BuyAndHold => None,
-    }
-}
-
-#[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive 12-path builtin strategy condition dictionary"
-)]
-pub(super) fn resolve_builtin_condition(
-    ast_path: &str,
-    strategy: Option<&StrategySpec>,
-) -> Option<BuiltinConditionResolution> {
-    let trimmed = ast_path.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let key = trimmed.strip_prefix("builtin:").unwrap_or(trimmed);
-
-    let (role, display_name, fallback_name, expr) = match key {
-        "entry:close_gt_upper_band" => (
-            PolicyConditionRole::Entry,
-            "상단 변동성 밴드 돌파",
-            "종가 > 상단 변동성 밴드",
-            strategy.and_then(extract_state_params).map(|st| {
-                format!(
-                    "종가 > EMA({}) × (1 + {} × 변동성({}))",
-                    st.ema_length,
-                    fmt_expr_f64(st.k),
-                    st.vol_length
-                )
-            }),
-        ),
-        "entry:close_gt_prior_entry_high" => (
-            PolicyConditionRole::Entry,
-            "직전 구간 최고가 돌파",
-            "종가 > 직전 구간 최고가",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S2 { entry_length, .. } => {
-                    Some(format!("종가 > 직전 {entry_length}봉 최고가"))
-                }
-                _ => None,
-            }),
-        ),
-        "entry:close_gt_ema" => (
-            PolicyConditionRole::Entry,
-            "추세 기준선 상회",
-            "종가 > 추세 EMA",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S3 { trend_length, .. } => {
-                    Some(format!("종가 > EMA({trend_length})"))
-                }
-                _ => None,
-            }),
-        ),
-        "entry:rsi_lt_entry_threshold" => (
-            PolicyConditionRole::Entry,
-            "RSI 눌림목 진입",
-            "RSI < 진입 기준값",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S3 {
-                    rsi_length,
-                    entry_threshold,
-                    ..
-                } => Some(format!(
-                    "RSI({rsi_length}) < {}",
-                    fmt_expr_f64(*entry_threshold)
-                )),
-                _ => None,
-            }),
-        ),
-        "entry:starts_from_cash" => (
-            PolicyConditionRole::Entry,
-            "현금 상태에서 최초 진입",
-            "보유 상태 = 현금",
-            strategy.map(|_| "보유 상태 = 현금".to_owned()),
-        ),
-        "exit:close_lt_lower_band" => (
-            PolicyConditionRole::Exit,
-            "하단 변동성 밴드 이탈",
-            "종가 < 하단 변동성 밴드",
-            strategy.and_then(extract_state_params).map(|st| {
-                format!(
-                    "종가 < EMA({}) × (1 − {} × 변동성({}))",
-                    st.ema_length,
-                    fmt_expr_f64(st.k),
-                    st.vol_length
-                )
-            }),
-        ),
-        "exit:close_lt_prior_exit_low" => (
-            PolicyConditionRole::Exit,
-            "직전 구간 최저가 이탈",
-            "종가 < 직전 구간 최저가",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S2 { exit_length, .. } => {
-                    Some(format!("종가 < 직전 {exit_length}봉 최저가"))
-                }
-                _ => None,
-            }),
-        ),
-        "exit:close_lt_ema" => (
-            PolicyConditionRole::Exit,
-            "추세 기준선 하회",
-            "종가 < 추세 EMA",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S3 { trend_length, .. } => {
-                    Some(format!("종가 < EMA({trend_length})"))
-                }
-                _ => None,
-            }),
-        ),
-        "exit:rsi_gt_exit_threshold" => (
-            PolicyConditionRole::Exit,
-            "RSI 회복 청산",
-            "RSI > 청산 기준값",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S3 {
-                    rsi_length,
-                    exit_threshold,
-                    ..
-                } => Some(format!(
-                    "RSI({rsi_length}) > {}",
-                    fmt_expr_f64(*exit_threshold)
-                )),
-                _ => None,
-            }),
-        ),
-        "exit:held_bars_gte_maximum" => (
-            PolicyConditionRole::Exit,
-            "최대 보유 봉 수 도달",
-            "보유 봉 수 ≥ 최대 보유 한도",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S3 {
-                    max_holding_bars, ..
-                } => Some(format!("보유 봉 수 ≥ {max_holding_bars}")),
-                _ => None,
-            }),
-        ),
-        "rebalance:target_distance_within_band" => (
-            PolicyConditionRole::Filter,
-            "비중 재조정 허용 범위 이내",
-            "|목표 비중 − 현재 비중| ≤ 재조정 허용 폭",
-            strategy.and_then(|spec| match spec {
-                StrategySpec::S4 { rebalance_band, .. } => Some(format!(
-                    "|목표 비중 − 현재 비중| ≤ {}",
-                    rebalance_band.get()
-                )),
-                _ => None,
-            }),
-        ),
-        "action:target_equals_actual_weight" => (
-            PolicyConditionRole::Filter,
-            "목표 비중과 현재 비중 일치",
-            "목표 비중 = 현재 비중",
-            strategy.map(|_| "목표 비중 = 현재 비중".to_owned()),
-        ),
-        _ => return None,
-    };
-
-    if expr.is_some() {
-        Some(BuiltinConditionResolution {
-            role,
-            display_name,
-            expression: expr,
-            tier: 1,
-        })
-    } else {
-        Some(BuiltinConditionResolution {
-            role,
-            display_name: fallback_name,
-            expression: None,
-            tier: 2,
-        })
-    }
-}
+const MAX_AST_FORMAT_DEPTH: usize = 24;
 
 struct RulesAstMap {
     expressions: HashMap<String, String>,
@@ -240,62 +37,111 @@ const fn compare_op_symbol(op: CompareOp) -> &'static str {
     }
 }
 
+const fn format_series_label(series: PolicySeries) -> &'static str {
+    match series {
+        PolicySeries::Open => "시가",
+        PolicySeries::High => "고가",
+        PolicySeries::Low => "저가",
+        PolicySeries::Close => "종가",
+        PolicySeries::Volume => "거래량",
+        PolicySeries::QuoteTurnover => "거래대금",
+    }
+}
+
+fn series_prefix(series: PolicySeries, default_series: PolicySeries) -> String {
+    if series == default_series {
+        String::new()
+    } else {
+        format!("{}, ", format_series_label(series))
+    }
+}
+
 fn format_indicator_label(ind: &PolicyIndicator) -> String {
+    use PolicyIndicatorKind as K;
+    use PolicySeries as S;
     let suffix = ind.source_interval.map_or_else(String::new, |interval| {
         format!("[{}]", interval_code(interval))
     });
+    let sp = |s: S, def: S| series_prefix(s, def);
+    let win = |name: &str, s: S, def: S, w: usize| format!("{name}({}{w}){suffix}", sp(s, def));
+    let bb = |name: &str, s: S, w: usize, m: f64| {
+        format!(
+            "{name}({}{w}, {}){suffix}",
+            sp(s, S::Close),
+            fmt_expr_f64(m)
+        )
+    };
     match &ind.indicator {
-        PolicyIndicatorKind::Open => format!("시가{suffix}"),
-        PolicyIndicatorKind::High => format!("고가{suffix}"),
-        PolicyIndicatorKind::Low => format!("저가{suffix}"),
-        PolicyIndicatorKind::Close => format!("종가{suffix}"),
-        PolicyIndicatorKind::Volume => format!("거래량{suffix}"),
-        PolicyIndicatorKind::QuoteTurnover => format!("거래대금{suffix}"),
-        PolicyIndicatorKind::Sma { window } => format!("SMA({window}){suffix}"),
-        PolicyIndicatorKind::Ema { window } => format!("EMA({window}){suffix}"),
-        PolicyIndicatorKind::Rsi { window } => format!("RSI({window}){suffix}"),
-        PolicyIndicatorKind::SampleVol { window } => format!("표본변동성({window}){suffix}"),
-        PolicyIndicatorKind::AnnualVol { window } => format!("연율변동성({window}){suffix}"),
-        PolicyIndicatorKind::PriorHigh { window } => format!("직전최고가({window}){suffix}"),
-        PolicyIndicatorKind::PriorLow { window } => format!("직전최저가({window}){suffix}"),
-        PolicyIndicatorKind::Atr { window } => format!("ATR({window}){suffix}"),
-        PolicyIndicatorKind::BollingerUpper { window, multiplier } => {
-            format!(
-                "볼린저상단({window}, {}){suffix}",
-                fmt_expr_f64(*multiplier)
-            )
-        }
-        PolicyIndicatorKind::BollingerLower { window, multiplier } => {
-            format!(
-                "볼린저하단({window}, {}){suffix}",
-                fmt_expr_f64(*multiplier)
-            )
-        }
-        PolicyIndicatorKind::BollingerBandwidth { window, multiplier } => {
-            format!("볼린저폭({window}, {}){suffix}", fmt_expr_f64(*multiplier))
-        }
-        PolicyIndicatorKind::BollingerPercentB { window, multiplier } => {
-            format!("볼린저%B({window}, {}){suffix}", fmt_expr_f64(*multiplier))
-        }
-        PolicyIndicatorKind::MacdLine {
+        K::Open => format!("시가{suffix}"),
+        K::High => format!("고가{suffix}"),
+        K::Low => format!("저가{suffix}"),
+        K::Close => format!("종가{suffix}"),
+        K::Volume => format!("거래량{suffix}"),
+        K::QuoteTurnover => format!("거래대금{suffix}"),
+        K::Sma { window, series } => win("SMA", *series, S::Close, *window),
+        K::Ema { window, series } => win("EMA", *series, S::Close, *window),
+        K::Rsi { window, series } => win("RSI", *series, S::Close, *window),
+        K::SampleVol { window, series } => win("표본변동성", *series, S::Close, *window),
+        K::AnnualVol { window, series } => win("연율변동성", *series, S::Close, *window),
+        K::PriorHigh { window, series } => win("직전최고가", *series, S::High, *window),
+        K::PriorLow { window, series } => win("직전최저가", *series, S::Low, *window),
+        K::Atr { window } => format!("ATR({window}){suffix}"),
+        K::Vwap { window } => format!("VWAP({window}){suffix}"),
+        K::BollingerUpper {
+            window,
+            multiplier,
+            series,
+        } => bb("볼린저상단", *series, *window, *multiplier),
+        K::BollingerLower {
+            window,
+            multiplier,
+            series,
+        } => bb("볼린저하단", *series, *window, *multiplier),
+        K::BollingerBandwidth {
+            window,
+            multiplier,
+            series,
+        } => bb("볼린저폭", *series, *window, *multiplier),
+        K::BollingerPercentB {
+            window,
+            multiplier,
+            series,
+        } => bb("볼린저%B", *series, *window, *multiplier),
+        K::MacdLine {
             fast_window,
             slow_window,
-        } => format!("MACD({fast_window}, {slow_window}){suffix}"),
-        PolicyIndicatorKind::MacdSignal {
+            series,
+        } => {
+            format!(
+                "MACD({}{fast_window}, {slow_window}){suffix}",
+                sp(*series, S::Close)
+            )
+        }
+        K::MacdSignal {
             fast_window,
             slow_window,
             signal_window,
-        } => format!("MACD시그널({fast_window}, {slow_window}, {signal_window}){suffix}"),
-        PolicyIndicatorKind::MacdHistogram {
+            series,
+        } => {
+            format!(
+                "MACD시그널({}{fast_window}, {slow_window}, {signal_window}){suffix}",
+                sp(*series, S::Close)
+            )
+        }
+        K::MacdHistogram {
             fast_window,
             slow_window,
             signal_window,
-        } => format!("MACD히스토그램({fast_window}, {slow_window}, {signal_window}){suffix}"),
-        PolicyIndicatorKind::ZScore { window } => format!("Z점수({window}){suffix}"),
-        PolicyIndicatorKind::Roc { window } => format!("변화율({window}){suffix}"),
-        PolicyIndicatorKind::DrawdownFromHigh { window } => {
-            format!("고점대비낙폭({window}){suffix}")
+            series,
+        } => {
+            format!(
+                "MACD히스토그램({}{fast_window}, {slow_window}, {signal_window}){suffix}",
+                sp(*series, S::Close)
+            )
         }
+        K::ZScore { window, series } => win("Z점수", *series, S::Close, *window),
+        K::Roc { window, series } => win("변화율", *series, S::Close, *window),
+        K::DrawdownFromHigh { window, series } => win("고점대비낙폭", *series, S::Close, *window),
     }
 }
 
@@ -407,8 +253,6 @@ const fn numeric_operand_ko(expr: &NumericExpr) -> Option<&'static str> {
         NumericExpr::MoveSinceLastFillBps => Some("최근 체결 후 변동(bps)"),
         NumericExpr::UtcHour => Some("시각(시)"),
         NumericExpr::UtcMinute => Some("시각(분)"),
-        NumericExpr::EvidenceMultiplier => Some("근거 배수"),
-        NumericExpr::EvidenceCoverage => Some("근거 충족률"),
         _ => None,
     }
 }
@@ -442,9 +286,13 @@ fn format_bool_expr(
             let rhs = format_numeric_expr(right, indicators, state_ids, depth + 1)?;
             Some(format!("{lhs} 하향 이탈 {rhs}"))
         }
-        BoolExpr::PositionIs { state } => {
-            Some(format!("보유 상태 = {}", label_of_position_state(*state)))
-        }
+        BoolExpr::PositionIs { state } => Some(format!(
+            "보유 상태 = {}",
+            match state {
+                crate::contracts::PositionState::Cash => "현금",
+                crate::contracts::PositionState::Long => "보유",
+            }
+        )),
         BoolExpr::Not { condition } => {
             let inner = format_bool_expr(condition, indicators, state_ids, depth + 1)?;
             Some(format!("아님({inner})"))
@@ -619,21 +467,15 @@ const fn role_counter_index(role: PolicyConditionRole) -> usize {
 pub(super) fn resolve_condition_rows(
     traces: &[PolicyConditionTrace],
     policy_revision: Option<&PolicyRevision>,
-    mode: InequalityNotationMode,
 ) -> Vec<ResolvedConditionRowDto> {
     if traces.is_empty() {
         return Vec::new();
     }
 
-    let program = policy_revision.map(|rev| &rev.snapshot.definition.program);
-    let rules_map = match program {
-        Some(PolicyProgram::Rules { program }) => Some(build_rules_ast_map(program)),
-        _ => None,
-    };
-    let builtin_strategy = match program {
-        Some(PolicyProgram::Builtin { strategy }) => Some(strategy),
-        _ => None,
-    };
+    let rules_map = policy_revision.map(|rev| {
+        let PolicyProgram::Rules { program } = &rev.snapshot.definition.program;
+        build_rules_ast_map(program)
+    });
 
     let explicit_paths = traces
         .iter()
@@ -656,9 +498,7 @@ pub(super) fn resolve_condition_rows(
             trace,
             base_path,
             rules_map.as_ref(),
-            builtin_strategy,
             &mut role_counters,
-            mode,
         ));
     }
 
@@ -669,385 +509,45 @@ fn resolve_single_condition_row(
     trace: &PolicyConditionTrace,
     base_path: &str,
     rules_map: Option<&RulesAstMap>,
-    builtin_strategy: Option<&StrategySpec>,
     role_counters: &mut [usize; 6],
-    mode: InequalityNotationMode,
 ) -> ResolvedConditionRowDto {
-    let outcome = normalize_outcome(&trace.outcome);
-    let evidence = format_evidence(trace.evidence.as_ref(), &outcome, mode);
-    let builtin_candidate = resolve_builtin_condition(base_path, builtin_strategy);
-
     let effective_role = if trace.role != PolicyConditionRole::Unspecified {
         trace.role
     } else if let Some(role) = rules_map.and_then(|map| map.declared_roles.get(base_path)) {
         *role
-    } else if let Some(candidate) = &builtin_candidate {
-        candidate.role
     } else {
         PolicyConditionRole::Unspecified
     };
 
     let counter_slot = &mut role_counters[role_counter_index(effective_role)];
     *counter_slot += 1;
-    let next_ordinal = *counter_slot;
-    let role_label = label_of_role(effective_role);
+    let role_ordinal = *counter_slot;
 
-    let tier1 = if let Some(map) = rules_map {
-        map.expressions.get(base_path).map(|expr| {
-            let display_name = if effective_role == PolicyConditionRole::EntryQuota {
-                format!("진입 한도 ({expr})")
-            } else {
-                expr.clone()
-            };
-            (expr.clone(), display_name)
-        })
-    } else if let Some(candidate) = &builtin_candidate
-        && candidate.tier == 1
-        && let Some(expr) = &candidate.expression
-    {
-        let display_name = if candidate.display_name == expr.as_str() {
-            expr.clone()
-        } else {
-            format!("{} ({expr})", candidate.display_name)
-        };
-        Some((expr.clone(), display_name))
-    } else {
-        None
-    };
-
-    if let Some((expression, display_name)) = tier1 {
+    if let Some(expression) = rules_map.and_then(|map| map.expressions.get(base_path)) {
         return ResolvedConditionRowDto {
             ast_path: base_path.to_owned(),
             tier: 1,
             role: effective_role,
-            role_label: role_label.to_owned(),
-            display_name,
-            expression: Some(expression),
-            outcome,
-            evidence,
+            role_ordinal,
+            builtin_name: None,
+            expression: Some(expression.clone()),
             raw_trace: trace.clone(),
         };
     }
-
-    let ordinal_name = format!("{role_label} {next_ordinal}");
-    let display_name = trace.evidence.as_ref().map_or_else(
-        || ordinal_name.clone(),
-        |ev| format!("{ordinal_name} · {}", label_of_evidence_kind(ev)),
-    );
 
     ResolvedConditionRowDto {
         ast_path: base_path.to_owned(),
         tier: 2,
         role: effective_role,
-        role_label: role_label.to_owned(),
-        display_name,
+        role_ordinal,
+        builtin_name: None,
         expression: None,
-        outcome,
-        evidence,
         raw_trace: trace.clone(),
-    }
-}
-
-pub(super) fn normalize_outcome(outcome: &PolicyConditionOutcome) -> ResolvedConditionOutcomeDto {
-    match outcome {
-        PolicyConditionOutcome::True => ResolvedConditionOutcomeDto {
-            status: ConditionOutcomeStatusDto::True,
-            reason: None,
-            label: "충족".to_owned(),
-            detail_label: "충족".to_owned(),
-            tone: ConditionOutcomeToneDto::Ok,
-            is_short_circuited: false,
-        },
-        PolicyConditionOutcome::False => ResolvedConditionOutcomeDto {
-            status: ConditionOutcomeStatusDto::False,
-            reason: None,
-            label: "미충족".to_owned(),
-            detail_label: "미충족".to_owned(),
-            tone: ConditionOutcomeToneDto::Err,
-            is_short_circuited: false,
-        },
-        PolicyConditionOutcome::NotEvaluated(reason) => {
-            let is_short_circuited = matches!(
-                reason,
-                PolicyConditionReason::AndShortCircuit | PolicyConditionReason::OrShortCircuit
-            );
-            let detail_label = if is_short_circuited {
-                "평가 안 함 (앞 조건에서 결정)".to_owned()
-            } else {
-                format!("평가 안 함 ({})", label_of_condition_reason(*reason))
-            };
-            ResolvedConditionOutcomeDto {
-                status: ConditionOutcomeStatusDto::NotEvaluated,
-                reason: Some(*reason),
-                label: "평가 안 함".to_owned(),
-                detail_label,
-                tone: ConditionOutcomeToneDto::Muted,
-                is_short_circuited,
-            }
-        }
-        PolicyConditionOutcome::NotCaptured(reason) => ResolvedConditionOutcomeDto {
-            status: ConditionOutcomeStatusDto::NotCaptured,
-            reason: Some(*reason),
-            label: "기록 없음".to_owned(),
-            detail_label: format!("기록 없음 ({})", label_of_condition_reason(*reason)),
-            tone: ConditionOutcomeToneDto::Warn,
-            is_short_circuited: false,
-        },
-        PolicyConditionOutcome::Unknown(reason) => ResolvedConditionOutcomeDto {
-            status: ConditionOutcomeStatusDto::Unknown,
-            reason: Some(*reason),
-            label: "확인 불가".to_owned(),
-            detail_label: format!("확인 불가 ({})", label_of_condition_reason(*reason)),
-            tone: ConditionOutcomeToneDto::Warn,
-            is_short_circuited: false,
-        },
-    }
-}
-
-struct CompareMeta {
-    met: &'static str,
-    unmet: &'static str,
-    met_sr: &'static str,
-    unmet_sr: &'static str,
-}
-
-const fn compare_meta(op: CompareOp) -> CompareMeta {
-    match op {
-        CompareOp::Gt => CompareMeta {
-            met: ">",
-            unmet: "≯",
-            met_sr: "초과",
-            unmet_sr: "초과 아님",
-        },
-        CompareOp::Gte => CompareMeta {
-            met: "≥",
-            unmet: "≱",
-            met_sr: "이상",
-            unmet_sr: "이상 아님",
-        },
-        CompareOp::Lt => CompareMeta {
-            met: "<",
-            unmet: "≮",
-            met_sr: "미만",
-            unmet_sr: "미만 아님",
-        },
-        CompareOp::Lte => CompareMeta {
-            met: "≤",
-            unmet: "≰",
-            met_sr: "이하",
-            unmet_sr: "이하 아님",
-        },
-        CompareOp::Eq => CompareMeta {
-            met: "=",
-            unmet: "≠",
-            met_sr: "같음",
-            unmet_sr: "같지 않음",
-        },
-    }
-}
-
-fn format_comparison_strings(
-    left: &str,
-    op: CompareOp,
-    right: &str,
-    satisfied: Option<bool>,
-    mode: InequalityNotationMode,
-) -> (String, String) {
-    let meta = compare_meta(op);
-    match satisfied {
-        Some(true) => (
-            format!("{left} {} {right}", meta.met),
-            format!("{left}, {right} {}", meta.met_sr),
-        ),
-        Some(false) => match mode {
-            InequalityNotationMode::ObservedClause => (
-                format!("관측 {left} · 조건 {} {right}", meta.met),
-                format!("{left}, {right} {}", meta.unmet_sr),
-            ),
-            InequalityNotationMode::NegatedSymbol => (
-                format!("{left} {} {right}", meta.unmet),
-                format!("{left}, {right} {}", meta.unmet_sr),
-            ),
-        },
-        None => (
-            format!("관측 {left} · 기준 {} {right}", meta.met),
-            format!("관측 {left}, 기준 {right} {} 확인 불가", meta.met_sr),
-        ),
-    }
-}
-
-pub(super) fn format_evidence(
-    evidence: Option<&PolicyConditionEvidence>,
-    outcome: &ResolvedConditionOutcomeDto,
-    mode: InequalityNotationMode,
-) -> ResolvedConditionEvidenceDto {
-    let missing_sr = if outcome.is_short_circuited {
-        "평가 안 함, 앞 조건에서 결정"
-    } else {
-        "근거 값 없음"
-    };
-    let Some(ev) = evidence else {
-        return ResolvedConditionEvidenceDto {
-            text: "—".to_owned(),
-            sr_text: missing_sr.to_owned(),
-            kind_label: "근거 없음".to_owned(),
-        };
-    };
-    let kind_label = label_of_evidence_kind(ev).to_owned();
-    if outcome.status == ConditionOutcomeStatusDto::NotEvaluated {
-        return ResolvedConditionEvidenceDto {
-            text: "—".to_owned(),
-            sr_text: missing_sr.to_owned(),
-            kind_label,
-        };
-    }
-
-    let satisfied = match outcome.status {
-        ConditionOutcomeStatusDto::True => Some(true),
-        ConditionOutcomeStatusDto::False => Some(false),
-        ConditionOutcomeStatusDto::Unknown
-        | ConditionOutcomeStatusDto::NotEvaluated
-        | ConditionOutcomeStatusDto::NotCaptured => None,
-    };
-
-    let (text, sr_text) = format_evidence_pair(ev, satisfied, mode);
-    ResolvedConditionEvidenceDto {
-        text,
-        sr_text,
-        kind_label,
-    }
-}
-
-fn format_evidence_pair(
-    ev: &PolicyConditionEvidence,
-    satisfied: Option<bool>,
-    mode: InequalityNotationMode,
-) -> (String, String) {
-    match ev {
-        PolicyConditionEvidence::Comparison {
-            left,
-            comparison,
-            right,
-        } => {
-            let lhs_val = left.get();
-            let rhs_val = right.get();
-            let has_fractional = !is_integer_f64(lhs_val) || !is_integer_f64(rhs_val);
-            let lhs = format_operand_f64(lhs_val, has_fractional);
-            let rhs = format_operand_f64(rhs_val, has_fractional);
-            format_comparison_strings(&lhs, *comparison, &rhs, satisfied, mode)
-        }
-        PolicyConditionEvidence::CountComparison {
-            left,
-            comparison,
-            right,
-        } => {
-            let lhs = group_numeric_text(&left.to_string());
-            let rhs = group_numeric_text(&right.to_string());
-            format_comparison_strings(&lhs, *comparison, &rhs, satisfied, mode)
-        }
-        PolicyConditionEvidence::WeightComparison {
-            left,
-            comparison,
-            right,
-        } => {
-            let lhs = group_numeric_text(&left.get().to_string());
-            let rhs = group_numeric_text(&right.get().to_string());
-            format_comparison_strings(&lhs, *comparison, &rhs, satisfied, mode)
-        }
-        PolicyConditionEvidence::Position { expected, actual } => {
-            let exp = label_of_position_state(*expected);
-            let act = label_of_position_state(*actual);
-            (
-                format!("기대 {exp} · 실제 {act}"),
-                format!("기대 상태 {exp}, 실제 상태 {act}"),
-            )
-        }
-        PolicyConditionEvidence::WeightBand {
-            target,
-            actual,
-            difference,
-            band,
-        } => {
-            let target_s = group_numeric_text(&target.get().to_string());
-            let actual_s = group_numeric_text(&actual.get().to_string());
-            let diff_s = group_numeric_text(&difference.get().to_string());
-            let band_s = group_numeric_text(&band.get().to_string());
-            (
-                format!("목표 {target_s} · 실제 {actual_s} (차이 {diff_s} / 허용 {band_s})"),
-                format!(
-                    "목표 비중 {target_s}, 실제 비중 {actual_s}, 차이 {diff_s}, 허용 범위 {band_s}"
-                ),
-            )
-        }
-        PolicyConditionEvidence::Crossing { previous, current } => {
-            let cur_l = format_bare_f64(current.left.get());
-            let cur_r = format_bare_f64(current.right.get());
-            if let Some(prev) = previous {
-                let prev_l = format_bare_f64(prev.left.get());
-                let prev_r = format_bare_f64(prev.right.get());
-                (
-                    format!("직전 {prev_l}/{prev_r} · 현재 {cur_l}/{cur_r}"),
-                    format!("직전 좌우 값 {prev_l} 대 {prev_r}, 현재 좌우 값 {cur_l} 대 {cur_r}"),
-                )
-            } else {
-                (
-                    format!("직전 이력 없음 · 현재 {cur_l}/{cur_r}"),
-                    format!("직전 교차 이력 없음, 현재 좌우 값 {cur_l} 대 {cur_r}"),
-                )
-            }
-        }
-    }
-}
-
-const fn label_of_position_state(state: PositionState) -> &'static str {
-    match state {
-        PositionState::Cash => "현금",
-        PositionState::Long => "보유",
-    }
-}
-
-const fn label_of_condition_reason(reason: PolicyConditionReason) -> &'static str {
-    match reason {
-        PolicyConditionReason::AndShortCircuit | PolicyConditionReason::OrShortCircuit => {
-            "앞 조건에서 결정"
-        }
-        PolicyConditionReason::IfBranchNotSelected => "선택되지 않은 분기",
-        PolicyConditionReason::PriorRuleMatched => "선행 규칙 충족",
-        PolicyConditionReason::RuleNotMatched => "규칙 미일치",
-        PolicyConditionReason::CrossHistoryUnavailable => "이전 교차 이력 부족",
-        PolicyConditionReason::TraceNotCaptured => "조건 기록 미수집",
-        PolicyConditionReason::RiskLimitBlocked => "위험 한도 차단",
-    }
-}
-
-const fn label_of_evidence_kind(evidence: &PolicyConditionEvidence) -> &'static str {
-    match evidence {
-        PolicyConditionEvidence::Comparison { .. } => "값 비교",
-        PolicyConditionEvidence::Crossing { .. } => "교차 비교",
-        PolicyConditionEvidence::Position { .. } => "보유 상태 비교",
-        PolicyConditionEvidence::CountComparison { .. } => "횟수 비교",
-        PolicyConditionEvidence::WeightBand { .. } => "비중 편차 비교",
-        PolicyConditionEvidence::WeightComparison { .. } => "비중 비교",
-    }
-}
-
-const fn label_of_role(role: PolicyConditionRole) -> &'static str {
-    match role {
-        PolicyConditionRole::Entry => "진입",
-        PolicyConditionRole::EntryQuota => "진입 한도",
-        PolicyConditionRole::Filter => "필터",
-        PolicyConditionRole::Exit => "청산",
-        PolicyConditionRole::Classification => "분류",
-        PolicyConditionRole::Unspecified => "조건",
     }
 }
 
 fn is_zero_f64(value: f64) -> bool {
     value.to_bits() == 0.0_f64.to_bits() || value.to_bits() == (-0.0_f64).to_bits()
-}
-
-fn is_integer_f64(value: f64) -> bool {
-    value.is_finite() && value.trunc().to_bits() == value.to_bits()
 }
 
 fn normalize_zero_f64(value: f64) -> f64 {
@@ -1089,29 +589,4 @@ pub(super) fn group_numeric_text(text: &str) -> String {
     }
     grouped.push_str(frac_part);
     grouped
-}
-
-fn format_bare_f64(value: f64) -> String {
-    if !value.is_finite() {
-        return "—".to_owned();
-    }
-    let normalized = normalize_zero_f64(value);
-    if is_integer_f64(normalized) && normalized.abs() < 1e20 {
-        return group_numeric_text(&format!("{normalized:.0}"));
-    }
-    let prec12 = format!("{normalized:.11e}");
-    let rounded = prec12.parse::<f64>().unwrap_or(normalized);
-    group_numeric_text(&normalize_zero_f64(rounded).to_string())
-}
-
-fn format_operand_f64(value: f64, preserve_decimal_if_other_has_it: bool) -> String {
-    if !value.is_finite() {
-        return "—".to_owned();
-    }
-    let normalized = normalize_zero_f64(value);
-    if is_integer_f64(normalized) && preserve_decimal_if_other_has_it && normalized.abs() < 1_000.0
-    {
-        return format!("{}.0", group_numeric_text(&format!("{normalized:.0}")));
-    }
-    format_bare_f64(normalized)
 }

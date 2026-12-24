@@ -64,9 +64,14 @@ export const LiveOperatorModals = memo(function LiveOperatorModals({
     expectedSequence: number;
     expectedDeltaKrw: string;
     expectedAssetDeltas: readonly AutomationAccountAssetDelta[];
+    retry: boolean;
   }) => {
-    const blocked = ackNotSendableReason(request, ackLiveRef.current);
-    if (blocked) throw new AckNotSentError(blocked);
+    // The first send may have arrived, so a retry skips the screen check: the server replays the
+    // request id or refuses it by sequence and amount.
+    if (!request.retry) {
+      const blocked = ackNotSendableReason(request, ackLiveRef.current);
+      if (blocked) throw new AckNotSentError(blocked);
+    }
     let res;
     try {
       res = await client.automationSessionWrite({
@@ -180,6 +185,7 @@ export const LiveOperatorModals = memo(function LiveOperatorModals({
           onResume={resumeAffectedSession}
           onRefresh={() => void onRefreshBundle()}
           onClose={onCloseAck}
+          pushToast={pushToast}
         />
       ) : null}
     </>

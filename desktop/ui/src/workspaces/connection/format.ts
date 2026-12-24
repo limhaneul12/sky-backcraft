@@ -12,8 +12,11 @@ export function formatAgeFromUtc(iso: string | null | undefined): { text: string
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return { text: formatClock(iso), fresh: false };
   const diffSec = Math.max(0, (Date.now() - ms) / 1000);
-  if (diffSec < 15) return { text: `${diffSec.toFixed(1)}초 전`, fresh: true };
-  if (diffSec < 60) return { text: `${Math.round(diffSec)}초 전`, fresh: true };
-  if (diffSec < 3600) return { text: `${Math.floor(diffSec / 60)}분 ${Math.round(diffSec % 60)}초 전`, fresh: false };
-  return { text: `${formatClock(iso)} (${formatAge(Math.floor(diffSec))})`, fresh: false };
+  // Round once and branch on what is printed, so 59.6 s is "1분 0초", never "60초".
+  const tenths = Math.round(diffSec * 10) / 10;
+  if (tenths < 15) return { text: `${tenths.toFixed(1)}초 전`, fresh: true };
+  const total = Math.round(diffSec);
+  if (total < 60) return { text: `${total}초 전`, fresh: true };
+  if (total < 3600) return { text: `${Math.floor(total / 60)}분 ${total % 60}초 전`, fresh: false };
+  return { text: `${formatClock(iso)} (${formatAge(total)})`, fresh: false };
 }

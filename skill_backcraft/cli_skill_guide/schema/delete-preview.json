@@ -165,7 +165,6 @@
         "attempt",
         "run",
         "dataset",
-        "evidence_snapshot",
         "artifact",
         "raw_object",
         "observation",
@@ -247,23 +246,6 @@
           "required": [
             "kind",
             "run_id"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "evidence_snapshot"
-            },
-            "snapshot_id": {
-              "type": "string"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "snapshot_id"
           ]
         },
         {

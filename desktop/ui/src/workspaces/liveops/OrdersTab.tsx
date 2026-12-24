@@ -12,7 +12,10 @@ import { labelOfOrderSide, labelOfOrderState } from '@/lib/liveops/labels';
 import { QtyValue } from '@/components/ui/Primitives';
 import { QueryState } from '@/components/ui/QueryState';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
-import { BLOTTER_HEAD, BLOTTER_ROW, BLOTTER_TABLE } from './BlotterTabs';
+
+const BLOTTER_TABLE = 'w-full border-collapse text-left text-body';
+const BLOTTER_HEAD = 'sticky top-0 bg-[var(--content)] text-caption text-[var(--meta)] whitespace-nowrap';
+const BLOTTER_ROW = 'h-8 border-b border-[var(--border)]';
 
 /** States the server accepts for cancellation; it narrows rows, never widens the capability. */
 const CANCELLABLE: ReadonlySet<AutomationOrderState> = new Set(['OPEN', 'PARTIALLY_FILLED']);

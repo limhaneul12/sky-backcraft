@@ -12,11 +12,12 @@ import { PaperRoster } from './paper/PaperRoster';
 import { PaperSessionChart } from './paper/PaperSessionChart';
 import { PaperSessionSummary } from './paper/PaperSessionSummary';
 import { PaperTradeStats } from './paper/PaperTradeStats';
+import { formatDurationKo, formatKstHm } from './paper/paperModel';
 import { usePaperOverview } from './paper/usePaperOverview';
 
-/** 모의투자: what the simulated sessions did. Read only; the AI starts and stops sessions. */
+/** 모의투자: what the simulated sessions did. The AI starts sessions; the selected one can be paused, resumed or stopped here. */
 export function PaperArenaWorkspace() {
-  const { client, setWorkspace, inspectEvidence, pushToast, focusedSessionId, setFocusedSessionId } = useWorkbench();
+  const { client, realtimeStatus, setWorkspace, inspectEvidence, pushToast, focusedSessionId, setFocusedSessionId } = useWorkbench();
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   // 홈 sends the session of the newest paper fill here; take it once, as 활동 does for live sessions.
   useEffect(() => {
@@ -93,6 +94,7 @@ export function PaperArenaWorkspace() {
       <PaperFeedLine
         status={overviewStatus}
         wsBanner={wsBanner}
+        marketFeed={realtimeStatus?.market ?? null}
         isError={overviewQuery.isError}
         dataUpdatedAt={overviewQuery.dataUpdatedAt}
         onOpenConnectionDrawer={() => setWorkspace('connection')}
@@ -136,10 +138,17 @@ export function PaperArenaWorkspace() {
                 />
               ) : null}
               <PaperSessionSummary
+                key={`summary-${activeSession.session_id}`}
                 client={client}
                 entry={activeEntry}
                 stale={overviewQuery.isError}
                 dataUpdatedAt={overviewQuery.dataUpdatedAt}
+                onReread={async () => {
+                  // Stay on this session: the overview reorders once it is stopped.
+                  setSelectedSessionId(activeSession.session_id);
+                  const read = await overviewQuery.refetch();
+                  return read.isError ? null : (read.data?.sessions ?? null);
+                }}
               />
 
               <PaperSessionChart
@@ -174,7 +183,7 @@ export function PaperArenaWorkspace() {
                       <li key={`${sample.disconnected_at_utc}-${idx}`}>
                         <StatusGlyph
                           kind="ok"
-                          label={`단절 복구 완료: ${sample.disconnected_hm_kst} 끊김 (${sample.duration_ko} 소요) → REST 확정봉 보충 후 실시간 WS 재개`}
+                          label={`단절 복구 완료: ${formatKstHm(sample.disconnected_at_utc)} 끊김 (${formatDurationKo(sample.duration_ms)} 소요) → REST 확정봉 보충 후 실시간 WS 재개`}
                         />
                       </li>
                     ))}

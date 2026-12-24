@@ -89,15 +89,13 @@ fn start_saved_session(
     LabError,
 > {
     let started_at = time("2026-10-01T00:00:00Z");
-    let builtins = backcraft_contracts::builtin_policy_definitions()?;
-    store.seed_builtin_policies_once(&builtins, started_at)?;
-    let baseline = store
-        .paper_start_options()?
-        .policy_options
-        .into_iter()
-        .find(|option| option.family == backcraft_contracts::StrategyKind::BuyAndHold)
-        .ok_or_else(|| LabError::DataCorrupt("built-in BuyAndHold policy is missing".into()))?
-        .reference;
+    let baseline = crate::storage::test_support::create_always_long_policy_in_store(
+        store,
+        "shadow-store-baseline",
+        started_at,
+    )?
+    .snapshot
+    .reference;
     let market = MarketId::parse_upbit("KRW-BTC")?;
     let write = PaperSessionWrite::Start {
         request_id: RequestId::new("shadow-store-fixture")?,
@@ -108,6 +106,7 @@ fn start_saved_session(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(10_000))?,

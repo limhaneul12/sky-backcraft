@@ -47,8 +47,8 @@ Default limits: SQLite 8 GiB, whole data root 16 GiB.
   make room.
 - `retention_candidates` items are `{created_at, resource, preview}`; `preview` has the
   `resource_delete_preview` shape. A candidate is not delete approval.
-- `hard_delete_batch` is not atomic: earlier deletes stay when a later one fails. `vacuumed` in an
-  outcome means a checkpoint, not a smaller file. Do not batch previews with overlapping scopes, and do
+- `hard_delete_batch` is not atomic: earlier deletes stay when a later one fails. Run `compact`
+  separately if needed to shrink the SQLite file. Do not batch previews with overlapping scopes, and do
   not resend a batch after a lost reply; check each resource with its read tool.
 - When a write is refused with `STORAGE_PRESSURE`, follow the `remedy` in the message: `checkpoint` with
   `mode:"TRUNCATE"`, or `compact`, or a previewed hard delete of finished resources.

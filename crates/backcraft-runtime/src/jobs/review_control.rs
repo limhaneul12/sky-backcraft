@@ -231,23 +231,6 @@ fn missing_report(
     kind: ReviewAuditKind,
     basis: ReviewAuditBasis,
 ) -> Result<crate::contracts::ReviewAuditReport, LabError> {
-    if review.selected_signal_id.is_some()
-        && matches!(
-            review.policy.definition.program,
-            crate::contracts::PolicyProgram::Builtin { .. }
-        )
-    {
-        return review_audit::unsupported_audit_report(
-            kind,
-            basis,
-            ContentHash::of_value(review)?,
-            vec![review.original_event_digest.clone()],
-            vec![ReviewAuditDiagnostic {
-                code: ReviewAuditDiagnosticCode::BuiltinPolicyUnsupported,
-                path: "policy.program".into(),
-            }],
-        );
-    }
     review_audit::insufficient_evidence_report(
         kind,
         basis,

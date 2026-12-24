@@ -1,11 +1,11 @@
 use backcraft_contracts::{
-    AutomationRiskPolicy, LabError, MAX_SCHEDULE_CADENCE_SECONDS, MIN_SCHEDULE_CADENCE_SECONDS,
-    MachineContractComparisonInput, MachineContractFact, ReviewAuditBasis,
-    ReviewAuditDiagnosticCode as Code, ReviewAuditKind, ReviewAuditReport,
+    AutomationRiskPolicy, ContentHash, LabError, MAX_SCHEDULE_CADENCE_SECONDS,
+    MIN_SCHEDULE_CADENCE_SECONDS, MachineContractComparisonInput, MachineContractFact,
+    ReviewAuditBasis, ReviewAuditDiagnosticCode as Code, ReviewAuditKind, ReviewAuditReport,
 };
 use std::collections::BTreeMap;
 
-use super::common::{AuditFindings, MAX_FACTS, check_serialized_bound, digest_value};
+use super::common::{AuditFindings, MAX_FACTS, check_serialized_bound};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FactKind {
@@ -35,10 +35,10 @@ pub fn compare_machine_contracts(
     validate_fact_values(&input.expected)?;
     validate_fact_values(&input.observed)?;
 
-    let evidence_digest = digest_value(input)?;
+    let evidence_digest = ContentHash::of_value(input)?;
     let evidence_digests = vec![
-        digest_value(&input.expected)?,
-        digest_value(&input.observed)?,
+        ContentHash::of_value(&input.expected)?,
+        ContentHash::of_value(&input.observed)?,
     ];
     let mut findings = AuditFindings::new(
         ReviewAuditKind::MachineContractComparison,

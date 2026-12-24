@@ -5,6 +5,7 @@ import type {
   GateModelDto,
 } from '@/lib/contracts';
 import { formatKrw } from '@/lib/decimal';
+import { refreshedAgo } from '@/components/ui/RelativeTime';
 import type { ControlFreshnessView } from './controlFreshness';
 import type { LiveOpsGlyph } from './labels';
 import type { SendResolved } from './sendState';
@@ -165,8 +166,7 @@ export function adaptGateModel(
     ? {
         glyph: dto.headline.glyph,
         text: dto.headline.text,
-        textWithGlyph:
-          dto.headline.text_with_glyph || withGlyphPrefix(dto.headline.glyph, dto.headline.text),
+        textWithGlyph: withGlyphPrefix(dto.headline.glyph, dto.headline.text),
         reasonCount: dto.headline.reason_count,
         reasons: [...dto.headline.reasons],
         rawReasons: [...dto.headline.raw_reasons],
@@ -207,7 +207,8 @@ export function adaptGateModel(
       detail: '재연결 필요',
     });
   } else if (controlStale) {
-    const text = '진입 가능 여부 확인 중 — 제어 상태 미갱신';
+    const age = refreshedAgo(controlFreshness?.ageMs ?? null);
+    const text = `진입 가능 여부 확인 중 — 제어 상태 ${age}`;
     headline = {
       ...headline,
       glyph: 'unknown',
@@ -219,9 +220,9 @@ export function adaptGateModel(
     if (controlCell && controlCell.glyph !== 'estop') {
       cells = applyControlCellOverlay(cells, {
         glyph: 'unknown',
-        headline: '제어 상태 미갱신',
+        headline: `제어 상태 ${age}`,
         detail: controlCell.detail.includes('확인됨')
-          ? controlCell.detail.replace('확인됨', '미갱신')
+          ? controlCell.detail.replace('확인됨', age)
           : controlCell.detail,
       });
     }
@@ -255,15 +256,15 @@ export function adaptGateModel(
     }
   }
 
-  // The switch is unknown, disputed or being re-read: the cell says so instead of the server's
-  // ON/OFF word, which was derived from one of the reads.
-  if (!authExpired && (send === 'unknown' || send === 'disagree' || send === 'settling')) {
+  // The switch is unknown or disputed: the cell says so instead of the server's ON/OFF word,
+  // which was derived from one of the reads.
+  if (!authExpired && (send === 'unknown' || send === 'disagree')) {
     const controlCell = cells.find((c) => c.id === 'control_transmission');
     if (controlCell && controlCell.glyph !== 'estop') {
       cells = applyControlCellOverlay(cells, {
         glyph: 'unknown',
-        headline: send === 'settling' ? 'LIVE · 전송 확인 중' : 'LIVE · 전송 미확인',
-        detail: send === 'settling' ? '전송 상태를 다시 읽는 중' : '전송 상태를 확인하지 못했거나 읽은 값이 서로 다름',
+        headline: 'LIVE · 전송 미확인',
+        detail: '전송 상태를 확인하지 못했거나 읽은 값이 서로 다름',
       });
     }
   }

@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { AutomationFillView, AutomationOrderView, DecisionAnalysisDecisionRow } from '@/lib/contracts';
+import type { AutomationFillView, AutomationOrderView, AutomationSessionView, DecisionAnalysisDecisionRow, LiveOpsBundleResponse } from '@/lib/contracts';
 import { formatClock } from '@/lib/decimal';
+import { SessionControlButtons, SessionControlDialog, type SessionCommandResult } from '@/components/SessionControls';
+import { useControlSnapshot } from '@/components/GlobalAuthorityBanner';
+import { useNow } from '@/components/ui/RelativeTime';
+import { CONTROL_STALE_MS, classifyControl } from '@/lib/liveops/controlFreshness';
+import { resolvePositionManagement } from '@/lib/liveops/positionManagement';
+import { protectionView } from '@/lib/liveops/protection';
+import { bundleSendReading, resolveSend, shellSendReading } from '@/lib/liveops/sendState';
 import { labelOfDecisionAction, labelOfOrderSide } from '@/lib/liveops/labels';
-import { liveOpsBundleQuery, sessionListQuery } from '@/lib/liveops/queries';
+import { invalidateControlReads, liveOpsBundleQuery, sessionListQuery } from '@/lib/liveops/queries';
+import { liveSessionCommandView, type SessionAction, type SessionCommandView } from '@/lib/liveops/sessionCommands';
 import { adaptResolvedConditions } from '@/lib/liveops/trace';
 import { ErrorBanner, OfflineGuardBanner, StatusBadge } from '@/components/ui/Primitives';
 import { QueryState } from '@/components/ui/QueryState';
@@ -11,12 +19,11 @@ import { useWorkbench } from '@/state/workbench';
 import { OrdersTab } from '../liveops/OrdersTab';
 import { ReadinessGate } from '../liveops/ReadinessGate';
 import { adaptGateModel } from '@/lib/liveops/readiness';
-import { buyRefusals } from '@/lib/liveops/causes';
 import { LiveDetailsDisclosure } from '../liveops/LiveDetailsDisclosure';
 import { LiveStatusBandCard } from '../liveops/LiveStatusBandCard';
-import { bandOfStatus, type BandPrimary, type LiveStatusBand } from '../liveops/liveStatusView';
-import { decisionKey } from '../liveops/DecisionsTab';
-import { buildDecisionEvidenceData, buildOwnedOrderEvidenceRecord, isLiveOpsBundle } from '../liveops/liveWorkspaceHelpers';
+import { bandOfStatus, overlayBand, type BandPrimary, type LiveStatusBand } from '../liveops/liveStatusView';
+import { PositionProtectionCard } from '../liveops/PositionProtectionCard';
+import { buildDecisionEvidenceData, buildOwnedOrderEvidenceRecord, decisionKey, isLiveOpsBundle } from '../liveops/liveWorkspaceHelpers';
 import { ActivityTimeline } from './ActivityTimeline';
 import { executeCancelOwnedOrderAction, executeReadbackRecoveryAction } from './cancelOrder';
 import { ReviewSection } from './ReviewSection';
@@ -32,11 +39,6 @@ const ACCOUNT_STEP_LABEL = {
 const ACCOUNT_STEP_NOTE = '이 단계는 계좌 화면에서 합니다. 이 버튼은 계좌로 이동할 뿐 인정이나 해제를 대신하지 않습니다.';
 
 /**
- * Acknowledging an outflow or deposit, and releasing a held record, are done on 계좌, not here.
- * The REFRESH step the server issues for a stale acknowledgement is the same step: refetching this
- * screen would only land on it again. Everything else keeps the band exactly as the server said.
- */
-/**
  * The server's REFRESH for a stale acknowledgement (`AckOffer::Stale`, "새로 불러온 뒤 인정") and its
  * plain REFRESH share every field but the label; no flag tells them apart yet, so this one place
  * matches the server's Korean copy. Replace it with a server field when one exists.
@@ -45,6 +47,11 @@ function isRefreshBeforeAck(next: { label_ko: string }): boolean {
   return next.label_ko.includes('인정');
 }
 
+/**
+ * Acknowledging an outflow or deposit, and releasing a held record, are done on 계좌, not here.
+ * The REFRESH step the server issues for a stale acknowledgement is the same step: refetching this
+ * screen would only land on it again. Everything else keeps the band exactly as the server said.
+ */
 function accountStepOf(
   band: LiveStatusBand,
   next: { label_ko: string; enabled: boolean },
@@ -62,10 +69,136 @@ function accountStepOf(
   return { ...band, onAccount: true, primary: next.enabled ? open : { ...open, disabledReason: primary.disabledReason } };
 }
 
-/** 실거래: what the AI did on the LIVE account, and why. Reads only; the one write is cancelling an owned order. */
+/** What the server accepts for this session, from one bundle read; `null` without a LIVE session. */
+function commandViewOf(bundle: LiveOpsBundleResponse | null, shellLatched: boolean): SessionCommandView | null {
+  const session = bundle?.active_session;
+  if (!bundle || session?.mode !== 'LIVE') return null;
+  const next = bundle.live_status?.next_action;
+  const reason = next?.id === 'RESUME' && next.target_session_id === session.session_id ? next.disabled_reason_ko : null;
+  return liveSessionCommandView(session, shellLatched || bundle.emergency_latched, reason);
+}
+
+/** The selected session's bundle read, as the query reports it. */
+interface BundleRead {
+  isPending: boolean;
+  isFetching: boolean;
+  isError: boolean;
+  /** Epoch ms of the last successful read; 0 when none. */
+  dataUpdatedAt: number;
+}
+
+/**
+ * The status band and, for a LIVE position that may be held, its stop readiness. The band is the
+ * server's sentence unless this screen knows better (`overlayBand`: the shell latched an emergency
+ * stop, sign-in expired, the read failed or went stale, no status, or the two send reads differ);
+ * the overlay is never calmer than the server. It owns the clock, so the tick that ages the read
+ * re-renders only these cards.
+ */
+function LiveSafetyCards({
+  bundle,
+  read,
+  busy,
+  balanceMasked,
+  authExpired,
+  onAction,
+  onSessionAction,
+  children,
+}: {
+  bundle: LiveOpsBundleResponse | null;
+  read: BundleRead;
+  busy: boolean;
+  balanceMasked: boolean;
+  authExpired: boolean;
+  onAction: (primary: BandPrimary, onAccount: boolean) => void;
+  onSessionAction: (action: SessionAction, view: SessionCommandView) => void;
+  children: ReactNode;
+}) {
+  // CONTROL_STALE_MS is 20 s, so a 5 s tick is enough to age the read.
+  const nowMs = useNow(5_000);
+  const shell = useControlSnapshot(nowMs);
+  // The first read of a session is still on its way: the loading states below say so.
+  if (!bundle && !read.isError && read.isFetching) return null;
+
+  const receivedAtMs = read.dataUpdatedAt > 0 ? read.dataUpdatedAt : null;
+  // A read still in flight past the stale bound does not vouch for the last one (the transport
+  // itself may hang), and refreshing is offered again: a refetch cancels it and starts anew.
+  const fetching = read.isFetching && (receivedAtMs === null || nowMs - receivedAtMs <= CONTROL_STALE_MS);
+  const freshness = classifyControl({
+    isLoading: read.isPending && read.isFetching,
+    isError: read.isError,
+    isFetching: fetching,
+    hasData: bundle !== null,
+    observedAtMs: receivedAtMs,
+    nowMs: receivedAtMs !== null ? Math.max(nowMs, receivedAtMs) : nowMs,
+  });
+  // No settling wait: a difference right after a switch change reads as unknown until both are read again.
+  const send = resolveSend(bundleSendReading(bundle, freshness), shellSendReading(shell));
+  const status = bundle?.live_status ?? null;
+  const overlay = overlayBand({
+    status,
+    shellEmergencyLatched: shell.emergencyLatched,
+    authExpired,
+    controlFreshness: freshness,
+    bundleFailed: read.isError,
+    send,
+    refreshing: fetching,
+  });
+  const command = commandViewOf(bundle, shell.emergencyLatched);
+  const locked = authExpired ? '백엔드 인증이 만료되어 제어가 잠겨 있습니다' : null;
+  // The server's one status answer. RESUME opens the same confirmation as the session controls
+  // below and is closed by the same reason. Steps done elsewhere open the screen where they are done.
+  const band = overlay
+    ? { ...overlay, onAccount: false }
+    : status
+      ? accountStepOf(bandOfStatus(status, fetching, command ? command.offers.resume : '세션을 읽지 못했습니다'), status.next_action)
+      : null;
+
+  const session = bundle?.active_session ?? null;
+  let card: ReactNode = null;
+  if (bundle && session?.mode === 'LIVE') {
+    const management = resolvePositionManagement(bundle.position_management, {
+      emergencyLatched: shell.emergencyLatched,
+      viewStale: freshness.isStale || freshness.kind === 'FAILED',
+    });
+    const availability = protectionView(
+      session,
+      management,
+      bundle.dashboard ?? null,
+      nowMs,
+      // Picking a decision or a date keeps the same session's assessment, which depends on neither;
+      // its own observed_at is still aged against the bound inside.
+      read.isError || freshness.isStale,
+    );
+    // An unknown answer is shown unless the account is confirmed flat (a fresh zero balance); the
+    // server's "strategy holds nothing" only while the account still holds the coin.
+    const shown =
+      availability.status === 'READY' ||
+      availability.status === 'BLOCKED' ||
+      (availability.status === 'UNKNOWN' ? management.position !== 'none' : management.position === 'held');
+    if (shown) {
+      card = <PositionProtectionCard session={session} management={management} balanceMasked={balanceMasked} availability={availability} />;
+    }
+  }
+  if (!band && !card && !command) return null;
+  return (
+    <div className="-mx-3">
+      {band ? <LiveStatusBandCard band={band} busy={busy} onAction={(primary) => (primary.id === 'RESUME' ? command && onSessionAction('resume', command) : onAction(primary, band.onAccount))} /> : null}
+      {command && command.state !== 'STOPPED' ? (
+        <div className="mx-3 mt-2">
+          <SessionControlButtons view={command} blocked={locked} resumeElsewhere={band?.primary?.id === 'RESUME'} onOpen={(action) => onSessionAction(action, command)} />
+        </div>
+      ) : null}
+      {card}
+      {children}
+    </div>
+  );
+}
+
+/** 실거래: what the AI did on the LIVE account, and why. It writes two things: cancelling an owned order, and pausing, resuming or stopping the selected session. */
 export function ActivityWorkspace() {
   const { client, realtimeStatus, focusedSessionId, setFocusedSessionId, inspectEvidence, pushToast, setWorkspace, balanceMasked, authExpired } = useWorkbench();
   const queryClient = useQueryClient();
+  const { emergencyLatched: shellLatched } = useControlSnapshot();
 
   const [pickedId, setPickedId] = useState<string | null>(focusedSessionId);
   const [selectedIntentId, setSelectedIntentId] = useState<string | null>(null);
@@ -74,6 +207,7 @@ export function ActivityWorkspace() {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [sessionCommand, setSessionCommand] = useState<{ action: SessionAction; view: SessionCommandView; session: AutomationSessionView; name: string | null } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [unknownRequestId, setUnknownRequestId] = useState<string | null>(null);
   const pushedKeyRef = useRef<string | null>(null);
@@ -183,16 +317,8 @@ export function ActivityWorkspace() {
   const actionCtx = { client, queryClient, inspectEvidence, pushToast, setBusy, setErrorMsg, setUnknownRequestId };
   const capabilities = session?.account_risk?.capabilities ?? null;
   const listStatus = listQuery.isPending ? 'loading' : listQuery.isError && sessions.length === 0 ? 'error' : 'ready';
-  // The server's one status answer. Steps the AI takes (resume) stay disabled here with the
-  // server's reason; steps that need a person open the screen where they are done.
-  const band = bundle
-    ? accountStepOf(
-        bandOfStatus(bundle.live_status, { release: null, ackReady: false, resumeReady: false }, bundleQuery.isFetching),
-        bundle.live_status.next_action,
-      )
-    : null;
-  const handleBandAction = (primary: BandPrimary) => {
-    if (band?.onAccount) setWorkspace('account');
+  const handleBandAction = (primary: BandPrimary, onAccount: boolean) => {
+    if (onAccount) setWorkspace('account');
     else if (primary.id === 'RESTART_ACCOUNT_FEED') setWorkspace('connection');
     else if (primary.id === 'REFRESH') void bundleQuery.refetch();
   };
@@ -248,28 +374,41 @@ export function ActivityWorkspace() {
 
         {sessionId ? (
           <>
-            {band ? (
-              <div className="-mx-3">
-                <LiveStatusBandCard band={band} busy={busy} onAction={handleBandAction} />
+            <LiveSafetyCards
+              bundle={bundle}
+              read={bundleQuery}
+              busy={busy}
+              balanceMasked={balanceMasked}
+              authExpired={authExpired}
+              onAction={handleBandAction}
+              onSessionAction={(action, view) => {
+                if (!session) return;
+                // Stay on this session: the default pick moves on once it is stopped.
+                setPickedId(session.session_id);
+                setSessionCommand({ action, view, session, name: bundle?.active_strategy_name ?? null });
+              }}
+            >
+              {bundle ? (
                 <LiveDetailsDisclosure
                   open={detailsOpen}
                   onOpenChange={setDetailsOpen}
-                  detailCodes={bundle?.live_status.detail_codes ?? []}
+                  detailCodes={bundle.live_status.detail_codes}
                 >
                   {session ? (
                     <ReadinessGate
-                      model={adaptGateModel(bundle?.gate_model, { balanceMasked, authExpired })}
-                      orderControlAvailable={bundle?.live_order_control?.live_order_control_available ?? null}
+                      model={adaptGateModel(bundle.gate_model, { balanceMasked, authExpired })}
+                      orderControlAvailable={bundle.live_order_control?.live_order_control_available ?? null}
                       accountFlow={session.account_risk?.external_account_flow}
                       balanceMasked={balanceMasked}
                       unresolvedOrderCount={session.unresolved_order_count}
                       recoveryReason={session.recovery_reason}
-                      buyRefusals={buyRefusals(session)}
+                      sessionState={session.state}
+                      buyRefusals={bundle.gate_model?.buy_refusals ?? []}
                     />
                   ) : null}
                 </LiveDetailsDisclosure>
-              </div>
-            ) : null}
+              ) : null}
+            </LiveSafetyCards>
             <SessionChartPanel
               client={client}
               sessionId={sessionId}
@@ -333,12 +472,39 @@ export function ActivityWorkspace() {
         ) : null}
         {bundle && bundleQuery.dataUpdatedAt > 0 ? (
           <p className="num text-caption text-[var(--meta)]">
-            마지막 읽기 {formatClock(new Date(bundleQuery.dataUpdatedAt).toISOString())} KST
-            {bundleQuery.isError ? ' · 새로 읽지 못해 이전 값입니다' : ''}
+            갱신 {formatClock(new Date(bundleQuery.dataUpdatedAt).toISOString())} KST
+            {bundleQuery.isError ? ' · 새로 읽지 못했습니다' : ''}
           </p>
         ) : null}
         </div>
       </div>
+      {sessionCommand ? (
+        <SessionControlDialog
+          desk="LIVE"
+          action={sessionCommand.action}
+          view={sessionCommand.view}
+          name={sessionCommand.name}
+          market={sessionCommand.session.market}
+          note={
+            sessionCommand.session.unresolved_order_count > 0
+              ? `미해결 주문 ${sessionCommand.session.unresolved_order_count}건이 있습니다. 이 조작은 업비트의 주문을 취소하지 않습니다.`
+              : null
+          }
+          reread={async () => {
+            const read = await bundleQuery.refetch();
+            return read.isError || !isLiveOpsBundle(read.data) ? null : commandViewOf(read.data, shellLatched);
+          }}
+          send={async (command) => {
+            try {
+              return await client.automationSessionWrite(command) as unknown as SessionCommandResult;
+            } finally {
+              void invalidateControlReads(queryClient);
+            }
+          }}
+          onDone={pushToast}
+          onClose={() => setSessionCommand(null)}
+        />
+      ) : null}
     </section>
   );
 }

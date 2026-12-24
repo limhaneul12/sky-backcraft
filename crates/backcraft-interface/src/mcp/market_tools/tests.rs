@@ -99,7 +99,6 @@ async fn assert_desktop_microstructure_routes(
             listener,
             crate::mcp::desktop_api::router_with_runtime(
                 database.clone(),
-                None,
                 jobs,
                 exchange,
                 controls,
@@ -149,7 +148,7 @@ async fn assert_desktop_microstructure_routes(
     let db_addr = db_listener.local_addr()?;
     let db_stop = tokio_util::sync::CancellationToken::new();
     let db_server = tokio::spawn(
-        axum::serve(db_listener, crate::mcp::desktop_api::router(database, None))
+        axum::serve(db_listener, crate::mcp::desktop_api::router(database))
             .with_graceful_shutdown(db_stop.clone().cancelled_owned())
             .into_future(),
     );
@@ -444,7 +443,6 @@ async fn assert_desktop_market_catalog_routes(
             listener,
             crate::mcp::desktop_api::router_with_runtime(
                 database.clone(),
-                None,
                 jobs,
                 exchange,
                 controls,
@@ -491,7 +489,7 @@ async fn assert_desktop_market_catalog_routes(
     let db_addr = db_listener.local_addr()?;
     let db_stop = tokio_util::sync::CancellationToken::new();
     let db_server = tokio::spawn(
-        axum::serve(db_listener, crate::mcp::desktop_api::router(database, None))
+        axum::serve(db_listener, crate::mcp::desktop_api::router(database))
             .with_graceful_shutdown(db_stop.clone().cancelled_owned())
             .into_future(),
     );
@@ -586,6 +584,230 @@ async fn market_catalog_query_desktop_route_and_expanded_limits_work()
         server.await?.map_err(|err| err.to_string())?;
 
         assert_desktop_market_catalog_routes(owner.handle(), jobs.service()).await
+    }
+    .await;
+
+    let jobs_closed = jobs.shutdown().await;
+    let owner_closed = owner.shutdown();
+    let _ = std::fs::remove_dir_all(&root);
+    outcome?;
+    jobs_closed?;
+    owner_closed?;
+    Ok(())
+}
+
+fn seed_screener_orderbooks(
+    jobs: &backcraft_runtime::jobs::JobService,
+    now: crate::contracts::UtcTimestamp,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        AssetQuantity, MarketDataOrigin, OrderbookSnapshot, OrderbookUnit, PriceKrw,
+    };
+    use rust_decimal::Decimal;
+    for (code, ask, bid, sz) in [
+        ("KRW-BTC", 100_010_000_i64, 100_000_000_i64, 10_i64),
+        ("KRW-SOL", 150_500, 150_000, 100),
+        ("KRW-PEPE", 11, 10, 1000),
+    ] {
+        let qty = AssetQuantity::new(Decimal::from(sz))?;
+        let book = OrderbookSnapshot::build_validated(
+            MarketId::parse_upbit(code)?,
+            now,
+            now,
+            qty,
+            qty,
+            vec![OrderbookUnit {
+                ask_price: PriceKrw::new(Decimal::from(ask))?,
+                bid_price: PriceKrw::new(Decimal::from(bid))?,
+                ask_size: qty,
+                bid_size: qty,
+            }],
+            MarketDataOrigin::SyntheticTestOnly,
+        )?;
+        jobs.seed_orderbook_for_test(book);
+    }
+    Ok(())
+}
+
+fn seed_screener_test_fixtures(
+    jobs: &backcraft_runtime::jobs::JobService,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        AssetQuantity, MarketCautionFlags, PriceKrw, QuoteAmount, SignedAmount,
+        UpbitKrwMarketEntry, UpbitTickerSnapshot, UtcTimestamp,
+    };
+    use rust_decimal::Decimal;
+
+    let entry =
+        |code, ko: &str, en: &str, warning, caution| -> Result<_, Box<dyn std::error::Error>> {
+            Ok(UpbitKrwMarketEntry {
+                market: MarketId::parse_upbit(code)?,
+                korean_name: ko.into(),
+                english_name: en.into(),
+                investment_warning: warning,
+                caution,
+                tick_size_krw: None,
+                supported_levels: Vec::new(),
+            })
+        };
+    jobs.seed_market_catalog_for_test(vec![
+        entry(
+            "KRW-BTC",
+            "비트코인",
+            "Bitcoin",
+            false,
+            MarketCautionFlags::default(),
+        )?,
+        entry(
+            "KRW-SOL",
+            "솔라나",
+            "Solana",
+            false,
+            MarketCautionFlags {
+                price_fluctuations: true,
+                ..MarketCautionFlags::default()
+            },
+        )?,
+        entry(
+            "KRW-PEPE",
+            "페페",
+            "Pepe",
+            true,
+            MarketCautionFlags::default(),
+        )?,
+    ]);
+    let now = UtcTimestamp::now();
+    let rows = [
+        (
+            "KRW-BTC",
+            100_000_000,
+            102_000_000,
+            100_000_000,
+            15,
+            3,
+            500_000_000_000_i64,
+            5_000,
+        ),
+        (
+            "KRW-SOL",
+            150_000,
+            165_000,
+            150_000,
+            85,
+            3,
+            200_000_000_000_i64,
+            1_300_000,
+        ),
+        (
+            "KRW-PEPE",
+            10,
+            15,
+            10,
+            25,
+            2,
+            900_000_000_000_i64,
+            90_000_000,
+        ),
+    ];
+    let tickers = rows
+        .into_iter()
+        .map(|(code, px, hi, lo, chg_num, chg_scale, turnover, vol)| {
+            Ok(UpbitTickerSnapshot {
+                market: MarketId::parse_upbit(code)?,
+                trade_price_krw: PriceKrw::new(Decimal::from(px))?,
+                high_price_krw: PriceKrw::new(Decimal::from(hi))?,
+                low_price_krw: PriceKrw::new(Decimal::from(lo))?,
+                signed_change_rate: SignedAmount::new(Decimal::new(chg_num, chg_scale))?,
+                acc_trade_price_24h_krw: QuoteAmount::new(Decimal::from(turnover))?,
+                acc_trade_volume_24h: AssetQuantity::new(Decimal::from(vol))?,
+                observed_at_utc: now,
+            })
+        })
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+    jobs.seed_market_tickers_for_test(tickers);
+    seed_screener_orderbooks(jobs, now)
+}
+
+#[tokio::test]
+async fn market_screener_query_ranks_filters_caution_and_enriches_spreads()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "backcraft-mcp-screener-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root)?;
+    let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
+    let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
+    let jobs = backcraft_runtime::jobs::JobRuntime::start(
+        owner.handle(),
+        upbit.clone(),
+        root.clone(),
+        None,
+    )
+    .await?;
+    seed_screener_test_fixtures(&jobs.service())?;
+
+    let outcome = async {
+        let service = LabMcpService::new(
+            owner.handle(),
+            upbit.clone(),
+            jobs.service(),
+            McpExposure::Cli,
+        );
+
+        // Default excludes both investment_warning (KRW-PEPE) and active caution (KRW-SOL), keeping only KRW-BTC.
+        let top = service
+            .market_screener_query(object(serde_json::json!({
+                "limit": 10,
+                "include_orderbook_spread": true
+            })))
+            .await?;
+        assert_ne!(top.is_error, Some(true));
+        let top_json: serde_json::Value = serde_json::from_str(&result_text(top))?;
+        let items = top_json["items"].as_array().ok_or("items array")?;
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["market"], "KRW-BTC");
+        assert!(items[0]["spread_bps"].is_string());
+
+        // Including caution and sorting by intraday_range_bps_desc orders KRW-PEPE > KRW-SOL > KRW-BTC.
+        let all_volatile = service
+            .market_screener_query(object(serde_json::json!({
+                "sort_by": "intraday_range_bps_desc",
+                "include_caution": true
+            })))
+            .await?;
+        let all_json: serde_json::Value = serde_json::from_str(&result_text(all_volatile))?;
+        let all_items = all_json["items"].as_array().ok_or("all items")?;
+        assert_eq!(all_items.len(), 3);
+        assert_eq!(all_items[0]["market"], "KRW-PEPE");
+        assert_eq!(all_items[1]["market"], "KRW-SOL");
+        assert_eq!(all_items[2]["market"], "KRW-BTC");
+
+        // Adding max_spread_bps=5 drops KRW-PEPE (~952 bps) and KRW-SOL (~33.2 bps), keeping KRW-BTC (~1 bps).
+        let tight = service
+            .market_screener_query(object(serde_json::json!({
+                "sort_by": "intraday_range_bps_desc",
+                "include_caution": true,
+                "max_spread_bps": "5"
+            })))
+            .await?;
+        let tight_json: serde_json::Value = serde_json::from_str(&result_text(tight))?;
+        let tight_items = tight_json["items"].as_array().ok_or("tight items")?;
+        assert_eq!(tight_items.len(), 1);
+        assert_eq!(tight_items[0]["market"], "KRW-BTC");
+
+        // Orderbook spread enrichment with limit > 30 fails closed.
+        let invalid = service
+            .market_screener_query(object(serde_json::json!({
+                "limit": 31,
+                "include_orderbook_spread": true
+            })))
+            .await;
+        assert!(invalid.is_err());
+        Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;
 

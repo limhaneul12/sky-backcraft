@@ -9,7 +9,6 @@ use super::schema::tagged_schema;
 use super::tool_result::{invalid_params, parse_arguments, result_or_error, tool_error};
 use crate::contracts::{
     ArtifactId, JobPayload, JobSubmission, LabError, MarketId, RequestId, ResultQuery, RunId,
-    page_cursor,
 };
 use backcraft_storage::storage::ResultPage;
 use rmcp::{
@@ -56,8 +55,6 @@ pub enum ResultQueryParams {
         run_id: RunId,
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
@@ -66,8 +63,6 @@ pub enum ResultQueryParams {
         run_id: RunId,
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
@@ -76,8 +71,6 @@ pub enum ResultQueryParams {
         run_id: RunId,
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
@@ -89,8 +82,6 @@ pub enum ResultQueryParams {
         run_id: RunId,
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::contracts::default_page_limit")]
         limit: u32,
@@ -208,40 +199,25 @@ fn portfolio_result_value(
         ResultQueryParams::PortfolioEquity {
             run_id,
             cursor,
-            offset,
             limit,
         } => store
-            .portfolio_equity(
-                &run_id,
-                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
-                limit,
-            )?
+            .portfolio_equity(&run_id, cursor.unwrap_or(0), limit)?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::PortfolioAllocations {
             run_id,
             cursor,
-            offset,
             limit,
         } => store
-            .portfolio_allocations(
-                &run_id,
-                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
-                limit,
-            )?
+            .portfolio_allocations(&run_id, cursor.unwrap_or(0), limit)?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::PortfolioRebalances {
             run_id,
             cursor,
-            offset,
             limit,
         } => store
-            .portfolio_rebalances(
-                &run_id,
-                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
-                limit,
-            )?
+            .portfolio_rebalances(&run_id, cursor.unwrap_or(0), limit)?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::PortfolioContributions { run_id } => store
@@ -251,14 +227,9 @@ fn portfolio_result_value(
         ResultQueryParams::RegimeTimeline {
             run_id,
             cursor,
-            offset,
             limit,
         } => store
-            .portfolio_regime_timeline(
-                &run_id,
-                page_cursor(cursor, offset, "offset")?.unwrap_or(0),
-                limit,
-            )?
+            .portfolio_regime_timeline(&run_id, cursor.unwrap_or(0), limit)?
             .map(serde_json::to_value)
             .transpose(),
         ResultQueryParams::RegimeSummary { run_id } => store
@@ -386,8 +357,11 @@ impl LabMcpService {
                 | ResultQueryParams::PortfolioRebalances { limit, .. }
                 | ResultQueryParams::RegimeTimeline { limit, .. } = &query
                 {
-                    super::research_tools::validate_portfolio_page_limit(*limit)
-                        .map_err(|error| invalid_params(&error))?;
+                    crate::contracts::validate_page_limit(
+                        *limit,
+                        crate::contracts::MAX_PORTFOLIO_PROJECTION_PAGE,
+                    )
+                    .map_err(|error| invalid_params(&error))?;
                 }
                 let result = self
                     .database

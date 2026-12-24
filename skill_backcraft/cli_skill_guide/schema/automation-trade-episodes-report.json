@@ -168,6 +168,24 @@
         "block_warning_market_entries": {
           "type": "boolean"
         },
+        "breakeven_offset_bps": {
+          "description": "Optional offset in basis points (`0..breakeven_trigger_bps`) above entry\nreference price for the armed breakeven floor (defaults to `0` when\nomitted and `breakeven_trigger_bps` is set). Requires `breakeven_trigger_bps`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "breakeven_trigger_bps": {
+          "description": "Optional profit threshold in basis points (`1..=5_000`) above entry\nreference price that arms a breakeven stop floor.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
         "hard_stop_loss_bps": {
           "type": [
             "integer",
@@ -234,6 +252,15 @@
         },
         "reentry_cooldown_bars": {
           "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "trailing_stop_bps": {
+          "description": "Optional trailing stop distance in basis points (`1..=5_000`) below the\nhighest price observed since episode entry. Ratchets upward only.",
           "type": [
             "integer",
             "null"

@@ -10,7 +10,7 @@ fn actionable_error_hint_attaches_to_mcp_tool_error_structured_content()
     assert_eq!(err_res.is_error, Some(true));
     assert!(
         err_res.meta.is_none(),
-        "_meta must remain reserved for OAuth challenges"
+        "_meta must remain reserved for role-permission diagnostics"
     );
     let hint = err_res
         .structured_content

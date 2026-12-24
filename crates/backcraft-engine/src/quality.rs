@@ -7,9 +7,6 @@ use backcraft_contracts::{LabError, QualityIssue, QualityKind, UtcTimestamp};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-/// Version of the reviewed, static `Upbit` maintenance evidence catalog.
-pub const MAINTENANCE_EVIDENCE_VERSION: &str = "upbit-maintenance-2026-v1";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum QualityCause {

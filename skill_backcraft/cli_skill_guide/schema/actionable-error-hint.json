@@ -183,6 +183,31 @@
           "description": "A LIVE approval's locally stored backtest evidence is older than the\nfreshness limit; re-run the evidence and register again.",
           "type": "string",
           "const": "APPROVAL_EVIDENCE_STALE"
+        },
+        {
+          "description": "The request exceeds the non-desktop autonomous money boundary and\nrequires confirmation in the native desktop app.",
+          "type": "string",
+          "const": "DESKTOP_APPROVAL_REQUIRED"
+        },
+        {
+          "description": "The durable trading-control grant is not active (stopped, admission\nblocked, or emergency latched).",
+          "type": "string",
+          "const": "LIVE_GRANT_INACTIVE"
+        },
+        {
+          "description": "No account capital ceiling has been configured for the account and mode.",
+          "type": "string",
+          "const": "ACCOUNT_CAPITAL_CAP_NOT_CONFIGURED"
+        },
+        {
+          "description": "LIVE session start requires a registered strategy adoption approval\nunder `ENFORCE_LIVE_APPROVAL`.",
+          "type": "string",
+          "const": "APPROVAL_REQUIRED_BY_POLICY"
+        },
+        {
+          "description": "Account balance snapshot or finalized candle feed is not fresh.",
+          "type": "string",
+          "const": "BALANCE_OR_FEED_NOT_FRESH"
         }
       ]
     }

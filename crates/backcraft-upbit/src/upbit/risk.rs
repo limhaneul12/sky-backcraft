@@ -1,57 +1,19 @@
-//! Independent Risk Guard for execution boundaries.
+//! Process-local order-admission latch for execution boundaries.
 //!
-//! Enforces:
-//! - Emergency Stop switch (fails closed immediately if triggered).
-//! - Canonical Upbit `KRW-*` market validation and optional `allowed_markets` restriction.
-//! - Maximum single order notional limit.
-//! - Maximum daily cumulative order volume ceiling.
-//! - Order submission rate limiting / minimum spacing.
-//! - Absolute independence from AI / LLM prompt manipulation.
+//! Holds the Pause and Emergency Stop latch that fences order claims and venue
+//! effects. It enforces no notional, volume, rate or market limits.
 
 use backcraft_contracts::LabError;
-use chrono::{DateTime, Utc};
-use rust_decimal::Decimal;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex as SyncMutex};
-use tokio::sync::Mutex;
-
-/// Risk check rejection errors.
-#[derive(Debug, thiserror::Error)]
-pub enum RiskError {
-    #[error("EMERGENCY_STOP: Trading is halted by operator emergency switch")]
-    EmergencyStopActive,
-    #[error("TRADING_PAUSED: New order admission is paused by server control state")]
-    TradingPaused,
-    #[error("RISK_REJECTED: Market '{0}' not in allowed execution universe")]
-    DisallowedMarket(String),
-    #[error(
-        "RISK_REJECTED: Order notional {notional} KRW exceeds single order ceiling {limit} KRW"
-    )]
-    MaxSingleOrderExceeded { notional: Decimal, limit: Decimal },
-    #[error(
-        "RISK_REJECTED: Daily volume {daily_cumulative} KRW + {notional} KRW exceeds daily limit {limit} KRW"
-    )]
-    DailyVolumeCeilingExceeded {
-        daily_cumulative: Decimal,
-        notional: Decimal,
-        limit: Decimal,
-    },
-    #[error(
-        "RATE_LIMIT: Order submitted too quickly ({elapsed_ms}ms since last order, minimum {min_interval_ms}ms)"
-    )]
-    RateLimitExceeded {
-        elapsed_ms: u128,
-        min_interval_ms: u128,
-    },
-}
 
 #[cfg(test)]
 mod admission_tests {
-    use super::{RiskConfig, RiskGuard};
+    use super::RiskGuard;
 
     #[test]
     fn mock_admission_ignores_live_pause_but_honors_emergency_stop() {
-        let (guard, control) = RiskGuard::new(RiskConfig::default());
+        let (guard, control) = RiskGuard::new();
         let _pause = control.latch_order_admission(false);
         assert!(guard.with_mock_order_admission(|| Ok(())).is_ok());
 
@@ -60,40 +22,10 @@ mod admission_tests {
     }
 }
 
-/// Static risk configuration limits.
-#[derive(Debug, Clone)]
-pub struct RiskConfig {
-    pub max_single_order_krw: Decimal,
-    pub max_daily_volume_krw: Decimal,
-    pub min_order_interval_ms: u128,
-    pub allowed_markets: HashSet<String>,
-}
-
-impl Default for RiskConfig {
-    fn default() -> Self {
-        Self {
-            max_single_order_krw: Decimal::new(5_000_000, 0), // 5,000,000 KRW
-            max_daily_volume_krw: Decimal::new(50_000_000, 0), // 50,000,000 KRW
-            min_order_interval_ms: 3_000,                     // 3 seconds
-            allowed_markets: HashSet::new(),
-        }
-    }
-}
-
 /// Thread-safe Risk Guard.
 #[derive(Clone)]
 pub struct RiskGuard {
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(dead_code, reason = "read only by the test-support validate_order")
-    )]
-    config: RiskConfig,
     admission: Arc<SyncMutex<AdmissionState>>,
-    #[cfg_attr(
-        not(any(test, feature = "test-support")),
-        expect(dead_code, reason = "read only by the test-support validate_order")
-    )]
-    state: Arc<Mutex<RiskState>>,
 }
 
 /// The only handle that changes the order-admission latch of one [`RiskGuard`]:
@@ -123,33 +55,17 @@ impl SafetyLatchToken {
     }
 }
 
-#[cfg_attr(
-    not(any(test, feature = "test-support")),
-    expect(dead_code, reason = "read only by the test-support validate_order")
-)]
-struct RiskState {
-    last_order_at: Option<DateTime<Utc>>,
-    current_day: String,
-    daily_volume: Decimal,
-}
-
 impl RiskGuard {
-    /// Create a new risk guard with default or custom configuration, and the
-    /// one controller that can change its order-admission latch.
+    /// Create a new open risk guard and the one controller that can change its
+    /// order-admission latch.
     #[must_use]
-    pub fn new(config: RiskConfig) -> (Self, RiskGuardController) {
+    pub fn new() -> (Self, RiskGuardController) {
         let guard = Self {
-            config,
             admission: Arc::new(SyncMutex::new(AdmissionState {
                 revision: 0,
                 emergency_stop: false,
                 paused: false,
                 pending_safety: BTreeMap::new(),
-            })),
-            state: Arc::new(Mutex::new(RiskState {
-                last_order_at: None,
-                current_day: String::new(),
-                daily_volume: Decimal::ZERO,
             })),
         };
         let controller = RiskGuardController {
@@ -247,96 +163,6 @@ impl RiskGuard {
     pub fn authorize_order_effect(&self) -> Result<(), LabError> {
         self.with_order_admission(|| Ok(()))
     }
-
-    /// Evaluate an order proposal against all independent risk rules.
-    ///
-    /// Test fixtures only: no production path calls it. Live orders are held
-    /// by the admission latch (`with_order_admission`,
-    /// `authorize_order_effect`) and by storage's atomic admission against the
-    /// session risk policy.
-    ///
-    /// # Errors
-    /// Returns `RiskError` if any risk boundary is violated.
-    #[cfg(any(test, feature = "test-support"))]
-    pub async fn validate_order(
-        &self,
-        market: &str,
-        notional_krw: Decimal,
-        now: DateTime<Utc>,
-    ) -> Result<(), RiskError> {
-        // 1. Emergency stop check
-        let (emergency_stop, admission_paused) = {
-            let admission = self
-                .admission
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (
-                admission.emergency_stop
-                    || admission
-                        .pending_safety
-                        .values()
-                        .any(|emergency| *emergency),
-                admission.paused || !admission.pending_safety.is_empty(),
-            )
-        };
-        if emergency_stop {
-            return Err(RiskError::EmergencyStopActive);
-        }
-        if admission_paused {
-            return Err(RiskError::TradingPaused);
-        }
-
-        // 2. Market allowlist check
-        if backcraft_contracts::MarketId::parse_upbit(market).is_err()
-            || (!self.config.allowed_markets.is_empty()
-                && !self.config.allowed_markets.contains(market))
-        {
-            return Err(RiskError::DisallowedMarket(market.to_string()));
-        }
-
-        // 3. Single order ceiling check
-        if notional_krw > self.config.max_single_order_krw {
-            return Err(RiskError::MaxSingleOrderExceeded {
-                notional: notional_krw,
-                limit: self.config.max_single_order_krw,
-            });
-        }
-
-        // 4. Rate limit and daily volume state check
-        let mut state = self.state.lock().await;
-
-        if let Some(last) = state.last_order_at {
-            let elapsed = (now - last).num_milliseconds();
-            if let Ok(elapsed_ms) = u128::try_from(elapsed)
-                && elapsed_ms < self.config.min_order_interval_ms
-            {
-                return Err(RiskError::RateLimitExceeded {
-                    elapsed_ms,
-                    min_interval_ms: self.config.min_order_interval_ms,
-                });
-            }
-        }
-
-        let today = now.format("%Y-%m-%d").to_string();
-        if state.current_day != today {
-            state.current_day = today;
-            state.daily_volume = Decimal::ZERO;
-        }
-
-        if state.daily_volume + notional_krw > self.config.max_daily_volume_krw {
-            return Err(RiskError::DailyVolumeCeilingExceeded {
-                daily_cumulative: state.daily_volume,
-                notional: notional_krw,
-                limit: self.config.max_daily_volume_krw,
-            });
-        }
-
-        // Record provisional submission
-        state.last_order_at = Some(now);
-        state.daily_volume += notional_krw;
-
-        Ok(())
-    }
 }
 
 impl RiskGuardController {
@@ -344,28 +170,6 @@ impl RiskGuardController {
     #[must_use]
     pub fn guard(&self) -> &RiskGuard {
         &self.guard
-    }
-
-    /// Trigger the emergency stop switch.
-    #[cfg(test)]
-    pub(crate) fn trigger_emergency_stop(&self) {
-        let _revision = self.latch_order_admission(true);
-        tracing::warn!("EMERGENCY STOP TRIGGERED: Trading execution halted immediately");
-    }
-
-    /// Clear emergency stop.
-    #[cfg(test)]
-    pub(crate) fn clear_emergency_stop(&self) {
-        let mut admission = self
-            .guard
-            .admission
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        admission.revision = admission.revision.saturating_add(1);
-        admission.emergency_stop = false;
-        admission.paused = false;
-        admission.pending_safety.clear();
-        tracing::info!("Emergency stop cleared by operator");
     }
 
     /// Close new-order admission before publishing a durable safety command.

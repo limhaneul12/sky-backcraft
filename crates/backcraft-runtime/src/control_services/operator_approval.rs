@@ -6,8 +6,8 @@
 //! binary claims the process's only issuer at start-up and hands it to the
 //! interface's verifier. That verifier issues an approval only after it has
 //! checked its evidence on the request: the desktop listener's gate (Host and
-//! the desktop bearer token) on the desktop exposure, or an OAuth grant with
-//! `trading:control` on a server with remote trading enabled. No other code
+//! the desktop bearer token) on the desktop exposure, or a local loopback
+//! trading `control` bearer token on `--trading-mcp`. No other code
 //! holds the issuer, so no other handler can approve a command.
 
 use crate::contracts::LabError;

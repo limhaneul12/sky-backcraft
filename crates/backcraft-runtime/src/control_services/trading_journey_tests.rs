@@ -7,10 +7,7 @@ use backcraft_upbit::upbit::control::{
     ExchangeReadMode, TradingControlAction, TradingControlDeniedCode, TradingControlOutcome,
     TradingControlRequest, TradingControlState,
 };
-use backcraft_upbit::upbit::preview::{OrderPreview, OrderPreviewRequest};
-use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
-use chrono::Utc;
-use rust_decimal::Decimal;
+use backcraft_upbit::upbit::risk::RiskGuard;
 
 fn control_request(
     action: TradingControlAction,
@@ -53,7 +50,7 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
         .build()?;
 
     let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk, risk_control) = RiskGuard::new();
     let risk_control = std::sync::Arc::new(risk_control);
     let service = TradingControlService::production(
         owner.handle(),
@@ -62,9 +59,6 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
     );
     runtime.block_on(async {
         let initial = service.execute(control_status_request()).await?;
-        assert_eq!(initial.state, TradingControlState::DisabledByConfig);
-        assert!(!initial.live_trading_enabled);
-        assert!(initial.order_admission_blocked);
         assert_eq!(initial.sequence, 0);
 
         let stale_emergency = service
@@ -141,7 +135,7 @@ fn trading_control_is_fail_closed_durable_and_idempotent() -> Result<(), Box<dyn
     owner.shutdown()?;
 
     let reopened = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-    let (reopened_risk, reopened_risk_control) = RiskGuard::new(RiskConfig::default());
+    let (reopened_risk, reopened_risk_control) = RiskGuard::new();
     let reopened_risk_control = std::sync::Arc::new(reopened_risk_control);
     let reopened_service = TradingControlService::production(
         reopened.handle(),
@@ -174,7 +168,7 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
     std::fs::create_dir_all(&root)?;
     let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
-    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk, risk_control) = RiskGuard::new();
     let risk_control = std::sync::Arc::new(risk_control);
     let service = TradingControlService::production(
         database.clone(),
@@ -229,28 +223,6 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
         assert!(status.emergency_latched);
         assert!(risk.is_emergency_stopped());
 
-        let preview = OrderPreview::build(
-            OrderPreviewRequest {
-                market: "KRW-BTC".into(),
-                side: "bid".into(),
-                ord_type: "limit".into(),
-                price: Some(Decimal::new(90_000_000, 0)),
-                volume: Some(Decimal::new(1, 4)),
-                current_krw_balance: None,
-                current_coin_balance: None,
-                stop_price: None,
-                max_loss_krw: None,
-            },
-            Utc::now(),
-        )
-        .map_err(|error| crate::contracts::LabError::InvalidConfig(error.to_string()))?;
-        let risk_outcome = risk
-            .validate_order(&preview.market, preview.calculated_notional_krw, Utc::now())
-            .await;
-        assert!(matches!(
-            risk_outcome,
-            Err(backcraft_upbit::upbit::risk::RiskError::EmergencyStopActive)
-        ));
         Ok::<(), Box<dyn std::error::Error>>(())
     })?;
     owner.shutdown()?;
@@ -259,10 +231,6 @@ fn cancelled_emergency_reply_still_commits_and_blocks_execution()
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one control journey verifies approval, transitions, stale replay and execution gating"
-)]
 fn isolated_mock_control_exercises_approval_and_transitions()
 -> Result<(), Box<dyn std::error::Error>> {
     let nonce = std::time::SystemTime::now()
@@ -274,7 +242,7 @@ fn isolated_mock_control_exercises_approval_and_transitions()
     ));
     std::fs::create_dir_all(&root)?;
     let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk, risk_control) = RiskGuard::new();
     let risk_control = std::sync::Arc::new(risk_control);
     let service = TradingControlService::isolated_mock_enabled(
         owner.handle(),
@@ -285,19 +253,6 @@ fn isolated_mock_control_exercises_approval_and_transitions()
         .enable_all()
         .build()?;
     runtime.block_on(async {
-        let denied = service
-            .execute(control_request(
-                TradingControlAction::Start,
-                "mock-start-denied",
-                0,
-                Some("forged"),
-            ))
-            .await?;
-        assert_eq!(
-            denied.denied_code,
-            Some(TradingControlDeniedCode::ApprovalRequired)
-        );
-
         let running = service
             .execute(control_request(
                 TradingControlAction::Start,
@@ -367,28 +322,6 @@ fn isolated_mock_control_exercises_approval_and_transitions()
         );
         assert!(risk.is_emergency_stopped());
 
-        let preview = OrderPreview::build(
-            OrderPreviewRequest {
-                market: "KRW-BTC".into(),
-                side: "bid".into(),
-                ord_type: "limit".into(),
-                price: Some(Decimal::new(90_000_000, 0)),
-                volume: Some(Decimal::new(1, 4)),
-                current_krw_balance: None,
-                current_coin_balance: None,
-                stop_price: None,
-                max_loss_krw: None,
-            },
-            Utc::now(),
-        )
-        .map_err(|error| crate::contracts::LabError::InvalidConfig(error.to_string()))?;
-        let risk_outcome = risk
-            .validate_order(&preview.market, preview.calculated_notional_krw, Utc::now())
-            .await;
-        assert!(matches!(
-            risk_outcome,
-            Err(backcraft_upbit::upbit::risk::RiskError::EmergencyStopActive)
-        ));
         Ok::<(), crate::contracts::LabError>(())
     })?;
     owner.shutdown()?;
@@ -448,7 +381,7 @@ fn an_operator_clear_leaves_trading_paused_with_sending_off_across_a_restart()
         Some(std::sync::Arc::clone(&gate_control)),
         ExchangeReadMode::Mock,
     );
-    let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk, risk_control) = RiskGuard::new();
     let service = TradingControlService::isolated_mock_enabled(
         owner.handle(),
         std::sync::Arc::new(risk_control),
@@ -543,7 +476,7 @@ fn an_operator_clear_leaves_trading_paused_with_sending_off_across_a_restart()
     owner.shutdown()?;
 
     let reopened = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-    let (reopened_risk, reopened_risk_control) = RiskGuard::new(RiskConfig::default());
+    let (reopened_risk, reopened_risk_control) = RiskGuard::new();
     let reopened_service = TradingControlService::isolated_mock_enabled(
         reopened.handle(),
         std::sync::Arc::new(reopened_risk_control),

@@ -1,6 +1,10 @@
 import type {
-  AutomationAccountReadRefresh,
+  AutomationAccountCapitalSummaryView,
   AutomationAccountDayBaselineStatus,
+  AutomationAccountReadRefresh,
+  AutomationAdoptionApprovalInput,
+  AutomationAdoptionWriteResponse,
+  AutomationCapitalWriteResponse,
   AutomationPerformanceReport,
   AutomationPositionRelease,
   AutomationSessionMode,
@@ -13,7 +17,6 @@ import type {
   EmergencyStopClearResponse,
   LiveOpsBundleResponse,
   LiveOrderControlResponse,
-  OAuthGrantsResponse,
   PaperOverviewResponse,
   PaperSessionView,
   PolicyHeader,
@@ -26,7 +29,6 @@ import type {
   RunHistoryEntry,
   RunLedgerCsvResponse,
   RunLedgerResult,
-  RunResultSummary,
   StorageGrowthResult,
   PnlWaveformRequest,
   PnlWaveformResponse,
@@ -36,11 +38,9 @@ import type {
   StoragePruneOutcome,
   StorageUsage,
   TradingControlStatus,
-  UpbitAccountBalancesResponse,
-  UpbitOrdersPage,
 } from './contracts';
-import { normalizeBaseUrl } from './tauri';
 import { McpToolError, parseMcpResponseBody, unwrapMcpToolResult } from './api/mcpProtocol';
+import { McpTransport } from './api/mcpTransport';
 import type {
   MarketCatalogQueryDto,
   MarketCatalogSnapshotDto,
@@ -64,204 +64,42 @@ export type {
 export { McpToolError, parseMcpResponseBody, unwrapMcpToolResult };
 
 /** The desktop-only owner route that takes one fresh venue account read for a session. */
-export const ACCOUNT_READ_ROUTE = '/desktop/ui/account-read-refresh';
+const ACCOUNT_READ_ROUTE = '/desktop/ui/account-read-refresh';
 
 export class McpDesktopClient {
-  private readonly baseUrl: string;
-  private readonly token: string;
-  private readonly fetchFn: typeof fetch;
-  private sessionId: string | null = null;
-  private initialized = false;
-  private initPromise: Promise<string> | null = null;
-  private nextRpcId = 1;
+  private readonly transport: McpTransport;
 
   constructor(options: { baseUrl: string; token: string; fetchFn?: typeof fetch }) {
-    this.baseUrl = normalizeBaseUrl(options.baseUrl);
-    this.token = options.token;
-    this.fetchFn = options.fetchFn ?? ((input, init) => fetch(input, init));
+    this.transport = new McpTransport(options);
   }
 
   getBaseUrl(): string {
-    return this.baseUrl;
+    return this.transport.baseUrl;
   }
 
   getToken(): string {
-    return this.token;
-  }
-
-  getSessionId(): string | null {
-    return this.sessionId;
-  }
-
-  resetSession(): void {
-    this.sessionId = null;
-    this.initialized = false;
-    this.initPromise = null;
-  }
-
-  private authHeaders(extra?: Record<string, string>): Record<string, string> {
-    const headers: Record<string, string> = {
-      Accept: 'application/json, text/event-stream',
-      'Content-Type': 'application/json',
-      ...extra,
-    };
-    if (this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
-    }
-    return headers;
-  }
-
-  private async ensureSession(signal?: AbortSignal): Promise<string> {
-    if (this.initialized) {
-      return this.sessionId ?? '';
-    }
-    if (this.initPromise) {
-      return this.initPromise;
-    }
-
-    const runInit = async (): Promise<string> => {
-      const id = this.nextRpcId++;
-      const response = await this.fetchFn(`${this.baseUrl}/desktop/mcp`, {
-        method: 'POST',
-        headers: this.authHeaders(),
-        signal,
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2025-03-26',
-            capabilities: {},
-            clientInfo: { name: 'sky-backcraft-desktop-ui', version: '2.0.0' },
-          },
-        }),
-      });
-
-      if (!response.ok) {
-        const errText = await response.text().catch(() => '');
-        throw new McpToolError(
-          `MCP initialize failed (${response.status}): ${errText || response.statusText}`,
-          { code: 'HTTP_INIT_ERROR', httpStatus: response.status },
-        );
-      }
-
-      const sid = response.headers.get('mcp-session-id') ?? response.headers.get('Mcp-Session-Id') ?? '';
-      const rawText = await response.text();
-      if (rawText.trim()) {
-        const parsed = parseMcpResponseBody(response.headers.get('content-type') ?? '', rawText);
-        if (parsed.error) {
-          throw new McpToolError(parsed.error.message ?? 'MCP initialize RPC error', {
-            code: String(parsed.error.code ?? 'INIT_RPC_ERROR'),
-          });
-        }
-      }
-
-      this.sessionId = sid;
-      this.initialized = true;
-
-      // Send notifications/initialized (best-effort 202)
-      const notifyHeaders = this.authHeaders(sid ? { 'mcp-session-id': sid } : undefined);
-      await this.fetchFn(`${this.baseUrl}/desktop/mcp`, {
-        method: 'POST',
-        headers: notifyHeaders,
-        signal,
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          method: 'notifications/initialized',
-          params: {},
-        }),
-      }).catch(() => undefined);
-
-      return sid;
-    };
-
-    this.initPromise = runInit().finally(() => {
-      this.initPromise = null;
-    });
-    return this.initPromise;
+    return this.transport.token;
   }
 
   /**
    * Executes a single MCP tool call reusing the cached `mcp-session-id` header
    * so each call completes in 1 HTTP POST after initial handshake.
    */
-  async callTool<T = unknown>(
+  callTool<T = unknown>(
     name: string,
     args: Record<string, unknown> = {},
     options?: { signal?: AbortSignal; retryOnSessionReset?: boolean },
   ): Promise<T> {
-    const allowRetry = options?.retryOnSessionReset ?? true;
-    const sid = await this.ensureSession(options?.signal);
-    const id = this.nextRpcId++;
-    const response = await this.fetchFn(`${this.baseUrl}/desktop/mcp`, {
-      method: 'POST',
-      headers: this.authHeaders(sid ? { 'mcp-session-id': sid } : undefined),
-      signal: options?.signal,
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        method: 'tools/call',
-        params: {
-          name,
-          arguments: args,
-        },
-      }),
-    });
-
-    if ((response.status === 404 || response.status === 400) && allowRetry && this.sessionId) {
-      this.resetSession();
-      return this.callTool<T>(name, args, { signal: options?.signal, retryOnSessionReset: false });
-    }
-
-    const rawText = await response.text();
-    if (!response.ok) {
-      throw new McpToolError(
-        `MCP tool "${name}" failed (${response.status}): ${rawText || response.statusText}`,
-        { code: 'HTTP_ERROR', httpStatus: response.status },
-      );
-    }
-
-    const rpc = parseMcpResponseBody(response.headers.get('content-type') ?? '', rawText);
-    return unwrapMcpToolResult<T>(rpc);
+    return this.transport.callTool<T>(name, args, options);
   }
 
   /* ==================== Desktop Fast Batch HTTP Routes ==================== */
 
-  private async desktopHttp<T>(
+  private desktopHttp<T>(
     path: string,
     init: { method: 'GET' | 'POST'; body?: unknown; signal?: AbortSignal },
   ): Promise<T> {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-    };
-    if (this.token) {
-      headers.Authorization = `Bearer ${this.token}`;
-    }
-    if (init.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    const response = await this.fetchFn(`${this.baseUrl}${path}`, {
-      method: init.method,
-      headers,
-      signal: init.signal,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-    });
-    const text = await response.text();
-    if (!response.ok) {
-      // The operator commands name their refusal in the JSON body (`error.reason_code`).
-      let payload: unknown;
-      try {
-        payload = text.trim() ? JSON.parse(text) : undefined;
-      } catch {
-        payload = undefined;
-      }
-      throw new McpToolError(`Desktop API ${path} failed (${response.status}): ${text || response.statusText}`, {
-        code: 'DESKTOP_HTTP_ERROR',
-        httpStatus: response.status,
-        payload,
-      });
-    }
-    return (text.trim() ? JSON.parse(text) : undefined) as T;
+    return this.transport.desktopHttp<T>(path, init);
   }
 
   fetchRunChartBundle(
@@ -374,33 +212,6 @@ export class McpDesktopClient {
     });
   }
 
-  fetchOAuthGrants(signal?: AbortSignal): Promise<OAuthGrantsResponse> {
-    return this.desktopHttp<OAuthGrantsResponse>('/desktop/ui/oauth-grants', {
-      method: 'GET',
-      signal,
-    });
-  }
-
-  revokeOAuthGrants(
-    clientId?: string,
-    purgeClients = true,
-    signal?: AbortSignal,
-  ): Promise<{
-    client_id?: string | null;
-    revoked_access_tokens?: number;
-    revoked_refresh_tokens?: number;
-    revoked_persisted_refresh_grants?: number;
-    removed_clients?: number;
-  }> {
-    return this.desktopHttp('/desktop/ui/oauth-revoke', {
-      method: 'POST',
-      body: clientId
-        ? { client_id: clientId, purge_clients: purgeClients }
-        : { purge_clients: purgeClients },
-      signal,
-    });
-  }
-
   fetchDatasetsCatalog(signal?: AbortSignal): Promise<DatasetCatalogPage> {
     return this.desktopHttp<DatasetCatalogPage>('/desktop/ui/datasets-catalog', {
       method: 'GET',
@@ -503,16 +314,12 @@ export class McpDesktopClient {
     >('collection_schedule', args, { signal });
   }
 
-  policyQueryList(limit = 100, after_policy_id: string | null = null, signal?: AbortSignal) {
+  policyQueryList(limit = 100, cursor: string | null = null, signal?: AbortSignal) {
     return this.callTool<{ items: PolicyHeader[]; total_count: number; returned_count: number }>(
       'policy_query',
-      { action: 'list', after_policy_id, limit },
+      { action: 'list', cursor, limit },
       { signal },
     );
-  }
-
-  policyQueryGet(reference: PolicyRevisionRef, signal?: AbortSignal) {
-    return this.callTool<PolicyRevision>('policy_query', { action: 'get', reference }, { signal });
   }
 
   historyQueryRuns(limit = 50, signal?: AbortSignal) {
@@ -529,10 +336,6 @@ export class McpDesktopClient {
       { action: 'jobs', cursor: null, limit },
       { signal },
     );
-  }
-
-  resultQuerySummary(run_id: string, signal?: AbortSignal) {
-    return this.callTool<RunResultSummary>('result_query', { action: 'summary', run_id }, { signal });
   }
 
   resultQueryLedger(
@@ -570,14 +373,14 @@ export class McpDesktopClient {
     >('paper_session_query', args, { signal });
   }
 
-  paperSessionWrite(args: Record<string, unknown>) {
-    return this.callTool<Record<string, unknown>>('paper_session_write', args, { retryOnSessionReset: false });
+  paperSessionWrite(args: { action: 'pause' | 'resume' | 'stop'; request_id: string; session_id: string; expected_sequence: number }) {
+    return this.callTool<{ session: PaperSessionView }>('paper_session_write', args);
   }
 
-  automationSessionList(offset = 0, limit = 50, signal?: AbortSignal) {
+  automationSessionList(cursor = 0, limit = 50, signal?: AbortSignal) {
     return this.callTool<{ items: AutomationSessionView[]; returned_count: number; total_count: number }>(
       'automation_session_query',
-      { action: 'list', offset, limit },
+      { action: 'list', cursor, limit },
       { signal },
     );
   }
@@ -607,6 +410,52 @@ export class McpDesktopClient {
       },
       { signal },
     );
+  }
+
+  accountCapitalCap(
+    account_identity: string,
+    mode: AutomationSessionMode = 'LIVE',
+    signal?: AbortSignal,
+  ) {
+    return this.callTool<AutomationAccountCapitalSummaryView>(
+      'automation_session_query',
+      {
+        action: 'account_capital_cap',
+        account_identity,
+        mode,
+      },
+      { signal },
+    );
+  }
+
+  setAccountCapitalCap(args: {
+    request_id: string;
+    account_identity: string;
+    mode: AutomationSessionMode;
+    expected_version: number;
+    max_account_capital_krw: string;
+    max_account_order_notional_krw: string;
+    max_account_daily_notional_krw: string;
+    max_account_asset_exposure_krw: string;
+    max_account_daily_loss_krw: string;
+    account_held_funds_krw: string;
+    operator_note?: string | null;
+  }) {
+    return this.callTool<AutomationCapitalWriteResponse>('automation_capital_write', {
+      action: 'set_account_cap',
+      ...args,
+    });
+  }
+
+  registerAdoptionApproval(args: {
+    request_id: string;
+    approval: AutomationAdoptionApprovalInput;
+    require_local_evidence: boolean;
+  }) {
+    return this.callTool<AutomationAdoptionWriteResponse>('automation_adoption_write', {
+      action: 'register_approval',
+      ...args,
+    });
   }
 
   automationSessionWrite(
@@ -696,21 +545,5 @@ export class McpDesktopClient {
 
   storageMaintenanceAction(args: Record<string, unknown>) {
     return this.callTool<Record<string, unknown>>('storage_maintenance', args);
-  }
-
-  upbitAccountBalances(signal?: AbortSignal) {
-    return this.callTool<UpbitAccountBalancesResponse>('upbit_account_balances', {}, { signal });
-  }
-
-  upbitOrdersOpen(params: { market?: string; page?: number; limit?: number } = {}, signal?: AbortSignal) {
-    return this.callTool<UpbitOrdersPage>('upbit_orders_open', params, { signal });
-  }
-
-  upbitOrdersClosed(params: { market?: string; page?: number; limit?: number } = {}, signal?: AbortSignal) {
-    return this.callTool<UpbitOrdersPage>('upbit_orders_closed', params, { signal });
-  }
-
-  upbitOrderReconcile(params: { uuid?: string; identifier?: string }, signal?: AbortSignal) {
-    return this.callTool<Record<string, unknown>>('upbit_order_reconcile', params, { signal });
   }
 }

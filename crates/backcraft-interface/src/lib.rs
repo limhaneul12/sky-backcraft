@@ -1,6 +1,6 @@
-//! The interface: the MCP server and its tools, OAuth, the desktop API
-//! projections, the realtime event stream, the listener transport and the
-//! process's log output.
+//! The interface: the MCP server and its tools, local loopback bearer auth,
+//! the desktop API projections, the realtime event stream, the listener
+//! transport and the process's log output.
 //!
 //! It reads through the storage owner's handle and calls the runtime for
 //! durable mutations; the binary composes it with its listeners.
@@ -12,8 +12,8 @@
 
 use backcraft_contracts as contracts;
 
+pub mod local_auth;
 pub mod mcp;
-pub mod oauth;
 pub mod observability;
 pub mod realtime_events;
 mod server_build;

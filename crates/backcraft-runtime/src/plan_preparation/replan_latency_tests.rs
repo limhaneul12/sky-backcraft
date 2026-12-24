@@ -54,7 +54,6 @@ fn replanning_a_stored_rounded_latency_spec_succeeds_and_returns_the_note() {
         let mut stored = backcraft_research::planning::resolve_with_policies(
             &request.spec,
             &bundle.datasets,
-            None,
             &bundle.plan.policy_revisions,
         )
         .expect("resolve stored plan");

@@ -1,9 +1,7 @@
 //! Typed local CLI and owned runtime composition for public-data research.
 
 mod args;
-mod local_request;
-mod policy_command;
-mod research_command;
+mod mcp_stdio;
 mod schemas;
 mod selfcheck;
 mod serve;
@@ -11,15 +9,10 @@ mod serve;
 mod test_support;
 mod thin_client;
 
-use args::{data_root, flag_flag, flag_value, parse_count, read_config, validate_args};
-use backcraft_cli::contracts::{
-    CandleInterval, CollectRequest, DatasetStatus, LabError, MarketId, ProbeCount, UtcTimestamp,
-};
+use args::{data_root, flag_value, parse_count, read_config, validate_args};
+use backcraft_cli::contracts::{CandleInterval, LabError, MarketId, ProbeCount};
 use backcraft_market::market_data::UpbitClient;
-use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
-use local_request::{parse_local_request, run_local_request};
-use policy_command::run_policy_command;
-use research_command::run_research_command;
+use backcraft_storage::storage::owner::DatabaseOwner;
 use schemas::run_schemas;
 use selfcheck::run_mcp_selfcheck;
 use std::path::PathBuf;
@@ -31,7 +24,7 @@ fn main() {
     // error payload; MCP SDK client logs are not emitted for them.
     let thin_client = matches!(
         args.first().map(String::as_str),
-        Some("call" | "tools" | "tool-schema")
+        Some("call" | "tools" | "tool-schema" | "mcp-stdio")
     );
     if !thin_client && let Err(error) = backcraft_interface::observability::init_json_stderr() {
         eprintln!("backcraft: initialize logging: {error}");
@@ -66,7 +59,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
         Some("probe") => {
             validate_args(
                 &args[1..],
-                &["--market", "--interval", "--count", "--data-root"],
+                &["--market", "--interval", "--count"],
                 &["--no-save"],
                 &[],
             )?;
@@ -78,50 +71,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             )?;
             let count = parse_count(&args[1..])?;
             let client = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let owner = if flag_flag(&args[1..], "--no-save") {
-                None
-            } else {
-                Some(DatabaseOwner::open(data_root(&args[1..]))?)
-            };
-            let handle = owner.as_ref().map(DatabaseOwner::handle);
-            let result = runtime()?.block_on(run_probe(market, interval, count, client, handle));
-            finish_database(result, owner)
-        }
-        Some("collect") => {
-            validate_args(&args[1..], &["--request", "--data-root"], &[], &[])?;
-            let path = flag_value(&args[1..], "--request").ok_or_else(|| {
-                LabError::InvalidConfig("collect requires --request <json-or-toml>".into())
-            })?;
-            let request: CollectRequest = read_config(&path)?;
-            request.validate(UtcTimestamp::now())?;
-            let owner = DatabaseOwner::open(data_root(&args[1..]))?;
-            let client = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let result = runtime()?.block_on(async {
-                let cancellation = tokio_util::sync::CancellationToken::new();
-                let snapshot = backcraft_runtime::ingest::collect(
-                    &client,
-                    &owner.handle(),
-                    request,
-                    &cancellation,
-                )
-                .await?;
-                print_json(&serde_json::json!({
-                    "dataset_id": snapshot.manifest.id,
-                    "status": snapshot.manifest.status,
-                    "row_count": snapshot.manifest.row_count,
-                    "semantic_digest": snapshot.manifest.semantic_digest,
-                    "raw_objects": snapshot.manifest.raw_objects.len(),
-                    "quality_issues": snapshot.manifest.quality_issues.len(),
-                    "origin": snapshot.manifest.origin,
-                }))?;
-                if snapshot.manifest.status == DatasetStatus::BlockedData {
-                    return Err(LabError::DataGap(
-                        "collection persisted with BLOCKED_DATA; inspect dataset quality".into(),
-                    ));
-                }
-                Ok(())
-            });
-            finish_database(result, Some(owner))
+            runtime()?.block_on(run_probe(market, interval, count, client))
         }
         Some("preflight") => {
             validate_args(&args[1..], &["--request"], &[], &[])?;
@@ -152,79 +102,6 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             receipt.validate()?;
             let result = execute_daily_debrief_receipt(&args[1..], receipt)?;
             print_json(&result)
-        }
-        Some("plan" | "job" | "job-control" | "evidence-register") => {
-            validate_args(&args[1..], &["--request", "--data-root"], &["--wait"], &[])?;
-            let path = flag_value(&args[1..], "--request").ok_or_else(|| {
-                LabError::InvalidConfig("command requires --request <json-or-toml>".into())
-            })?;
-            // Parsing is completed before opening storage or starting workers.
-            let command = parse_local_request(&args[0], &path)?;
-            let root = data_root(&args[1..]);
-            let owner = DatabaseOwner::open(root.clone())?;
-            let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
-            let revision = backcraft_cli::identity::build_git_revision();
-            let result = runtime()?.block_on(run_local_request(
-                command,
-                owner.handle(),
-                upbit,
-                root,
-                revision,
-            ));
-            finish_database(result, Some(owner))
-        }
-        Some("policy-write" | "policy-query" | "history-query") => run_policy_command(args),
-        Some("research-suite" | "collection-schedule" | "storage-maintenance") => {
-            run_research_command(args)
-        }
-        Some("shadow-compare") => {
-            validate_args(
-                &args[1..],
-                &["--directory", "--baseline", "--shadow"],
-                &[],
-                &[],
-            )?;
-            let required = |flag| {
-                flag_value(&args[1..], flag).ok_or_else(|| {
-                    LabError::InvalidConfig(format!("shadow-compare requires {flag}"))
-                })
-            };
-            let directory = PathBuf::from(required("--directory")?);
-            let baseline = backcraft_cli::contracts::ModelId::new(required("--baseline")?)?;
-            let shadow = backcraft_cli::contracts::ModelId::new(required("--shadow")?)?;
-            let package = backcraft_reporting::reporting::read_export_package(&directory)?;
-            print_json(
-                &backcraft_reporting::reporting::comparison::compare_shadow_models(
-                    &package.bundle,
-                    &baseline,
-                    &shadow,
-                )?,
-            )
-        }
-        Some("metrics-review") => {
-            validate_args(&args[1..], &["--directory"], &[], &[])?;
-            let path = flag_value(&args[1..], "--directory").ok_or_else(|| {
-                LabError::InvalidConfig("metrics-review requires --directory".into())
-            })?;
-            let package =
-                backcraft_reporting::reporting::read_export_package(std::path::Path::new(&path))?;
-            print_json(
-                &backcraft_reporting::reporting::metrics::build_metrics_review_projection(
-                    &package.bundle,
-                )?,
-            )
-        }
-        Some("reproduction-package") => {
-            validate_args(&args[1..], &["--directory"], &[], &[])?;
-            let path = flag_value(&args[1..], "--directory").ok_or_else(|| {
-                LabError::InvalidConfig("reproduction-package requires --directory".into())
-            })?;
-            print_json(
-                &backcraft_reporting::reporting::export::reproduction::reproduction_package(
-                    std::path::Path::new(&path),
-                    &backcraft_cli::identity::BUILD_IDENTITY,
-                )?,
-            )
         }
         Some("verify-export" | "replay-export") => {
             validate_args(&args[1..], &["--directory"], &[], &[])?;
@@ -259,19 +136,6 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
                 .call_blocking("backup", move |store| store.backup(destination));
             finish_database(result, Some(owner))
         }
-        Some("reseed-policies") => {
-            validate_args(&args[1..], &["--data-root"], &[], &[])?;
-            let owner = DatabaseOwner::open(data_root(&args[1..]))?;
-            let result = owner
-                .handle()
-                .call_blocking("reseed_builtin_policies", move |store| {
-                    let builtins = backcraft_cli::contracts::builtin_policy_definitions()?;
-                    store.seed_builtin_policies(&builtins, UtcTimestamp::now())?;
-                    serde_json::to_value(store.list_policies(None, 100)?).map_err(LabError::from)
-                })
-                .and_then(|value| print_json(&value));
-            finish_database(result, Some(owner))
-        }
         Some("restore") => {
             validate_args(&args[1..], &["--backup", "--data-root"], &[], &[])?;
             let backup = PathBuf::from(
@@ -284,45 +148,8 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             let owner = DatabaseOwner::restore(backup, root)?;
             owner.shutdown()
         }
-        Some("derive-dataset") => {
-            validate_args(
-                &args[1..],
-                &["--source", "--interval", "--data-root"],
-                &[],
-                &[],
-            )?;
-            let id = backcraft_cli::contracts::DatasetId::new(
-                flag_value(&args[1..], "--source").ok_or_else(|| {
-                    LabError::InvalidConfig("derive-dataset requires --source <dataset-id>".into())
-                })?,
-            )?;
-            let target =
-                CandleInterval::parse_code(&flag_value(&args[1..], "--interval").ok_or_else(
-                    || LabError::InvalidConfig("derive-dataset requires --interval".into()),
-                )?)?;
-            let owner = DatabaseOwner::open(data_root(&args[1..]))?;
-            let result = runtime()?.block_on(async {
-                let snapshot = owner
-                    .handle()
-                    .call("derive_dataset", move |store| {
-                        let source = store.load_dataset(&id)?.ok_or_else(|| {
-                            LabError::InvalidConfig("unknown source dataset".into())
-                        })?;
-                        let snapshot =
-                            backcraft_market::collection::derive_snapshot(&source, target)?;
-                        store.finish_derived_dataset(
-                            &id,
-                            &snapshot,
-                            backcraft_market::collection::RESAMPLE_VERSION,
-                        )?;
-                        Ok(snapshot.manifest)
-                    })
-                    .await?;
-                print_json(&snapshot)
-            });
-            finish_database(result, Some(owner))
-        }
         Some("mcp-serve") => serve::run(&args[1..]),
+        Some("mcp-stdio") => runtime()?.block_on(mcp_stdio::run_mcp_stdio(&args[1..])),
         Some("mcp-selfcheck") => {
             validate_args(&args[1..], &["--url"], &[], &[])?;
             runtime()?.block_on(run_mcp_selfcheck(&args[1..]))
@@ -341,7 +168,7 @@ fn dispatch(args: &[String]) -> Result<(), LabError> {
             Ok(())
         }
         Some(other) => Err(LabError::InvalidConfig(format!(
-            "unknown command: {other} (try: probe | mcp-serve | mcp-selfcheck | schemas)"
+            "unknown command: {other} (try: call | tools | tool-schema | mcp-stdio | mcp-serve | mcp-selfcheck | schemas)"
         ))),
     }
 }
@@ -350,11 +177,6 @@ fn print_json(value: &impl serde::Serialize) -> Result<(), LabError> {
     println!("{}", serde_json::to_string_pretty(value)?);
     Ok(())
 }
-
-/// How long a `--wait` CLI command keeps polling before it requests
-/// cancellation or a pause, and how often it polls.
-const CLI_WAIT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(1900);
-const CLI_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(100);
 
 fn finish_database(
     result: Result<(), LabError>,
@@ -379,7 +201,7 @@ fn runtime() -> Result<tokio::runtime::Runtime, LabError> {
 
 fn print_help() {
     println!(
-        "backcraft <probe|collect|derive-dataset|preflight|daily-debrief|daily-debrief-receipt|plan|job|job-control|evidence-register|verify-export|replay-export|metrics-review|reproduction-package|shadow-compare|backup|restore|mcp-serve|mcp-selfcheck|call|tools|tool-schema|schemas>"
+        "backcraft <call|tools|tool-schema|mcp-stdio|mcp-serve|mcp-selfcheck|probe|preflight|daily-debrief|daily-debrief-receipt|verify-export|replay-export|backup|restore|schemas>"
     );
     println!(
         "  call <tool> --request <json-or-toml-file | -> [--data-root data] [--pretty] # '-' reads JSON from stdin; one-line result JSON on stdout"
@@ -397,74 +219,45 @@ fn print_help() {
         "    their data root is --data-root, else a non-empty BACKCRAFT_DATA_ROOT, else data if a server runs there,"
     );
     println!(
-        "    else the desktop app's data root (~/Library/Application Support/Sky Backcraft/research, then public-research) if its server runs"
+        "    else the desktop app's data root (~/Library/Application Support/Sky Backcraft/research) if its server runs"
     );
+    println!("  probe [--market KRW-BTC] [--interval h1] [--count 2]");
     println!(
-        "    commands below that take --data-root open storage directly and only work when no server owns that data root"
-    );
-    println!(
-        "  probe [--market KRW-BTC] [--interval h1] [--count 2] [--data-root data] [--no-save]"
+        "  mcp-stdio --role <read|control> [--data-root data] # stdio-to-loopback-HTTP bridge using <data-root>/.mcp-endpoint.json"
     );
     println!(
         "  mcp-serve [--bind 127.0.0.1] [--port 8130] [--desktop-port <port>] [--data-root data]"
     );
     println!(
-        "            [--trading-mcp] [--live-order-control] # separate OAuth scopes and explicit default-OFF live effect gate"
-    );
-    println!("            [--allow-network-bind] # explicit container/network namespace binding");
-    println!(
-        "            [--allow-host <host>]  # repeatable: extra Host headers to accept (e.g. a tunnel domain)"
-    );
-    println!(
-        "            [--oauth --public-url https://HOST] # owner code comes from BACKCRAFT_OAUTH_OWNER_CODE"
+        "            [--trading-mcp] [--live-order-control] # loopback role tokens (.mcp-endpoint.json) and default-OFF live effect gate"
     );
     println!(
         "  mcp-selfcheck [--url http://127.0.0.1:8130/mcp] # tokenless: calls realtime_status"
-    );
-    println!(
-        "  collect|plan|job|job-control|evidence-register --request <json-or-toml> [--data-root data]"
     );
     println!("  preflight --request <experiment-spec.json-or-toml>");
     println!("  daily-debrief --request <kst-evidence.json-or-toml>");
     println!(
         "  daily-debrief-receipt --request <alexandria-readback.json-or-toml> [--data-root data]"
     );
-    println!(
-        "  job and retry retain the process until a terminal result; MCP submits asynchronously"
-    );
-    println!(
-        "  verify-export|replay-export|metrics-review|reproduction-package --directory <local-export-directory>"
-    );
-    println!(
-        "  shadow-compare --directory <local-export-directory> --baseline <model-id> --shadow <model-id>"
-    );
-    println!("  derive-dataset --source <dataset-id> --interval <h1|h4|d1> [--data-root data]");
+    println!("  verify-export|replay-export --directory <local-export-directory>");
     println!("  backup --destination <new-directory> [--data-root data]");
     println!("  restore --backup <backup-directory> --data-root <new-directory>");
-    println!("  reseed-policies --data-root data # explicit builtin reinstallation after deletion");
-    println!(
-        "  policy-write | policy-query | history-query --request <json-or-toml> [--data-root data]"
-    );
-    println!("  research-suite --request <json-or-toml> [--wait] [--data-root data]");
-    println!("  collection-schedule --request <json-or-toml> [--data-root data]");
-    println!("  storage-maintenance --request <json-or-toml> [--data-root data]");
     println!("  schemas [--out skill_backcraft/cli_skill_guide/schema]");
 }
 
-/// Real Upbit probe over the public API; preserves the raw response.
+/// Real Upbit probe over the public API (stateless; never opens storage).
 async fn run_probe(
     market: MarketId,
     interval: CandleInterval,
     completed_count: ProbeCount,
     client: UpbitClient,
-    database: Option<DatabaseHandle>,
 ) -> Result<(), LabError> {
     let report = backcraft_runtime::ingest::fetch_completed_candles(
         &client,
         &market,
         interval,
         completed_count,
-        database.as_ref(),
+        None,
     )
     .await?;
     print_json(&report)

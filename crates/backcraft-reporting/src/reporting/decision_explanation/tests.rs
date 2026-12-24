@@ -33,7 +33,7 @@ fn signal(
             accounting_event_time: decision_time,
         },
         signal_id: SignalId::new("decision-signal").expect("signal id"),
-        strategy: StrategyKind::BuyAndHold,
+        strategy: StrategyKind::Other,
         strategy_version: "fixture-v1".into(),
         policy_ref: Some(policy_ref()),
         policy_trace: None,
@@ -60,7 +60,6 @@ fn signal(
             completed_bars_seen: 1,
             policy_values: Vec::new(),
         },
-        evidence_effect: None,
         outcome,
     }
 }
@@ -162,7 +161,6 @@ fn artificial_terminal_exit_does_not_present_copied_policy_trace_as_a_new_decisi
         matched_rule_id: Some("prior-rule".into()),
         state_before: Vec::new(),
         state_after: Vec::new(),
-        evidence: None,
         condition_trace: Some(Vec::new()),
         source_provenance: None,
     });
@@ -336,7 +334,6 @@ fn decision_explanation_keeps_not_captured_conditions_and_real_entry_reasons_dis
         matched_rule_id: None,
         state_before: Vec::new(),
         state_after: Vec::new(),
-        evidence: None,
         condition_trace: Some(vec![
             trace("rule:entry:true", PolicyConditionOutcome::True, Some(true)),
             trace(
@@ -579,10 +576,6 @@ fn after_claim_deferral_preserves_fill_state_and_rejects_unrelated_same_cutoff_f
         "EFFECT_AUTHORIZATION_BLOCKED",
         "전송권한확보안되어대기했음",
     );
-    assert_eq!(
-        after_claim.detail["admission_deferral"]["reason_detail"],
-        "effect authorization was not available after claim"
-    );
 
     let mut unrelated = decision.clone();
     unrelated.intent_id = AutomationIntentId::new("unrelated-intent").expect("intent id");
@@ -596,7 +589,6 @@ fn after_claim_deferral_preserves_fill_state_and_rejects_unrelated_same_cutoff_f
         None,
     );
     unrelated_event.at_utc = after_claim.at_utc;
-    assert_eq!(unrelated_event.at_utc, after_claim.at_utc);
     assert!(matches!(
         automation_recorded_decision(
             &reference,

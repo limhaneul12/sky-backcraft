@@ -4,13 +4,17 @@ import { OfflineGuardBanner } from '@/components/ui/Primitives';
 import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import { useNow } from '@/components/ui/RelativeTime';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
-import type { AutomationPositionRelease, AutomationSessionView } from '@/lib/contracts';
+import type {
+  AutomationPositionRelease,
+  AutomationRejectedAdoptionRequestItem,
+  AutomationSessionView,
+} from '@/lib/contracts';
 import { formatClock } from '@/lib/decimal';
 import { deriveAckOffer, type AckLiveView } from '@/lib/liveops/accountFlowAck';
 import { deriveReleaseOffer } from '@/lib/liveops/operatorCommands';
 import { invalidateControlReads, liveOpsBundleQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { AccountFlowAckEntry } from '../liveops/AccountFlowAcknowledge';
 import { LiveOperatorModals } from '../liveops/LiveOperatorModals';
 import { PositionReleaseDialog } from '../liveops/PositionRelease';
@@ -24,6 +28,8 @@ import {
   type AckTarget,
 } from '../liveops/liveWorkspaceHelpers';
 import { CapitalPanel, CashPanel, FlowTotals, HoldingsPanel, Money, Panel, Qty } from './AccountPanels';
+import { AccountCapDialog } from './AccountCapDialog';
+import { ApprovalConfirmDialog, PendingApprovalsPanel } from './ApprovalConfirmDialog';
 import { readCapital, unexplainedKind } from './capitalView';
 
 interface ReleaseClaim {
@@ -43,6 +49,9 @@ export function AccountWorkspace() {
   const nowMs = useNow();
   const [ackTarget, setAckTarget] = useState<AckTarget | null>(null);
   const [releasing, setReleasing] = useState<ReleaseClaim | null>(null);
+  const [capDialogOpen, setCapDialogOpen] = useState(false);
+  const [reviewingApproval, setReviewingApproval] =
+    useState<AutomationRejectedAdoptionRequestItem | null>(null);
 
   const bundleQuery = useQuery(liveOpsBundleQuery(client, {}));
   const bundle = isLiveOpsBundle(bundleQuery.data) ? bundleQuery.data : null;
@@ -53,6 +62,9 @@ export function AccountWorkspace() {
   const risk = session?.account_risk ?? null;
   const flow = risk?.external_account_flow ?? null;
   const capital = useMemo(() => readCapital(risk?.capital_allocation), [risk?.capital_allocation]);
+  const liveAccountIdentity = session?.account_identity ?? bundle?.live_account_identity ?? null;
+  const accountCapitalSummary = bundle?.account_capital_summary ?? null;
+  const pendingApprovals = bundle?.rejected_adoption_requests?.items ?? [];
 
   const accountRead = useAccountRead(client, session?.session_id ?? null, refetchBundle);
 
@@ -128,6 +140,10 @@ export function AccountWorkspace() {
               <>
                 실거래 계좌 · <span className="num select-all">{session.account_identity}</span> · {session.market}
               </>
+            ) : liveAccountIdentity ? (
+              <>
+                실거래 계좌 · <span className="num select-all">{liveAccountIdentity}</span>
+              </>
             ) : (
               '실거래 계좌'
             )}
@@ -179,6 +195,8 @@ export function AccountWorkspace() {
           </Panel>
         ) : null}
 
+        <PendingApprovalsPanel items={pendingApprovals} onReview={setReviewingApproval} />
+
         <QueryState
           status={status}
           subject="계좌"
@@ -194,6 +212,8 @@ export function AccountWorkspace() {
                 risk={risk}
                 policy={session.risk}
                 capital={capital}
+                accountCapSummary={accountCapitalSummary}
+                onConfigureCap={liveAccountIdentity ? () => setCapDialogOpen(true) : undefined}
                 strategyName={bundle?.active_strategy_name ?? null}
                 sessionId={session.session_id}
                 sessionLabel={`${session.market} ${intervalLabel(session.decision_interval)}`}
@@ -240,12 +260,23 @@ export function AccountWorkspace() {
               </Panel>
             </div>
           ) : (
-            <Panel title="실거래 계좌">
-              <StatusGlyph kind="unknown" label="읽을 LIVE 세션이 없어 계좌 값을 확인하지 못했습니다" />
-              <p className="mt-1 text-caption text-[var(--muted-foreground)]">
-                세션이 없는 동안은 잔고, 한도, 보유 수량이 비어 있는 것이 아니라 읽지 못한 상태입니다.
-              </p>
-            </Panel>
+            <div className="space-y-3">
+              <Panel title="실거래 계좌">
+                <StatusGlyph kind="unknown" label="읽을 LIVE 세션이 없어 계좌 값을 확인하지 못했습니다" />
+                <p className="mt-1 text-caption text-[var(--muted-foreground)]">
+                  세션이 없는 동안은 잔고, 한도, 보유 수량이 비어 있는 것이 아니라 읽지 못한 상태입니다.
+                </p>
+              </Panel>
+              {liveAccountIdentity ? (
+                <CapitalPanel
+                  risk={null}
+                  policy={null}
+                  capital={null}
+                  accountCapSummary={accountCapitalSummary}
+                  onConfigureCap={() => setCapDialogOpen(true)}
+                />
+              ) : null}
+            </div>
           )}
         </QueryState>
       </div>
@@ -259,6 +290,34 @@ export function AccountWorkspace() {
           masked={balanceMasked}
           onReleased={handleReleased}
           onClose={() => setReleasing(null)}
+        />
+      ) : null}
+
+      {capDialogOpen && liveAccountIdentity ? (
+        <AccountCapDialog
+          client={client}
+          accountIdentity={liveAccountIdentity}
+          summary={accountCapitalSummary}
+          onSaved={() => {
+            void invalidateControlReads(queryClient);
+            void refetchBundle();
+            pushToast('계좌 자본 상한을 저장했습니다.', 'ok');
+          }}
+          onClose={() => setCapDialogOpen(false)}
+        />
+      ) : null}
+
+      {reviewingApproval ? (
+        <ApprovalConfirmDialog
+          client={client}
+          item={reviewingApproval}
+          accountCapitalSummary={accountCapitalSummary}
+          onApproved={() => {
+            void invalidateControlReads(queryClient);
+            void refetchBundle();
+            pushToast('전략 승인을 등록했습니다.', 'ok');
+          }}
+          onClose={() => setReviewingApproval(null)}
         />
       ) : null}
 

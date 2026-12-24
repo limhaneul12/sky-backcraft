@@ -5,11 +5,12 @@ import type {
   DecisionAnalysisDecisionRow,
 } from '@/lib/contracts';
 import { formatClock, formatPrice } from '@/lib/decimal';
+import { describeOrderRefusal } from '@/lib/liveops/causes';
 import { labelOfDecisionAction, labelOfExecutionState, labelOfOrderSide, labelOfOrderState } from '@/lib/liveops/labels';
 import { QtyValue } from '@/components/ui/Primitives';
 import { QueryState } from '@/components/ui/QueryState';
 import { useWorkbench } from '@/state/workbench';
-import { decisionKey } from '../liveops/DecisionsTab';
+import { decisionKey } from '../liveops/liveWorkspaceHelpers';
 import { buildTimeline, formatHm, type TimelineEntry } from './timeline';
 
 const PAGE = 100;
@@ -30,6 +31,12 @@ function DecisionRow({
   const constrained = labelOfDecisionAction(row.constrained_action);
   const conclusion = strategy === constrained ? constrained : `${strategy} → ${constrained}`;
   const reasons = row.reasons.map((reason) => reason.label_ko);
+  const side = row.constrained_action === 'SELL' ? 'ASK' : row.constrained_action === 'BUY' ? 'BID' : null;
+  // A waiting reserved sell is a HOLD, not a refusal, and is explained the same way.
+  const refusal = row.reasons
+    .filter((reason) => row.execution_state === 'REJECTED' || reason.code === 'RESERVED_EXIT_AWAITING_SEND')
+    .map((reason) => describeOrderRefusal(reason.code, side))
+    .find((found) => found !== null);
   return (
     <button type="button" aria-pressed={selected} onClick={() => onInspect(row, count)} className={ROW}>
       <span className="num text-caption text-[var(--meta)] pt-0.5">{formatClock(entry.toIso)}</span>
@@ -48,13 +55,37 @@ function DecisionRow({
           {reasons[0] ?? '사유 없음'}
           {reasons.length > 1 ? ` 외 ${reasons.length - 1}건` : ''} · {labelOfExecutionState(row.execution_state)}
         </span>
+        {refusal ? <Refusal refusal={refusal} /> : null}
       </span>
     </button>
   );
 }
 
+function Refusal({ refusal }: { refusal: NonNullable<ReturnType<typeof describeOrderRefusal>> }) {
+  return (
+    <span className="block text-caption" data-testid="order-refusal">
+      <span className="block text-[var(--warn)]">
+        {refusal.label}
+        {refusal.venueError !== null ? (
+          <>
+            {' '}
+            · <code>{refusal.venueError}</code>
+          </>
+        ) : null}
+      </span>
+      <span className="block text-[var(--muted-foreground)]">{refusal.action}</span>
+    </span>
+  );
+}
+
 function OrderRow({ order, onInspect }: { order: AutomationOrderView; onInspect: (order: AutomationOrderView) => void }) {
   const { balanceMasked } = useWorkbench();
+  // The order view carries no reason. CANCELLED with no venue UUID is only the server's own release
+  // of an order the exchange never had (`locally_released` in reconciliation.rs).
+  const released =
+    order.state === 'CANCELLED' && order.venue_order_uuid === null
+      ? describeOrderRefusal('VENUE_ORDER_NOT_FOUND_RELEASED', order.side === 'ASK' || order.side === 'SELL' ? 'ASK' : 'BID')
+      : null;
   return (
     <button type="button" onClick={() => onInspect(order)} className={ROW}>
       <span className="num text-caption text-[var(--meta)] pt-0.5">{formatClock(order.created_at_utc)}</span>
@@ -64,6 +95,7 @@ function OrderRow({ order, onInspect }: { order: AutomationOrderView; onInspect:
           {labelOfOrderState(order.state, order.executed_volume)} · 요청{' '}
           <span className="num">{formatPrice(order.requested_notional_krw, { masked: balanceMasked })}</span>
         </span>
+        {released ? <Refusal refusal={released} /> : null}
       </span>
     </button>
   );

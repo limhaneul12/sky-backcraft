@@ -4,7 +4,7 @@ import type React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { McpDesktopClient } from '@/lib/api';
 import type { AutomationSessionView } from '@/lib/contracts';
-import { heldSession } from '@/lib/liveops/positionManagement.fixture';
+import { heldSession } from '@/test/positionManagement.fixture';
 import {
   LIVE_OPS_BUNDLE_QUERY_PREFIX,
   LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX,
@@ -13,7 +13,7 @@ import {
 } from '@/lib/liveops/queries';
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
 import { EmergencyStopModal } from './EmergencyStopModal';
-import { LiveOpsWorkspace } from '@/workspaces/LiveOpsWorkspace';
+import { NowWorkspace } from '@/workspaces/now/NowWorkspace';
 import { LiveSendModal } from './LiveSendModal';
 
 const overrides = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -160,7 +160,7 @@ describe('after the emergency stop', () => {
   });
 });
 
-describe('after a failed or unknown-outcome mutation from the LIVE screen', () => {
+describe('after a failed or unknown-outcome mutation from the home screen', () => {
   const SESSION = { ...heldSession({ state: 'RUNNING' as never }), session_id: 'sess-live-1', mode: 'LIVE' } as AutomationSessionView;
   const bundle = {
     server_kst_date: '2026-12-10',
@@ -176,7 +176,9 @@ describe('after a failed or unknown-outcome mutation from the LIVE screen', () =
         session: SESSION,
         strategy_name: 'S3 RSI',
         sort_rank: 2,
-        status_view: { glyph: 'ok', state_label: '실행 중', mode_glyph: 'live', mode_label: 'LIVE · 전송 ON', combined_label: 'LIVE · 전송 ON · 실행 중', stop_only: false, has_row_warning: false, has_error: false },
+        status_view: { stop_only: false, has_row_warning: false, has_error: false },
+        holding: 'held',
+        hard_stop_runs: 'unknown',
       },
     ],
     active_session: SESSION,
@@ -213,8 +215,7 @@ describe('after a failed or unknown-outcome mutation from the LIVE screen', () =
     const tradingControl = vi.fn((args: { action: string }) =>
       args.action === 'status' ? Promise.resolve({ ...tradingStatus, observed_at_utc: now() }) : Promise.reject(new Error('connection lost')),
     );
-    const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ tradingControl }), { workspace: 'activity' });
-    fireEvent.click(await screen.findByTestId('live-details-toggle'));
+    const { invalidated } = mount(<NowWorkspace />, clientOf({ tradingControl }), { workspace: 'now' });
     const start = () => within(screen.getByTestId('control-row-start')).getByRole('button');
     await waitFor(() => expect(start()).toHaveProperty('disabled', false));
     fireEvent.click(start());
@@ -222,26 +223,6 @@ describe('after a failed or unknown-outcome mutation from the LIVE screen', () =
     const before = invalidated().length;
     fireEvent.click(screen.getByRole('button', { name: '거래 제어 시작' }));
     await waitFor(() => expect(tradingControl.mock.calls.some(([a]) => (a as { action: string }).action === 'start')).toBe(true));
-    await waitFor(() => expect(invalidated().length).toBeGreaterThan(before));
-    expectEveryRead(invalidated);
-  });
-
-  it('re-reads everything when a session pause fails', async () => {
-    const automationSessionWrite = vi.fn(() => Promise.reject(new Error('connection lost')));
-    const { invalidated } = mount(<LiveOpsWorkspace />, clientOf({ automationSessionWrite }), { workspace: 'activity' });
-    const header = await waitFor(() => {
-      const el = document.querySelector('header');
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
-    });
-    const pause = await waitFor(() => {
-      const button = within(header).getByRole('button', { name: '일시정지' });
-      expect(button).toHaveProperty('disabled', false);
-      return button;
-    });
-    const before = invalidated().length;
-    fireEvent.click(pause);
-    await waitFor(() => expect(automationSessionWrite).toHaveBeenCalled());
     await waitFor(() => expect(invalidated().length).toBeGreaterThan(before));
     expectEveryRead(invalidated);
   });

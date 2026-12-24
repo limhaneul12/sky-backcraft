@@ -11,9 +11,9 @@ import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench
 import { AccountFlowAckDialog } from './AccountFlowAcknowledge';
 import { DailyReviewTab } from './DailyReviewTab';
 import { PositionReleaseDialog } from './PositionRelease';
-import { LiveOpsWorkspace } from '../LiveOpsWorkspace';
-import { heldSession } from '@/lib/liveops/positionManagement.fixture';
-import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
+import { AccountWorkspace } from '../account/AccountWorkspace';
+import { heldSession } from '@/test/positionManagement.fixture';
+import { liveStatus, nextAction } from '@/fixtures/liveStatus';
 
 /**
  * Guards for the three operator actions that move or release real positions: the clear sends the
@@ -205,6 +205,7 @@ describe('acknowledgement with coin differences', () => {
         onResume={async () => null}
         onRefresh={() => {}}
         onClose={() => {}}
+        pushToast={() => {}}
       />,
     );
     const list = screen.getByTestId('ack-asset-deltas');
@@ -274,7 +275,13 @@ describe('position release', () => {
         </>
       );
     }
-    render(<Harness />);
+    render(<Harness />, {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={new QueryClient()}>
+          <WorkbenchProvider disableAutoBootstrap>{children}</WorkbenchProvider>
+        </QueryClientProvider>
+      ),
+    });
     fireEvent.click(screen.getByRole('button', { name: '보유 기록 해제…' }));
     return onReleased;
   }
@@ -309,7 +316,9 @@ describe('position release', () => {
       session: session(releasable),
       strategy_name: 'S',
       sort_rank: 1,
-      status_view: { glyph: 'ok', state_label: '중지', mode_glyph: 'live', mode_label: 'LIVE', combined_label: 'LIVE', stop_only: true, has_row_warning: false, has_error: false },
+      status_view: { stop_only: true, has_row_warning: false, has_error: false },
+      holding: 'held',
+      hard_stop_runs: 'unknown',
     });
     const bundle = (releasable: string) => ({
       server_kst_date: '2026-12-10',
@@ -355,7 +364,7 @@ describe('position release', () => {
     render(
       <QueryClientProvider client={queryClient}>
         <WorkbenchProvider disableAutoBootstrap>
-          <LiveOpsWorkspace />
+          <AccountWorkspace />
         </WorkbenchProvider>
       </QueryClientProvider>,
     );

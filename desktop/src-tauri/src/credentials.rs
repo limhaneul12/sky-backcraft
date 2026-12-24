@@ -43,7 +43,7 @@ impl Pair {
         if !valid_key(access.as_bytes()) || !valid_key(secret.as_bytes()) || access == secret {
             return Err(invalid());
         }
-        // A new save must not revive old OAuth permissions, even for the same keys.
+        // Rotate generation on every save so old credential bindings cannot be reused.
         let generation = crate::secrets::SecretToken::generate_hex_64()?;
         let mut frame = Zeroizing::new(Vec::with_capacity(access.len() + secret.len() + 67));
         frame.extend_from_slice(access.as_bytes());
@@ -219,7 +219,6 @@ fn configure_protocol(command: &mut Command, has_pair: bool) {
 pub(crate) fn launch(
     command: &Command,
     desktop_token: &SecretToken,
-    owner_code: Option<&SecretToken>,
     pair: Option<Pair>,
 ) -> Result<(ManagedChild, PipeReader, PipeReader), HostError> {
     let child = process::spawn(command)?;
@@ -231,7 +230,6 @@ pub(crate) fn launch(
     deliver_to_signed_child(
         child,
         desktop_token,
-        owner_code,
         pair,
         option_env!("SKY_BACKCRAFT_HELPER_CDHASH"),
     )
@@ -240,13 +238,9 @@ pub(crate) fn launch(
 fn deliver_to_signed_child(
     child: process::Suspended,
     desktop_token: &SecretToken,
-    owner_code: Option<&SecretToken>,
     pair: Option<Pair>,
     expected_cdhash: Option<&str>,
 ) -> Result<(ManagedChild, PipeReader, PipeReader), HostError> {
-    if pair.is_some() && owner_code.is_none() {
-        return Err(transfer_failed());
-    }
     let expected = requirement(expected_cdhash)?;
     // The kernel loaded the image but has not run any of its user code.
     // A failed check drops the suspended child and kills/reaps it without
@@ -258,15 +252,11 @@ fn deliver_to_signed_child(
     guest
         .check_validity(Flags::NONE, &expected)
         .map_err(|_| untrusted())?;
-    // stdin-v1: 64 bytes per host token, no delimiters. The optional Upbit
-    // frame starts immediately afterwards. Closing the pipe signals EOF.
+    // stdin-v1: 64-byte desktop token followed immediately by the optional Upbit
+    // frame. Closing the pipe signals EOF.
     let (child, mut pipe, stdout, stderr) = child.resume()?;
     pipe.write_all(desktop_token.as_str().as_bytes())
         .map_err(|_| transfer_failed())?;
-    if let Some(code) = owner_code {
-        pipe.write_all(code.as_str().as_bytes())
-            .map_err(|_| transfer_failed())?;
-    }
     if let Some(pair) = pair {
         pipe.write_all(&pair.0).map_err(|_| transfer_failed())?;
     }

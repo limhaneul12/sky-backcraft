@@ -349,10 +349,9 @@ fn paper_execution_state(
                 RecordedExecutionState::NoOrder
             }
             SignalOutcome::SignalExpired => RecordedExecutionState::Expired,
-            SignalOutcome::Executed
-            | SignalOutcome::RuleBlocked
-            | SignalOutcome::EvidenceUnavailable
-            | SignalOutcome::OrderUnfilled => RecordedExecutionState::NotCaptured,
+            SignalOutcome::Executed | SignalOutcome::RuleBlocked | SignalOutcome::OrderUnfilled => {
+                RecordedExecutionState::NotCaptured
+            }
         });
     }
 
@@ -694,6 +693,9 @@ fn append_automation_event_reasons(
     ) {
         if let Some(code) = event.detail.get("reason").and_then(Value::as_str) {
             let (stage, label) = match event.kind {
+                AutomationEventKind::IntentRejected if code.starts_with("VENUE_REJECTED:") => {
+                    (RecordedDecisionStage::Admission, "거래소가 주문을 거부함")
+                }
                 AutomationEventKind::IntentRejected => (
                     RecordedDecisionStage::Admission,
                     "주문 전 승인 단계에서 거부됨",
@@ -970,16 +972,6 @@ fn reason_for_code(code: ReasonCode) -> RecordedDecisionReason {
             RecordedDecisionStage::Strategy,
             "HOLDING_TIMEOUT",
             "최대 보유 기간 조건 도달",
-        ),
-        R::EvidenceUnavailable => (
-            RecordedDecisionStage::DataReadiness,
-            "EVIDENCE_UNAVAILABLE",
-            "근거 데이터 미확보",
-        ),
-        R::EvidenceOverlay => (
-            RecordedDecisionStage::Constraints,
-            "EVIDENCE_OVERLAY",
-            "근거 기반 비중 조정 적용",
         ),
         R::RebalanceBand => (
             RecordedDecisionStage::Constraints,

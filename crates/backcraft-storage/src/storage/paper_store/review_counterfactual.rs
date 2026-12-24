@@ -3,8 +3,8 @@
 use super::review_decision::load_observation;
 use crate::storage::Store;
 use backcraft_contracts::{
-    CounterfactualAnalysisRequest, CounterfactualEvidenceInput, LabError,
-    MAX_PAPER_REVIEW_INPUT_BYTES, PaperReviewSelection, validate_frozen_policy,
+    CounterfactualAnalysisRequest, LabError, MAX_PAPER_REVIEW_INPUT_BYTES, PaperReviewSelection,
+    validate_frozen_policy,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -75,8 +75,8 @@ impl Store {
                 .iter()
                 .filter(|signal| signal.signal_id == candidate.source_signal_id)
                 .collect::<Vec<_>>();
-            let signal = match matching_signals.as_slice() {
-                [signal] => *signal,
+            match matching_signals.as_slice() {
+                [_] => {}
                 [] => {
                     return Err(LabError::DataCorrupt(
                         "selected counterfactual signal is absent from the saved event".into(),
@@ -87,56 +87,11 @@ impl Store {
                         "saved counterfactual event repeats its selected signal identity".into(),
                     ));
                 }
-            };
-            validate_source_evidence(self, signal, &candidate.evidence)?;
+            }
             validate_candidate_bars(self, candidate)?;
         }
         Ok(())
     }
-}
-
-fn validate_source_evidence(
-    store: &Store,
-    signal: &backcraft_contracts::SignalRecord,
-    supplied: &CounterfactualEvidenceInput,
-) -> Result<(), LabError> {
-    let effect_snapshot_id = signal
-        .evidence_effect
-        .as_ref()
-        .and_then(|effect| effect.snapshot_id.as_ref());
-    let trace_snapshot_id = signal
-        .policy_trace
-        .as_ref()
-        .and_then(|trace| trace.evidence.as_ref())
-        .and_then(|trace| trace.snapshot_id.as_ref());
-    if effect_snapshot_id
-        .zip(trace_snapshot_id)
-        .is_some_and(|(effect, trace)| effect != trace)
-    {
-        return Err(LabError::DataCorrupt(
-            "saved signal effect and policy trace pin different evidence snapshots".into(),
-        ));
-    }
-    let expected_snapshot_id = effect_snapshot_id.or(trace_snapshot_id);
-
-    if let CounterfactualEvidenceInput::Snapshot { snapshot } = supplied {
-        if expected_snapshot_id != Some(&snapshot.id) {
-            return Err(LabError::InputHashMismatch(
-                "counterfactual evidence is not pinned by the saved source signal".into(),
-            ));
-        }
-        let saved = store.load_evidence_snapshot(&snapshot.id)?.ok_or_else(|| {
-            LabError::InputHashMismatch(
-                "counterfactual evidence snapshot is absent from saved evidence".into(),
-            )
-        })?;
-        if !structural_eq(&saved, snapshot)? {
-            return Err(LabError::InputHashMismatch(
-                "counterfactual evidence differs from its saved snapshot".into(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 fn validate_candidate_bars(

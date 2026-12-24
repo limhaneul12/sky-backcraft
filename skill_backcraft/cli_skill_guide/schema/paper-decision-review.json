@@ -614,34 +614,6 @@
         }
       ]
     },
-    "EligibleEvidence": {
-      "type": "object",
-      "properties": {
-        "available_at": {
-          "$ref": "#/$defs/UtcTimestamp"
-        },
-        "eligibility_reason": {
-          "type": "string"
-        },
-        "multiplier": {
-          "$ref": "#/$defs/Weight"
-        },
-        "revision_id": {
-          "type": "string"
-        },
-        "valid_until": {
-          "$ref": "#/$defs/UtcTimestamp"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "revision_id",
-        "available_at",
-        "valid_until",
-        "multiplier",
-        "eligibility_reason"
-      ]
-    },
     "EpisodeRecord": {
       "type": "object",
       "properties": {
@@ -836,55 +808,6 @@
         "market",
         "event_seq",
         "accounting_event_time"
-      ]
-    },
-    "EvidenceDecisionEffect": {
-      "type": "object",
-      "properties": {
-        "base_target": {
-          "$ref": "#/$defs/Weight"
-        },
-        "coverage_available": {
-          "type": "boolean"
-        },
-        "effect_changed_action": {
-          "type": "boolean"
-        },
-        "eligible": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/EligibleEvidence"
-          }
-        },
-        "final_target": {
-          "$ref": "#/$defs/Weight"
-        },
-        "policy": {
-          "$ref": "#/$defs/PitPolicy"
-        },
-        "snapshot_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "unavailable_policy": {
-          "type": "string"
-        },
-        "used_at": {
-          "$ref": "#/$defs/UtcTimestamp"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "policy",
-        "used_at",
-        "eligible",
-        "base_target",
-        "final_target",
-        "coverage_available",
-        "effect_changed_action",
-        "unavailable_policy"
       ]
     },
     "ExecutionPolicy": {
@@ -1821,32 +1744,6 @@
         {
           "type": "object",
           "properties": {
-            "op": {
-              "type": "string",
-              "const": "EVIDENCE_MULTIPLIER"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "EVIDENCE_COVERAGE"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
             "left": {
               "$ref": "#/$defs/NumericExpr"
             },
@@ -2732,13 +2629,6 @@
         "FULL"
       ]
     },
-    "PitPolicy": {
-      "type": "string",
-      "enum": [
-        "STRICT_PIT",
-        "LATEST_VERSION_PROXY"
-      ]
-    },
     "PolicyConditionEvidence": {
       "oneOf": [
         {
@@ -3036,7 +2926,7 @@
       ]
     },
     "PolicyConditionScope": {
-      "description": "Rules AST or builtin strategy context in which an evaluator guard ran.",
+      "description": "Rules AST context in which an evaluator guard ran.",
       "oneOf": [
         {
           "type": "object",
@@ -3100,23 +2990,6 @@
           "additionalProperties": false,
           "required": [
             "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUILTIN_STRATEGY"
-            },
-            "strategy": {
-              "$ref": "#/$defs/StrategyKind"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "strategy"
           ]
         }
       ]
@@ -3187,43 +3060,6 @@
         "name",
         "description",
         "program"
-      ]
-    },
-    "PolicyEvidenceTrace": {
-      "type": "object",
-      "properties": {
-        "coverage_available": {
-          "type": "boolean"
-        },
-        "eligible": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/EligibleEvidence"
-          }
-        },
-        "multiplier": {
-          "$ref": "#/$defs/Weight"
-        },
-        "policy": {
-          "$ref": "#/$defs/PitPolicy"
-        },
-        "snapshot_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "used_at": {
-          "$ref": "#/$defs/UtcTimestamp"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "policy",
-        "used_at",
-        "eligible",
-        "coverage_available",
-        "multiplier"
       ]
     },
     "PolicyIndicator": {
@@ -3347,6 +3183,9 @@
               "type": "string",
               "const": "SMA"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3365,6 +3204,9 @@
             "kind": {
               "type": "string",
               "const": "EMA"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -3385,6 +3227,9 @@
               "type": "string",
               "const": "RSI"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3403,6 +3248,9 @@
             "kind": {
               "type": "string",
               "const": "SAMPLE_VOL"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -3423,6 +3271,9 @@
               "type": "string",
               "const": "ANNUAL_VOL"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3442,6 +3293,9 @@
               "type": "string",
               "const": "PRIOR_HIGH"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3460,6 +3314,9 @@
             "kind": {
               "type": "string",
               "const": "PRIOR_LOW"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -3497,11 +3354,33 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "VWAP"
+            },
+            "window": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "window"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "BOLLINGER_UPPER"
             },
             "multiplier": {
               "type": "number",
               "format": "double"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -3527,6 +3406,9 @@
               "type": "number",
               "format": "double"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3551,6 +3433,9 @@
               "type": "number",
               "format": "double"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3574,6 +3459,9 @@
             "multiplier": {
               "type": "number",
               "format": "double"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -3600,6 +3488,9 @@
               "type": "string",
               "const": "MACD_LINE"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "slow_window": {
               "type": "integer",
               "format": "uint",
@@ -3624,6 +3515,9 @@
             "kind": {
               "type": "string",
               "const": "MACD_SIGNAL"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "signal_window": {
               "type": "integer",
@@ -3656,6 +3550,9 @@
               "type": "string",
               "const": "MACD_HISTOGRAM"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "signal_window": {
               "type": "integer",
               "format": "uint",
@@ -3682,6 +3579,9 @@
               "type": "string",
               "const": "Z_SCORE"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3701,6 +3601,9 @@
               "type": "string",
               "const": "ROC"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -3719,6 +3622,9 @@
             "kind": {
               "type": "string",
               "const": "DRAWDOWN_FROM_HIGH"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -3822,29 +3728,11 @@
     "PolicyOrigin": {
       "type": "string",
       "enum": [
-        "BUILTIN",
         "USER"
       ]
     },
     "PolicyProgram": {
       "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUILTIN"
-            },
-            "strategy": {
-              "$ref": "#/$defs/StrategySpec"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "strategy"
-          ]
-        },
         {
           "type": "object",
           "properties": {
@@ -3902,6 +3790,18 @@
         "id",
         "condition",
         "target"
+      ]
+    },
+    "PolicySeries": {
+      "description": "Input candle series fed into a single-series rolling indicator.\n\nSerialized only when it differs from the indicator's legacy default\n(`Close`, or `High`/`Low` for `PriorHigh`/`PriorLow`) so existing policy\ndefinitions retain byte-identical JSON and SHA-256 digests.",
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "HIGH",
+        "LOW",
+        "CLOSE",
+        "VOLUME",
+        "QUOTE_TURNOVER"
       ]
     },
     "PolicySignalExpiry": {
@@ -4065,16 +3965,6 @@
             "$ref": "#/$defs/PolicyConditionTrace"
           }
         },
-        "evidence": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/PolicyEvidenceTrace"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "matched_rule_id": {
           "type": [
             "string",
@@ -4140,8 +4030,6 @@
             "TREND_INVALIDATED",
             "RSI_RECOVERY",
             "HOLDING_TIMEOUT",
-            "EVIDENCE_UNAVAILABLE",
-            "EVIDENCE_OVERLAY",
             "REBALANCE_BAND",
             "NO_ACTION",
             "CAPITAL_BLOCKED",
@@ -4452,7 +4340,6 @@
         "NO_ACTION",
         "CAPITAL_BLOCKED",
         "RULE_BLOCKED",
-        "EVIDENCE_UNAVAILABLE",
         "ORDER_UNFILLED",
         "SIGNAL_EXPIRED"
       ]
@@ -4489,16 +4376,6 @@
           "items": {
             "$ref": "#/$defs/PolicyConditionTrace"
           }
-        },
-        "evidence_effect": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/EvidenceDecisionEffect"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "indicators": {
           "$ref": "#/$defs/IndicatorSnapshot"
@@ -4604,213 +4481,10 @@
         "PASSIVE_SELL_LIMIT"
       ]
     },
-    "StateParameters": {
-      "type": "object",
-      "properties": {
-        "ema_length": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "k": {
-          "type": "number",
-          "format": "double"
-        },
-        "vol_length": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "ema_length",
-        "vol_length",
-        "k"
-      ]
-    },
     "StrategyKind": {
       "type": "string",
       "enum": [
-        "S1",
-        "S2",
-        "S3",
-        "S4",
-        "S5",
-        "BUY_AND_HOLD",
-        "S1_COVERAGE_CONTROL",
         "OTHER"
-      ]
-    },
-    "StrategySpec": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S1"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "entry_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "exit_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "kind": {
-              "type": "string",
-              "const": "S2"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "entry_length",
-            "exit_length"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "entry_threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "exit_threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "kind": {
-              "type": "string",
-              "const": "S3"
-            },
-            "max_holding_bars": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "rsi_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "signal_expiry_bars": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "trend_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "trend_length",
-            "rsi_length",
-            "entry_threshold",
-            "exit_threshold",
-            "max_holding_bars",
-            "signal_expiry_bars"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S4"
-            },
-            "rebalance_band": {
-              "$ref": "#/$defs/Weight"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            },
-            "target_annual_vol": {
-              "type": "number",
-              "format": "double"
-            },
-            "vol_floor": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state",
-            "target_annual_vol",
-            "vol_floor",
-            "rebalance_band"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S5"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUY_AND_HOLD"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S1_COVERAGE_CONTROL"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        }
       ]
     },
     "TickBand": {

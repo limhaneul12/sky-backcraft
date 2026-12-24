@@ -6,9 +6,9 @@
 //! byte-identical candidates regardless of tuple order.
 
 use super::{
-    ContentHash, CostSweep, ExperimentSpec, LabError, PolicyDefinition, PolicyId, PolicyProgram,
-    PolicyRevisionId, PolicyRevisionRef, ResearchDesign, ResearchSuiteRequest, StrategyKind,
-    StrategySpec, SuitePlanAdmission,
+    CompactIndicatorSpec, CompactPolicySpec, CompactRuleSpec, CompactStateSpec, ContentHash,
+    CostSweep, ExperimentSpec, LabError, PolicyDefinition, PolicyId, PolicyRevisionId,
+    PolicyRevisionRef, ResearchDesign, ResearchSuiteRequest, StrategyKind, SuitePlanAdmission,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -121,62 +121,46 @@ struct SweepShape {
     candidate_count_exact: bool,
 }
 
-/// Calculate exact sweep and optional research-suite resource counts without
-/// writing policy rows.
+/// Calculate exact sweep and optional research-suite resource counts for a
+/// custom `RULES` template without writing policy rows.
 ///
 /// # Errors
-/// Rejects invalid templates, axes, tuple values, or count overflow. Resource
-/// excess is returned as a non-admissible report rather than an error.
-pub fn preflight_parameter_sweep(
-    family: StrategyKind,
-    template: &StrategySpec,
+/// Rejects invalid placeholder syntax, unbound placeholders, unused sweep axes,
+/// compilation errors, or count overflow. Resource excess is returned as a
+/// non-admissible report rather than an error.
+pub fn preflight_rules_parameter_sweep<F>(
+    template: &CompactPolicySpec,
     mode: &ParameterSweepMode,
     research: Option<&SweepResearchContext>,
-) -> Result<SweepPreflightReport, LabError> {
-    Ok(prepare_parameter_sweep(family, template, mode, research)?.report)
+    compile: F,
+) -> Result<SweepPreflightReport, LabError>
+where
+    F: Fn(&CompactPolicySpec) -> Result<PolicyDefinition, LabError>,
+{
+    Ok(prepare_rules_parameter_sweep(template, mode, research, compile)?.report)
 }
 
-/// Expand a sweep request into deduplicated immutable policy candidates.
+/// Validate, preflight, and materialize a bounded custom `RULES` parameter
+/// sweep using `${param_name}` placeholder substitution across a
+/// [`CompactPolicySpec`].
 ///
 /// # Errors
-/// Rejects invalid templates, unsupported families or parameters, mistyped
-/// values, duplicate tuple keys and grids beyond [`MAX_SWEEP_CANDIDATES`].
-pub fn expand_parameter_sweep(
-    family: StrategyKind,
-    template: &StrategySpec,
-    mode: &ParameterSweepMode,
-) -> Result<SweepPlan, LabError> {
-    let prepared = prepare_parameter_sweep(family, template, mode, None)?;
-    if let Some(plan) = prepared.plan {
-        return Ok(plan);
-    }
-    Err(LabError::ResourceLimit(
-        prepared
-            .report
-            .reject_reason
-            .unwrap_or_else(|| "parameter sweep was not admitted".into()),
-    ))
-}
-
-/// # Errors
-/// Rejects invalid templates, unsupported families or parameters, mistyped
-/// values, duplicate tuple keys or count overflow.
-pub fn prepare_parameter_sweep(
-    family: StrategyKind,
-    template: &StrategySpec,
+/// Rejects malformed or unbound placeholders, unused sweep axes, compilation
+/// failures, or count overflow.
+pub fn prepare_rules_parameter_sweep<F>(
+    template: &CompactPolicySpec,
     mode: &ParameterSweepMode,
     research: Option<&SweepResearchContext>,
-) -> Result<PreparedSweep, LabError> {
-    template.validate()?;
-    if template.kind() != family || family == StrategyKind::BuyAndHold {
-        return Err(LabError::InvalidConfig(
-            "sweep family must match the template strategy and support parameters".into(),
-        ));
-    }
-    let allowed = parameter_names(template);
-    let mut shape = analyze_shape(template, mode, &allowed)?;
+    compile: F,
+) -> Result<PreparedSweep, LabError>
+where
+    F: Fn(&CompactPolicySpec) -> Result<PolicyDefinition, LabError>,
+{
+    let placeholders = collect_rules_placeholders(template)?;
+    let mut shape = analyze_rules_shape(template, mode, &placeholders, &compile)?;
     let sweep_limit = u64::try_from(MAX_SWEEP_CANDIDATES).unwrap_or(u64::MAX);
-    let mut report = research_report(family, template, shape, research)?;
+    let placeholder_digest = ContentHash::of_value(&("policy-rules-sweep-preflight-v1", template))?;
+    let mut report = research_report_for_digest(placeholder_digest.clone(), shape, research)?;
     if shape.candidate_count > sweep_limit {
         report.resource_admissible = false;
         let sweep_reason = format!(
@@ -195,21 +179,273 @@ pub fn prepare_parameter_sweep(
         }
         return Ok(PreparedSweep { report, plan: None });
     }
-    let plan = materialize_plan(family, template, mode, shape)?;
+    let plan = materialize_rules_plan(template, mode, shape, &placeholders, &compile)?;
     shape.candidate_count = u64_count(plan.candidates.len(), "candidate count")?;
     shape.candidate_count_exact = true;
-    let report = research_report(family, template, shape, research)?;
+    let report = research_report_for_digest(placeholder_digest, shape, research)?;
     Ok(PreparedSweep {
         report,
         plan: Some(plan),
     })
 }
 
-fn analyze_shape(
-    template: &StrategySpec,
+struct RulesPlaceholders {
+    executable: BTreeSet<String>,
+    name_has_placeholder: bool,
+}
+
+fn collect_rules_placeholders(template: &CompactPolicySpec) -> Result<RulesPlaceholders, LabError> {
+    let mut executable = BTreeSet::new();
+    for indicator in &template.indicators {
+        scan_placeholders(
+            &indicator.expr,
+            &format!("indicators[{}].expr", indicator.id),
+            &mut executable,
+        )?;
+    }
+    for state in &template.states {
+        scan_placeholders(
+            &state.next,
+            &format!("states[{}].next", state.id),
+            &mut executable,
+        )?;
+    }
+    for rule in &template.rules {
+        scan_placeholders(
+            &rule.when,
+            &format!("rules[{}].when", rule.id),
+            &mut executable,
+        )?;
+        scan_placeholders(
+            &rule.target,
+            &format!("rules[{}].target", rule.id),
+            &mut executable,
+        )?;
+    }
+    scan_placeholders(&template.fallback, "fallback", &mut executable)?;
+    if executable.is_empty() {
+        return Err(LabError::InvalidConfig(
+            "rules_template must contain at least one `${param}` placeholder in an executable expression"
+                .into(),
+        ));
+    }
+    let mut name_placeholders = BTreeSet::new();
+    scan_placeholders(&template.name, "name", &mut name_placeholders)?;
+    let mut description_placeholders = BTreeSet::new();
+    scan_placeholders(
+        &template.description,
+        "description",
+        &mut description_placeholders,
+    )?;
+    for meta_name in name_placeholders
+        .iter()
+        .chain(description_placeholders.iter())
+    {
+        if !executable.contains(meta_name) {
+            return Err(LabError::InvalidConfig(format!(
+                "placeholder `${{{meta_name}}}` appears only in name/description and not in any executable rule or indicator expression"
+            )));
+        }
+    }
+    Ok(RulesPlaceholders {
+        executable,
+        name_has_placeholder: !name_placeholders.is_empty(),
+    })
+}
+
+fn scan_placeholders(text: &str, path: &str, out: &mut BTreeSet<String>) -> Result<(), LabError> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'$' && index + 1 < bytes.len() && bytes[index + 1] == b'{' {
+            let start = index + 2;
+            let Some(rel_end) = text[start..].find('}') else {
+                return Err(LabError::InvalidConfig(format!(
+                    "unclosed `${{` placeholder in {path}"
+                )));
+            };
+            let name = &text[start..start + rel_end];
+            if !is_valid_placeholder_ident(name) {
+                return Err(LabError::InvalidConfig(format!(
+                    "invalid placeholder `${{{name}}}` in {path}; expected ASCII identifier"
+                )));
+            }
+            out.insert(name.to_owned());
+            index = start + rel_end + 1;
+        } else {
+            index += 1;
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_placeholder_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if name.len() > 64 || !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+fn substitute_placeholders(
+    text: &str,
+    assignment: &BTreeMap<String, SweepValue>,
+    path: &str,
+) -> Result<String, LabError> {
+    let bytes = text.as_bytes();
+    let mut result = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'$' && index + 1 < bytes.len() && bytes[index + 1] == b'{' {
+            let start = index + 2;
+            let Some(rel_end) = text[start..].find('}') else {
+                return Err(LabError::InvalidConfig(format!(
+                    "unclosed `${{` placeholder in {path}"
+                )));
+            };
+            let name = &text[start..start + rel_end];
+            let value = assignment.get(name).ok_or_else(|| {
+                LabError::InvalidConfig(format!(
+                    "unbound sweep placeholder `${{{name}}}` in {path}"
+                ))
+            })?;
+            result.push_str(&value.normalized());
+            index = start + rel_end + 1;
+        } else {
+            let ch = text[index..].chars().next().ok_or_else(|| {
+                LabError::Internal("UTF-8 boundary error while substituting placeholder".into())
+            })?;
+            result.push(ch);
+            index += ch.len_utf8();
+        }
+    }
+    Ok(result)
+}
+
+fn validate_rules_assignment_keys(
+    keys: impl IntoIterator<Item = String>,
+    required: &BTreeSet<String>,
+) -> Result<(), LabError> {
+    let provided: BTreeSet<String> = keys.into_iter().collect();
+    if let Some(extra) = provided.difference(required).next() {
+        return Err(LabError::InvalidConfig(format!(
+            "sweep parameter `{extra}` is not referenced by any executable `${{{extra}}}` placeholder in rules_template"
+        )));
+    }
+    if let Some(missing) = required.difference(&provided).next() {
+        return Err(LabError::InvalidConfig(format!(
+            "rules_template placeholder `${{{missing}}}` is missing from the sweep axes/tuple"
+        )));
+    }
+    Ok(())
+}
+
+fn apply_rules_assignment(
+    template: &CompactPolicySpec,
+    assignment: &BTreeMap<String, SweepValue>,
+    required: &BTreeSet<String>,
+) -> Result<CompactPolicySpec, LabError> {
+    validate_rules_assignment_keys(assignment.keys().cloned(), required)?;
+    let indicators = template
+        .indicators
+        .iter()
+        .map(|indicator| {
+            Ok(CompactIndicatorSpec {
+                id: indicator.id.clone(),
+                expr: substitute_placeholders(
+                    &indicator.expr,
+                    assignment,
+                    &format!("indicators[{}].expr", indicator.id),
+                )?,
+            })
+        })
+        .collect::<Result<Vec<_>, LabError>>()?;
+    let states = template
+        .states
+        .iter()
+        .map(|state| {
+            Ok(CompactStateSpec {
+                id: state.id.clone(),
+                initial: state.initial,
+                scope: state.scope,
+                next: substitute_placeholders(
+                    &state.next,
+                    assignment,
+                    &format!("states[{}].next", state.id),
+                )?,
+            })
+        })
+        .collect::<Result<Vec<_>, LabError>>()?;
+    let rules = template
+        .rules
+        .iter()
+        .map(|rule| {
+            Ok(CompactRuleSpec {
+                id: rule.id.clone(),
+                role: rule.role,
+                when: substitute_placeholders(
+                    &rule.when,
+                    assignment,
+                    &format!("rules[{}].when", rule.id),
+                )?,
+                target: substitute_placeholders(
+                    &rule.target,
+                    assignment,
+                    &format!("rules[{}].target", rule.id),
+                )?,
+            })
+        })
+        .collect::<Result<Vec<_>, LabError>>()?;
+    Ok(CompactPolicySpec {
+        name: substitute_placeholders(&template.name, assignment, "name")?,
+        description: substitute_placeholders(&template.description, assignment, "description")?,
+        indicators,
+        states,
+        rules,
+        fallback: substitute_placeholders(&template.fallback, assignment, "fallback")?,
+        signal_expiry: template.signal_expiry,
+    })
+}
+
+fn compile_rules_candidate<F>(
+    template: &CompactPolicySpec,
+    assignment: &BTreeMap<String, SweepValue>,
+    placeholders: &RulesPlaceholders,
+    compile: &F,
+) -> Result<(ContentHash, PolicyDefinition), LabError>
+where
+    F: Fn(&CompactPolicySpec) -> Result<PolicyDefinition, LabError>,
+{
+    let substituted = apply_rules_assignment(template, assignment, &placeholders.executable)?;
+    let mut definition = compile(&substituted)?;
+    let semantic_digest =
+        ContentHash::of_value(&("policy-rules-sweep-candidate-v1", &definition.program))?;
+    if !placeholders.name_has_placeholder {
+        let suffix = &semantic_digest.as_str()[..12];
+        let base: String = definition.name.chars().take(51).collect();
+        let trimmed = base.trim_end();
+        definition.name = if trimmed.is_empty() {
+            format!("sweep-rules-{suffix}")
+        } else {
+            format!("{trimmed}-{suffix}")
+        };
+    }
+    definition.validate()?;
+    Ok((semantic_digest, definition))
+}
+
+fn analyze_rules_shape<F>(
+    template: &CompactPolicySpec,
     mode: &ParameterSweepMode,
-    allowed: &BTreeSet<String>,
-) -> Result<SweepShape, LabError> {
+    placeholders: &RulesPlaceholders,
+    compile: &F,
+) -> Result<SweepShape, LabError>
+where
+    F: Fn(&CompactPolicySpec) -> Result<PolicyDefinition, LabError>,
+{
     match mode {
         ParameterSweepMode::Tuples { tuples } => {
             if tuples.is_empty() {
@@ -219,10 +455,9 @@ fn analyze_shape(
             }
             let mut semantic_candidates = BTreeSet::new();
             for tuple in tuples {
-                validate_assignment_names(tuple, allowed, template.kind())?;
-                let applied = apply_assignment(template, tuple)?;
-                applied.validate()?;
-                semantic_candidates.insert(candidate_semantic_digest(template.kind(), &applied)?);
+                let (semantic_digest, _) =
+                    compile_rules_candidate(template, tuple, placeholders, compile)?;
+                semantic_candidates.insert(semantic_digest);
             }
             Ok(SweepShape {
                 exact_tuple_count: u64_count(tuples.len(), "tuple count")?,
@@ -231,24 +466,24 @@ fn analyze_shape(
             })
         }
         ParameterSweepMode::Grid { axes } => {
-            let mut exact_tuple_count = 1_u64;
-            let mut candidate_count = 1_u64;
+            validate_rules_assignment_keys(axes.keys().cloned(), &placeholders.executable)?;
+            let mut baseline = BTreeMap::new();
             for (name, values) in axes {
-                if !allowed.contains(name) {
-                    return Err(LabError::InvalidConfig(format!(
-                        "unsupported sweep axis {name} for {:?}",
-                        template.kind()
-                    )));
-                }
-                if values.is_empty() {
+                let Some(first) = values.first() else {
                     return Err(LabError::InvalidConfig(format!(
                         "sweep axis {name} must have at least one value"
                     )));
-                }
+                };
+                baseline.insert(name.clone(), first.clone());
+            }
+            let mut exact_tuple_count = 1_u64;
+            let mut candidate_count = 1_u64;
+            for (name, values) in axes {
                 let mut unique = BTreeSet::new();
                 for value in values {
-                    let assignment = BTreeMap::from([(name.clone(), value.clone())]);
-                    apply_assignment(template, &assignment)?.validate()?;
+                    let mut probe = baseline.clone();
+                    probe.insert(name.clone(), value.clone());
+                    let _ = compile_rules_candidate(template, &probe, placeholders, compile)?;
                     unique.insert(value.normalized());
                 }
                 exact_tuple_count = checked_count_product(
@@ -269,26 +504,49 @@ fn analyze_shape(
     }
 }
 
-fn materialize_plan(
-    family: StrategyKind,
-    template: &StrategySpec,
+fn materialize_rules_plan<F>(
+    template: &CompactPolicySpec,
     mode: &ParameterSweepMode,
     shape: SweepShape,
-) -> Result<SweepPlan, LabError> {
-    let allowed = parameter_names(template);
+    placeholders: &RulesPlaceholders,
+    compile: &F,
+) -> Result<SweepPlan, LabError>
+where
+    F: Fn(&CompactPolicySpec) -> Result<PolicyDefinition, LabError>,
+{
     let mut candidates = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut push = |assignment: &BTreeMap<String, SweepValue>| -> Result<(), LabError> {
+        let (semantic_digest, definition) =
+            compile_rules_candidate(template, assignment, placeholders, compile)?;
+        if !seen.insert(semantic_digest) {
+            return Ok(());
+        }
+        let definition_digest = ContentHash::of_value(&definition)?;
+        let index = u32::try_from(candidates.len())
+            .map_err(|_| LabError::ResourceLimit("candidate index overflow".into()))?;
+        let parameters = assignment
+            .iter()
+            .map(|(k, v)| (k.clone(), v.normalized()))
+            .collect();
+        candidates.push(SweepCandidate {
+            index,
+            parameters,
+            definition_digest,
+            definition,
+        });
+        Ok(())
+    };
     match mode {
         ParameterSweepMode::Tuples { tuples } => {
             for assignment in tuples {
-                validate_assignment_names(assignment, &allowed, family)?;
-                push_candidate(family, template, assignment, &mut seen, &mut candidates)?;
+                push(assignment)?;
             }
         }
         ParameterSweepMode::Grid { axes } => {
             let unique_axes = unique_grid_axes(axes);
             for assignment in cartesian(&unique_axes) {
-                push_candidate(family, template, &assignment, &mut seen, &mut candidates)?;
+                push(&assignment)?;
             }
         }
     }
@@ -303,7 +561,7 @@ fn materialize_plan(
         .and_then(|count| usize::try_from(count).ok())
         .ok_or_else(|| LabError::ResourceLimit("duplicate count overflow".into()))?;
     Ok(SweepPlan {
-        family,
+        family: StrategyKind::Other,
         mode: mode.clone(),
         candidates,
         duplicates_suppressed,
@@ -341,50 +599,8 @@ fn unique_grid_axes(axes: &BTreeMap<String, Vec<SweepValue>>) -> Vec<(String, Ve
         .collect()
 }
 
-fn push_candidate(
-    family: StrategyKind,
-    template: &StrategySpec,
-    assignment: &BTreeMap<String, SweepValue>,
-    seen: &mut BTreeSet<ContentHash>,
-    candidates: &mut Vec<SweepCandidate>,
-) -> Result<(), LabError> {
-    let applied = apply_assignment(template, assignment)?;
-    applied.validate()?;
-    let semantic_digest = candidate_semantic_digest(family, &applied)?;
-    if !seen.insert(semantic_digest.clone()) {
-        return Ok(());
-    }
-    let definition = PolicyDefinition {
-        schema_version: super::POLICY_SCHEMA_VERSION.into(),
-        name: format!("sweep-{family:?}-{}", &semantic_digest.as_str()[..12]),
-        description: "parameter sweep candidate; deterministic expansion".into(),
-        program: PolicyProgram::Builtin {
-            strategy: applied.clone(),
-        },
-    };
-    definition.validate()?;
-    let definition_digest = ContentHash::of_value(&definition)?;
-    let index = u32::try_from(candidates.len())
-        .map_err(|_| LabError::ResourceLimit("candidate index overflow".into()))?;
-    candidates.push(SweepCandidate {
-        index,
-        parameters: strategy_parameters(&applied),
-        definition_digest,
-        definition,
-    });
-    Ok(())
-}
-
-fn candidate_semantic_digest(
-    family: StrategyKind,
-    applied: &StrategySpec,
-) -> Result<ContentHash, LabError> {
-    ContentHash::of_value(&("policy-sweep-candidate-v2", family, applied))
-}
-
-fn research_report(
-    family: StrategyKind,
-    template: &StrategySpec,
+fn research_report_for_digest(
+    placeholder_digest: ContentHash,
     shape: SweepShape,
     research: Option<&SweepResearchContext>,
 ) -> Result<SweepPreflightReport, LabError> {
@@ -405,8 +621,6 @@ fn research_report(
         });
     };
     let mut experiment = research.experiment.clone();
-    experiment.strategies.clear();
-    let placeholder_digest = candidate_semantic_digest(family, template)?;
     experiment.policy_selections = vec![PolicyRevisionRef {
         policy_id: PolicyId::from_seed(&format!("sweep-preflight:{placeholder_digest}")),
         revision_id: PolicyRevisionId::from_seed(&format!("sweep-preflight:{placeholder_digest}")),
@@ -456,21 +670,6 @@ fn research_report(
     })
 }
 
-fn validate_assignment_names(
-    assignment: &BTreeMap<String, SweepValue>,
-    allowed: &BTreeSet<String>,
-    family: StrategyKind,
-) -> Result<(), LabError> {
-    for name in assignment.keys() {
-        if !allowed.contains(name) {
-            return Err(LabError::InvalidConfig(format!(
-                "unsupported sweep parameter {name} for {family:?}"
-            )));
-        }
-    }
-    Ok(())
-}
-
 fn checked_count_product(left: u64, right: u64) -> Result<u64, LabError> {
     left.checked_mul(right)
         .ok_or_else(|| LabError::ResourceLimit("sweep tuple count exceeds u64".into()))
@@ -480,137 +679,16 @@ fn u64_count(count: usize, label: &str) -> Result<u64, LabError> {
     u64::try_from(count).map_err(|_| LabError::ResourceLimit(format!("{label} exceeds u64")))
 }
 
-fn strategy_parameters(spec: &StrategySpec) -> BTreeMap<String, String> {
-    match spec {
-        StrategySpec::S1 { state }
-        | StrategySpec::S5 { state }
-        | StrategySpec::S1CoverageControl { state } => BTreeMap::from([
-            ("state.ema_length".into(), state.ema_length.to_string()),
-            ("state.vol_length".into(), state.vol_length.to_string()),
-            (
-                "state.k".into(),
-                serde_json::to_string(&state.k).unwrap_or_default(),
-            ),
-        ]),
-        StrategySpec::S2 {
-            entry_length,
-            exit_length,
-        } => BTreeMap::from([
-            ("entry_length".into(), entry_length.to_string()),
-            ("exit_length".into(), exit_length.to_string()),
-        ]),
-        StrategySpec::S3 { .. } | StrategySpec::S4 { .. } | StrategySpec::BuyAndHold => {
-            BTreeMap::new()
-        }
-    }
-}
-
-/// Sweepable parameter names for one strategy family; dotted paths address
-/// nested state parameters. Decimal weights are excluded on purpose.
-#[must_use]
-fn parameter_names(spec: &StrategySpec) -> BTreeSet<String> {
-    let names: &[&str] = match spec {
-        StrategySpec::S1 { .. }
-        | StrategySpec::S5 { .. }
-        | StrategySpec::S1CoverageControl { .. } => {
-            &["state.ema_length", "state.vol_length", "state.k"]
-        }
-        StrategySpec::S2 { .. } => &["entry_length", "exit_length"],
-        // S3/S4 stay unsweepable in this first version; the family list grows
-        // with an explicit typed apply path per parameter.
-        StrategySpec::S3 { .. } | StrategySpec::S4 { .. } | StrategySpec::BuyAndHold => &[],
-    };
-    names.iter().map(|name| (*name).to_string()).collect()
-}
-
-/// Apply one parameter assignment to a template clone; typed per parameter.
-/// # Errors
-/// Rejects mistyped values and parameters outside the family's allowed set.
-fn apply_assignment(
-    template: &StrategySpec,
-    assignment: &BTreeMap<String, SweepValue>,
-) -> Result<StrategySpec, LabError> {
-    let mut spec = template.clone();
-    let integer = |value: &SweepValue, name: &str| -> Result<u32, LabError> {
-        match value {
-            SweepValue::Integer(value) if *value <= 5000 => Ok(*value),
-            _ => Err(LabError::InvalidConfig(format!(
-                "sweep parameter {name} requires an integer lookback in 0..=5000"
-            ))),
-        }
-    };
-    let float = |value: &SweepValue, name: &str| -> Result<f64, LabError> {
-        match value {
-            SweepValue::Float(value) if value.is_finite() => Ok(*value),
-            _ => Err(LabError::InvalidConfig(format!(
-                "sweep parameter {name} requires a finite float"
-            ))),
-        }
-    };
-    for (name, value) in assignment {
-        let name = name.as_str();
-        match (&mut spec, name) {
-            (
-                StrategySpec::S1 { state }
-                | StrategySpec::S5 { state }
-                | StrategySpec::S1CoverageControl { state },
-                "state.ema_length",
-            ) => {
-                state.ema_length = usize::try_from(integer(value, name)?)
-                    .map_err(|_| LabError::InvalidConfig("lookback overflow".into()))?;
-            }
-            (
-                StrategySpec::S1 { state }
-                | StrategySpec::S5 { state }
-                | StrategySpec::S1CoverageControl { state },
-                "state.vol_length",
-            ) => {
-                state.vol_length = usize::try_from(integer(value, name)?)
-                    .map_err(|_| LabError::InvalidConfig("lookback overflow".into()))?;
-            }
-            (
-                StrategySpec::S1 { state }
-                | StrategySpec::S5 { state }
-                | StrategySpec::S1CoverageControl { state },
-                "state.k",
-            ) => {
-                state.k = float(value, name)?;
-            }
-            (StrategySpec::S2 { entry_length, .. }, "entry_length") => {
-                *entry_length = usize::try_from(integer(value, name)?)
-                    .map_err(|_| LabError::InvalidConfig("lookback overflow".into()))?;
-            }
-            (StrategySpec::S2 { exit_length, .. }, "exit_length") => {
-                *exit_length = usize::try_from(integer(value, name)?)
-                    .map_err(|_| LabError::InvalidConfig("lookback overflow".into()))?;
-            }
-            _ => {
-                return Err(LabError::InvalidConfig(format!(
-                    "sweep parameter {name} does not exist on this strategy"
-                )));
-            }
-        }
-    }
-    Ok(spec)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
         AssetQuantity, BasisPoints, CandleInterval, CausalExecutionPolicy, CostPolicy, DatasetId,
-        EvidenceUnavailablePolicy, ExecutionPolicy, MarketId, MarketRuleSnapshot, PitPolicy,
-        PriceKrw, QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, TerminalPolicy,
-        TickBand, UtcRange, UtcTimestamp, Weight,
+        ExecutionPolicy, MarketId, MarketRuleSnapshot, PolicyProgram, PriceKrw, QuoteAmount,
+        ReportClock, RuleProvenance, RuleSnapshotId, TerminalPolicy, TickBand, UtcRange,
+        UtcTimestamp, Weight,
     };
     use rust_decimal::Decimal;
-
-    fn s2(entry: u32, exit: u32) -> StrategySpec {
-        StrategySpec::S2 {
-            entry_length: usize::try_from(entry).unwrap_or(0),
-            exit_length: usize::try_from(exit).unwrap_or(0),
-        }
-    }
 
     fn int(value: u32) -> SweepValue {
         SweepValue::Integer(value)
@@ -631,7 +709,6 @@ mod tests {
                     .map(|market| MarketId::parse_upbit(market).expect("market"))
                     .collect(),
                 range,
-                strategies: Vec::new(),
                 policy_selections: vec![PolicyRevisionRef {
                     policy_id: PolicyId::from_seed("sweep-test-placeholder"),
                     revision_id: PolicyRevisionId::from_seed("sweep-test-placeholder"),
@@ -676,9 +753,6 @@ mod tests {
                 },
                 market_rules_history: Vec::new(),
                 terminal_policy: TerminalPolicy::MarkToMarket,
-                evidence_snapshot_id: None,
-                pit_policy: PitPolicy::StrictPit,
-                evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
                 report_clock: ReportClock {
                     timezone: "UTC".into(),
                     min_annualization_days: 1,
@@ -702,252 +776,133 @@ mod tests {
         }
     }
 
-    #[test]
-    fn tuple_expansion_is_deterministic_and_deduplicates() {
-        let template = s2(20, 10);
-        let tuple = |entry: u32, exit: u32| {
-            BTreeMap::from([
-                ("entry_length".to_string(), int(entry)),
-                ("exit_length".to_string(), int(exit)),
-            ])
+    fn stub_rules_compile(spec: &CompactPolicySpec) -> Result<PolicyDefinition, LabError> {
+        let def = PolicyDefinition {
+            schema_version: crate::POLICY_SCHEMA_VERSION.into(),
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            program: PolicyProgram::Rules {
+                program: crate::RulesProgram {
+                    indicators: vec![crate::PolicyIndicator {
+                        id: "close".into(),
+                        indicator: crate::PolicyIndicatorKind::Close,
+                        source_interval: None,
+                        source_market: None,
+                    }],
+                    states: Vec::new(),
+                    rules: vec![crate::PolicyRule {
+                        id: format!(
+                            "r_{}",
+                            ContentHash::of_value(&(&spec.indicators, &spec.rules))?.as_str()[..8]
+                                .to_owned()
+                        ),
+                        condition: crate::BoolExpr::Compare {
+                            comparison: crate::CompareOp::Gt,
+                            left: crate::NumericExpr::Indicator { id: "close".into() },
+                            right: crate::NumericExpr::Constant { value: 0.0 },
+                        },
+                        target: crate::PolicyTarget::Weight {
+                            value: crate::NumericExpr::Constant { value: 1.0 },
+                        },
+                    }],
+                    fallback: crate::PolicyTarget::Hold,
+                    signal_expiry: crate::PolicySignalExpiry::EndOfRange,
+                    condition_roles: Vec::new(),
+                },
+            },
         };
-        let mode = ParameterSweepMode::Tuples {
-            tuples: vec![tuple(20, 10), tuple(55, 20), tuple(20, 10)],
-        };
-        let plan = expand_parameter_sweep(StrategyKind::S2, &template, &mode)
-            .expect("valid sweep expands");
-        assert_eq!(plan.candidates.len(), 2);
-        assert_eq!(plan.duplicates_suppressed, 1);
-        // Order independence: reversed tuple list produces identical digests.
-        let reversed = ParameterSweepMode::Tuples {
-            tuples: vec![tuple(20, 10), tuple(55, 20), tuple(20, 10)],
-        };
-        let mut reversed = expand_parameter_sweep(StrategyKind::S2, &template, &reversed)
-            .expect("valid sweep expands");
-        reversed.candidates.reverse();
-        let digests = |plan: &SweepPlan| {
-            plan.candidates
-                .iter()
-                .map(|candidate| candidate.definition_digest.clone())
-                .collect::<BTreeSet<_>>()
-        };
-        assert_eq!(digests(&plan), digests(&reversed));
-        // The frozen definition carries the exact applied parameters.
-        let candidate = &plan.candidates[0];
-        let PolicyDefinition {
-            program: PolicyProgram::Builtin { strategy },
-            ..
-        } = &candidate.definition
-        else {
-            panic!("sweep candidates freeze builtin strategies");
-        };
-        let StrategySpec::S2 {
-            entry_length,
-            exit_length,
-        } = strategy
-        else {
-            panic!("s2 sweep freezes an S2 strategy");
-        };
-        assert_eq!(
-            candidate.parameters.get("entry_length").map(String::as_str),
-            Some(entry_length.to_string().as_str())
-        );
-        assert_eq!(
-            candidate.parameters.get("exit_length").map(String::as_str),
-            Some(exit_length.to_string().as_str())
-        );
+        def.validate()?;
+        Ok(def)
     }
 
     #[test]
-    fn semantic_dedupe_uses_the_fully_applied_template() {
-        let template = s2(20, 10);
-        let mode = ParameterSweepMode::Tuples {
-            tuples: vec![
-                BTreeMap::new(),
-                BTreeMap::from([("entry_length".to_string(), int(20))]),
-                BTreeMap::from([
-                    ("entry_length".to_string(), int(20)),
-                    ("exit_length".to_string(), int(10)),
-                ]),
+    fn rules_sweep_validates_placeholders_rejects_unused_axes_and_bounds_oversized_grids() {
+        let valid_template = CompactPolicySpec {
+            name: "Turnover Breakout".into(),
+            description: "Sweepable rules template".into(),
+            indicators: vec![
+                CompactIndicatorSpec {
+                    id: "qt_sma".into(),
+                    expr: "sma(quote_turnover, ${lookback})".into(),
+                },
+                CompactIndicatorSpec {
+                    id: "px".into(),
+                    expr: "close".into(),
+                },
             ],
+            states: Vec::new(),
+            rules: vec![CompactRuleSpec {
+                id: "enter".into(),
+                role: None,
+                when: "px > ${min_px} and qt_sma > 0".into(),
+                target: "1.0".into(),
+            }],
+            fallback: "HOLD".into(),
+            signal_expiry: None,
         };
-        let report = preflight_parameter_sweep(StrategyKind::S2, &template, &mode, None)
-            .expect("preflight succeeds");
-        assert_eq!(report.exact_tuple_count, 3);
-        assert_eq!(report.candidate_count, 1);
-        assert!(report.resource_admissible);
-        let plan = expand_parameter_sweep(StrategyKind::S2, &template, &mode)
-            .expect("semantic duplicate sweep expands");
-        assert_eq!(plan.candidates.len(), 1);
-        assert_eq!(plan.duplicates_suppressed, 2);
-        assert_eq!(
-            plan.candidates[0]
-                .parameters
-                .get("exit_length")
-                .map(String::as_str),
-            Some("10")
-        );
-    }
 
-    #[test]
-    fn untouched_template_parameters_are_part_of_candidate_identity() {
-        let mode = ParameterSweepMode::Tuples {
-            tuples: vec![BTreeMap::from([("entry_length".to_string(), int(55))])],
-        };
-        let first = expand_parameter_sweep(StrategyKind::S2, &s2(20, 10), &mode)
-            .expect("first template expands");
-        let second = expand_parameter_sweep(StrategyKind::S2, &s2(20, 20), &mode)
-            .expect("second template expands");
-        assert_ne!(
-            first.candidates[0].definition_digest, second.candidates[0].definition_digest,
-            "an untouched template parameter must separate policy identity"
-        );
-    }
-
-    #[test]
-    fn grid_expands_cartesian_and_rejects_explosions() {
-        let template = s2(20, 10);
-        let mode = ParameterSweepMode::Grid {
+        // Unused sweep axis fails closed.
+        let unused_axis = ParameterSweepMode::Grid {
             axes: BTreeMap::from([
-                ("entry_length".to_string(), vec![int(20), int(40), int(55)]),
-                ("exit_length".to_string(), vec![int(10), int(20)]),
-            ]),
-        };
-        let plan =
-            expand_parameter_sweep(StrategyKind::S2, &template, &mode).expect("small grid expands");
-        assert_eq!(plan.candidates.len(), 6);
-        let report = preflight_parameter_sweep(StrategyKind::S2, &template, &mode, None)
-            .expect("small grid preflights");
-        assert_eq!(report.exact_tuple_count, 6);
-        assert_eq!(report.candidate_count, 6);
-        let explosion = ParameterSweepMode::Grid {
-            axes: BTreeMap::from([
-                (
-                    "entry_length".to_string(),
-                    (1..=100).map(int).collect::<Vec<_>>(),
-                ),
-                (
-                    "exit_length".to_string(),
-                    (1..=100).map(int).collect::<Vec<_>>(),
-                ),
+                ("lookback".into(), vec![int(5), int(10)]),
+                ("min_px".into(), vec![SweepValue::Float(100.0)]),
+                ("dead_axis".into(), vec![int(1), int(2)]),
             ]),
         };
         assert!(matches!(
-            expand_parameter_sweep(StrategyKind::S2, &template, &explosion),
-            Err(LabError::ResourceLimit(_))
+            prepare_rules_parameter_sweep(&valid_template, &unused_axis, None, stub_rules_compile),
+            Err(LabError::InvalidConfig(_))
         ));
-        let report = preflight_parameter_sweep(StrategyKind::S2, &template, &explosion, None)
-            .expect("oversized grid returns a report");
-        assert_eq!(report.exact_tuple_count, 10_000);
-        assert_eq!(report.candidate_count, 10_000);
-        assert!(!report.resource_admissible);
-        assert!(report.reject_reason.is_some());
-    }
 
-    #[test]
-    fn oversized_grid_keeps_joint_research_counts_without_materialization() {
-        let template = s2(20, 10);
-        let mode = ParameterSweepMode::Grid {
+        // Unbound placeholder fails closed.
+        let unbound = ParameterSweepMode::Grid {
+            axes: BTreeMap::from([("lookback".into(), vec![int(5), int(10)])]),
+        };
+        assert!(matches!(
+            prepare_rules_parameter_sweep(&valid_template, &unbound, None, stub_rules_compile),
+            Err(LabError::InvalidConfig(_))
+        ));
+
+        // Placeholder appearing only in metadata (name/description) fails closed.
+        let mut meta_only = valid_template.clone();
+        meta_only.name = "Strategy ${ghost}".into();
+        assert!(matches!(
+            prepare_rules_parameter_sweep(&meta_only, &unbound, None, stub_rules_compile),
+            Err(LabError::InvalidConfig(_))
+        ));
+
+        // Malformed placeholder fails closed.
+        let mut malformed = valid_template.clone();
+        malformed.rules[0].when = "px > ${min_px".into();
+        assert!(matches!(
+            prepare_rules_parameter_sweep(&malformed, &unbound, None, stub_rules_compile),
+            Err(LabError::InvalidConfig(_))
+        ));
+
+        // Oversized grid (>32) keeps joint research counts without materializing.
+        let oversized = ParameterSweepMode::Grid {
             axes: BTreeMap::from([
+                ("lookback".into(), (2..=11).map(int).collect()),
                 (
-                    "entry_length".to_string(),
-                    (1..=100).map(int).collect::<Vec<_>>(),
-                ),
-                (
-                    "exit_length".to_string(),
-                    (1..=100).map(int).collect::<Vec<_>>(),
+                    "min_px".into(),
+                    (1..=10).map(|v| SweepValue::Float(f64::from(v))).collect(),
                 ),
             ]),
         };
         let context = research_context();
-        let prepared = prepare_parameter_sweep(StrategyKind::S2, &template, &mode, Some(&context))
-            .expect("oversized preflight returns a bounded report");
-        assert!(
-            prepared.plan.is_none(),
-            "oversized candidates stay unmaterialized"
-        );
-        assert_eq!(prepared.report.exact_tuple_count, 10_000);
-        assert_eq!(prepared.report.candidate_count, 10_000);
-        assert!(!prepared.report.candidate_count_exact);
+        let prepared = prepare_rules_parameter_sweep(
+            &valid_template,
+            &oversized,
+            Some(&context),
+            stub_rules_compile,
+        )
+        .expect("oversized rules sweep returns report");
+        assert!(!prepared.report.resource_admissible);
+        assert!(prepared.plan.is_none());
+        assert_eq!(prepared.report.exact_tuple_count, 100);
+        assert_eq!(prepared.report.candidate_count, 100);
         assert_eq!(prepared.report.market_count, 3);
         assert_eq!(prepared.report.fold_count, 2);
         assert_eq!(prepared.report.cost_scenario_count, 2);
-        assert_eq!(prepared.report.estimated_model_count, 120_012);
-        assert_eq!(prepared.report.estimated_event_count, 3_120_312);
-        assert!(!prepared.report.estimates_saturated);
-        assert!(!prepared.report.resource_admissible);
-        assert!(prepared.report.reject_reason.is_some());
-    }
-
-    #[test]
-    fn unsupported_parameters_and_mistyped_values_are_rejected() {
-        let template = s2(20, 10);
-        let mode = ParameterSweepMode::Tuples {
-            tuples: vec![BTreeMap::from([("window".to_string(), int(5))])],
-        };
-        assert!(matches!(
-            expand_parameter_sweep(StrategyKind::S2, &template, &mode),
-            Err(LabError::InvalidConfig(_))
-        ));
-        let mistyped = ParameterSweepMode::Tuples {
-            tuples: vec![BTreeMap::from([(
-                "entry_length".to_string(),
-                SweepValue::Float(20.0),
-            )])],
-        };
-        assert!(matches!(
-            expand_parameter_sweep(StrategyKind::S2, &template, &mistyped),
-            Err(LabError::InvalidConfig(_))
-        ));
-        // The template itself must stay valid.
-        let mut invalid = s2(20, 10);
-        if let StrategySpec::S2 { entry_length, .. } = &mut invalid {
-            *entry_length = 0;
-        }
-        let mode = ParameterSweepMode::Tuples {
-            tuples: vec![BTreeMap::new()],
-        };
-        assert!(matches!(
-            expand_parameter_sweep(StrategyKind::S2, &invalid, &mode),
-            Err(LabError::InvalidConfig(_))
-        ));
-    }
-
-    #[test]
-    fn float_sweep_targets_apply_and_validate() {
-        let template = StrategySpec::S1 {
-            state: super::super::StateParameters {
-                ema_length: 20,
-                vol_length: 10,
-                k: 0.5,
-            },
-        };
-        let mode = ParameterSweepMode::Tuples {
-            tuples: vec![
-                BTreeMap::from([("state.k".to_string(), SweepValue::Float(1.5))]),
-                BTreeMap::from([("state.k".to_string(), SweepValue::Float(2.0))]),
-            ],
-        };
-        let plan = expand_parameter_sweep(StrategyKind::S1, &template, &mode)
-            .expect("float sweep expands");
-        assert_eq!(plan.candidates.len(), 2);
-        assert_eq!(
-            plan.candidates[0]
-                .parameters
-                .get("state.k")
-                .map(String::as_str),
-            Some("1.5")
-        );
-        // A negative k fails template validation after application.
-        let negative = ParameterSweepMode::Tuples {
-            tuples: vec![BTreeMap::from([(
-                "state.k".to_string(),
-                SweepValue::Float(-1.0),
-            )])],
-        };
-        assert!(matches!(
-            expand_parameter_sweep(StrategyKind::S1, &template, &negative),
-            Err(LabError::InvalidConfig(_))
-        ));
     }
 }

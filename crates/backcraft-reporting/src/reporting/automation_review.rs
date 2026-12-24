@@ -55,10 +55,11 @@ pub(crate) fn daily_accounting_projection(
 }
 
 use backcraft_contracts::{
-    AutomationDecisionRecord, AutomationPerformanceReport, AutomationReviewAction,
-    AutomationReviewMetric, AutomationReviewSnapshot, AutomationTradeEpisodesReport, ContentHash,
-    LabError, MAX_AUTOMATION_REVIEW_BYTES, MAX_AUTOMATION_REVIEW_FACTS, QuoteAmount, SignedAmount,
-    UtcTimestamp, observation_digest, validate_frozen_policy,
+    AutomationDecisionRecord, AutomationEvent, AutomationEventKind, AutomationPerformanceReport,
+    AutomationReviewAction, AutomationReviewMetric, AutomationReviewSnapshot,
+    AutomationTradeEpisodesReport, CandleObservation, ContentHash, LabError,
+    MAX_AUTOMATION_REVIEW_BYTES, MAX_AUTOMATION_REVIEW_FACTS, ObservationId, QuoteAmount,
+    SignedAmount, UtcTimestamp, observation_digest, validate_frozen_policy,
 };
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -135,6 +136,101 @@ fn prepare(snapshot: &AutomationReviewSnapshot) -> Result<PreparedReview, LabErr
     })
 }
 
+fn synthetic_decision_event_flag(
+    decision: &AutomationDecisionRecord,
+) -> Result<Option<&'static str>, LabError> {
+    match (
+        decision.evaluation.get("intrabar_protection"),
+        decision.evaluation.get("tactical_order"),
+    ) {
+        (Some(value), None)
+            if value.is_object() && decision.action == AutomationReviewAction::Sell =>
+        {
+            Ok(Some("intrabar"))
+        }
+        (None, Some(value))
+            if value.is_object() && decision.action != AutomationReviewAction::Hold =>
+        {
+            Ok(Some("tactical_order"))
+        }
+        (None, None) => Ok(None),
+        _ => Err(corrupt("decision/candle identity, time or digest mismatch")),
+    }
+}
+
+fn has_matching_synthetic_signal_event(
+    decision: &AutomationDecisionRecord,
+    events: &[AutomationEvent],
+    expected_flag: &str,
+) -> bool {
+    let mut matching = events.iter().filter(|event| {
+        event.kind == AutomationEventKind::SignalObserved
+            && event
+                .detail
+                .get("intent_id")
+                .and_then(serde_json::Value::as_str)
+                == Some(decision.intent_id.as_str())
+    });
+    let Some(event) = matching.next() else {
+        return false;
+    };
+    if matching.next().is_some() {
+        return false;
+    }
+    let other_flag = if expected_flag == "intrabar" {
+        "tactical_order"
+    } else {
+        "intrabar"
+    };
+    let expected_action = match decision.action {
+        AutomationReviewAction::Buy => "BUY",
+        AutomationReviewAction::Sell => "SELL",
+        AutomationReviewAction::Hold => "HOLD",
+    };
+    let detail = &event.detail;
+    let event_time = detail
+        .get("decision_time_utc")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| UtcTimestamp::parse_rfc3339(raw).ok());
+    detail.get(expected_flag) == Some(&serde_json::Value::Bool(true))
+        && detail.get(other_flag).is_none()
+        && detail.get("action").and_then(serde_json::Value::as_str) == Some(expected_action)
+        && event_time == Some(decision.decision_time_utc)
+        && detail
+            .get("evaluation_digest")
+            .and_then(serde_json::Value::as_str)
+            == Some(decision.evaluation_digest.as_str())
+}
+
+fn is_valid_synthetic_decision(
+    decision: &AutomationDecisionRecord,
+    candles: &BTreeMap<&ObservationId, &CandleObservation>,
+    candle_closes: &BTreeSet<UtcTimestamp>,
+    events: &[AutomationEvent],
+    expected_flag: &str,
+) -> bool {
+    let c = &decision.candle.candle;
+    let interval_secs = c.interval.duration().num_seconds();
+    !candles.contains_key(&decision.observation_id)
+        && !candle_closes.contains(&decision.decision_time_utc)
+        && interval_secs > 1
+        && decision
+            .decision_time_utc
+            .0
+            .timestamp()
+            .rem_euclid(interval_secs)
+            != 0
+        && decision.decision_time_utc.0.timestamp_subsec_nanos() == 0
+        && c.open == c.close
+        && c.high == c.close
+        && c.low == c.close
+        && c.volume.get().is_zero()
+        && c.quote_turnover.get().is_zero()
+        && decision.candle.raw_object_ids.is_empty()
+        && decision.candle.constituent_ids.is_empty()
+        && has_matching_synthetic_signal_event(decision, events, expected_flag)
+}
+
 fn validate_decisions(snapshot: &AutomationReviewSnapshot) -> Result<(), LabError> {
     let snapshot_at = snapshot_time(snapshot);
     let expected_market = snapshot.session.market.code();
@@ -167,11 +263,17 @@ fn validate_decisions(snapshot: &AutomationReviewSnapshot) -> Result<(), LabErro
     let mut closes = BTreeSet::new();
     for d in &snapshot.decisions {
         let c = &d.candle.candle;
+        let candle_link_ok = match synthetic_decision_event_flag(d)? {
+            Some(flag) => {
+                is_valid_synthetic_decision(d, &candles, &candle_closes, &snapshot.events, flag)
+            }
+            None => candles
+                .get(&d.observation_id)
+                .is_some_and(|saved| saved.content_digest == d.candle.content_digest),
+        };
         if d.session_id != snapshot.session.session_id
             || d.observation_id != d.candle.id
-            || candles
-                .get(&d.observation_id)
-                .is_none_or(|saved| saved.content_digest != d.candle.content_digest)
+            || !candle_link_ok
             || c.market != expected_market
             || c.interval != snapshot.session.decision_interval
             || !c.completed

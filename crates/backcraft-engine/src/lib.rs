@@ -14,7 +14,6 @@
 
 pub mod automation;
 pub mod engine;
-pub mod evidence;
 pub mod policy_compiler;
 pub mod policy_engine;
 pub mod quality;

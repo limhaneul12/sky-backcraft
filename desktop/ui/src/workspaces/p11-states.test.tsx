@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it, vi } from 'vitest';
 import { McpDesktopClient } from '@/lib/api';
-import type { PaperOverviewResponse, PaperSessionView } from '@/lib/contracts';
+import type { PaperOverviewResponse, PaperSessionView, RealtimeStatus } from '@/lib/contracts';
 import { accountFeedView } from '@/lib/connection';
 import { WorkbenchProvider } from '@/state/workbench';
 import { TelemetryFooter } from '@/components/TelemetryFooter';
@@ -18,6 +18,7 @@ function withClient(
   workspace: 'research' | 'settings' | 'activity',
   node: React.ReactNode,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  realtimeStatus: RealtimeStatus | null = null,
 ) {
   return render(
     <QueryClientProvider client={queryClient}>
@@ -25,6 +26,7 @@ function withClient(
         initialClient={client as McpDesktopClient}
         initialTransportMode="TAURI_CONNECTED"
         initialWorkspace={workspace}
+        initialRealtimeStatus={realtimeStatus}
         disableAutoBootstrap
       >
         {node}
@@ -59,9 +61,8 @@ describe('paper overview read states', () => {
     active_count: 1,
     stopped_count: 0,
     ws_banner: {
-      tone: 'ok',
-      pulse: false,
-      headline_ko: '시세 수신 중',
+      state: 'READY',
+      is_recovering: false,
       events_last_60s: 12,
       last_received_at_utc: '2026-12-09T15:00:00Z',
       recovery_pages_scanned: null,
@@ -73,9 +74,6 @@ describe('paper overview read states', () => {
         session,
         strategy_name: '눌림목',
         rules_summary: '',
-        interval_label_ko: '1분',
-        state_label_ko: '실행 중',
-        state_tone: 'ok',
         market_views: [],
       },
     ],
@@ -94,9 +92,24 @@ describe('paper overview read states', () => {
     withClient(client, 'research', <PaperArenaWorkspace />, queryClient);
     const feed = await screen.findByTestId('paper-feed-line');
     await waitFor(() => expect(feed).toHaveTextContent('새로 불러오지 못했습니다'));
-    expect(feed).toHaveTextContent('마지막 값');
-    expect(feed).toHaveTextContent('시세 수신 중');
+    expect(feed).toHaveTextContent(/갱신 \d+초 전/);
+    expect(feed).toHaveTextContent('실시간 Upbit WebSocket 수신 중');
     expect(feed).not.toHaveTextContent('마지막 수신');
+  });
+
+  it('takes the receive age and count from the realtime status, not the older overview read', async () => {
+    // The status stream omits a zero count.
+    const market = { state: 'READY', last_received_at_utc: new Date(Date.now() - 4_000).toISOString() };
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    withClient(
+      { getBaseUrl: () => 'http://127.0.0.1:1', getToken: () => 'a'.repeat(64), fetchPaperOverview: async () => overview() },
+      'research',
+      <PaperArenaWorkspace />,
+      queryClient,
+      { market, private: market } as unknown as RealtimeStatus,
+    );
+    const feed = await screen.findByTestId('paper-feed-line');
+    await waitFor(() => expect(feed).toHaveTextContent(/마지막 수신 [45]\.\d초 전 · 최근 1분 0건/));
   });
 });
 

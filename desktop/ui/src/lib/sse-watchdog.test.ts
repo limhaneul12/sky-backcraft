@@ -5,18 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBootstrapDto, RealtimeStatus } from './contracts';
 import {
   DesktopRealtimeSseClient,
-  SSE_ABORT_AFTER_MS,
-  SSE_STALE_AFTER_MS,
   type SseConnectionPhase,
 } from './sse';
 import {
-  RAIL_MODE_STORAGE_KEY,
-  REALTIME_FALLBACK_POLL_MS,
   WorkbenchProvider,
   isRealtimeChannelDisconnected,
   isRealtimeStatusDisconnected,
   useWorkbench,
 } from '@/state/workbench';
+import { REALTIME_FALLBACK_POLL_MS } from '@/state/workbench/realtimeSeries';
 
 function makeStatus(
   marketState: RealtimeStatus['market']['state'] = 'READY',
@@ -96,9 +93,6 @@ describe('W1 SSE Watchdog (20s/35s boundaries, keepalive comments, 401/403 auth)
   });
 
   it('holds OPEN through 20,000ms, enters STALE_STREAM at >20s, and aborts to RECONNECTING at >35s', async () => {
-    expect(SSE_STALE_AFTER_MS).toBe(20_000);
-    expect(SSE_ABORT_AFTER_MS).toBe(35_000);
-
     const phases: SseConnectionPhase[] = [];
     let watchdogTimeouts = 0;
 
@@ -283,14 +277,10 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
       return {
         runtime: {
           state: 'READY',
-          tunnelRunning: false,
-          oauthOwnerCodeAvailable: false,
         },
         desktopBaseUrl: 'http://127.0.0.1:49200',
         desktopToken: currentBootstrapToken,
         publicPort: 49200,
-        domain: 'localhost',
-        authMode: 'LOCAL',
         tradingMcpEnabled: true,
         balancePrivacyMasked: true,
       };
@@ -397,51 +387,6 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
     expect(realtimeToolCalls).toBe(1);
   });
 
-  it('starts expanded at any width, and a saved choice wins over the window size', async () => {
-    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1200 });
-
-    function RailProbe() {
-      const { railMode, toggleRail } = useWorkbench();
-      return React.createElement(
-        'button',
-        { type: 'button', onClick: toggleRail, 'data-testid': 'rail-btn' },
-        railMode,
-      );
-    }
-
-    const mount = () =>
-      render(
-        React.createElement(
-          QueryClientProvider,
-          { client: new QueryClient() },
-          React.createElement(WorkbenchProvider, {
-            disableAutoBootstrap: true,
-            children: React.createElement(RailProbe),
-          }),
-        ),
-      );
-
-    const first = mount();
-    expect(screen.getByTestId('rail-btn').textContent).toBe('expanded');
-
-    // Resizing never changes the rail by itself.
-    await act(async () => {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1000 });
-      window.dispatchEvent(new Event('resize'));
-    });
-    expect(screen.getByTestId('rail-btn').textContent).toBe('expanded');
-
-    // An explicit toggle is persisted and restored on the next start.
-    await act(async () => {
-      screen.getByTestId('rail-btn').click();
-    });
-    expect(screen.getByTestId('rail-btn').textContent).toBe('collapsed');
-    expect(window.localStorage.getItem(RAIL_MODE_STORAGE_KEY)).toBe('collapsed');
-    first.unmount();
-    mount();
-    expect(screen.getByTestId('rail-btn').textContent).toBe('collapsed');
-  });
-
   it('coalesces concurrent refreshBootstrap calls (single-flight) and discards late responses superseded by sequence change', async () => {
     let resolveLoader: ((dto: DesktopBootstrapDto) => void) | null = null;
     const bootstrapLoader = vi.fn(
@@ -496,14 +441,10 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
       resolveLoader!({
         runtime: {
           state: 'READY',
-          tunnelRunning: false,
-          oauthOwnerCodeAvailable: false,
         },
         desktopBaseUrl: 'http://127.0.0.1:49200',
         desktopToken: 'tok-stale-bootstrap',
         publicPort: 49200,
-        domain: 'localhost',
-        authMode: 'LOCAL',
         tradingMcpEnabled: true,
         balancePrivacyMasked: true,
       });

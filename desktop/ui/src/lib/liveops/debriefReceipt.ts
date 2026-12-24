@@ -15,7 +15,7 @@ const SERVER_RECEIPT_FAIL_CLOSED_REASONS = new Set([
  * `(debrief.session_id, debrief.source_digest)` explicitly so another session's receipt can
  * never mask the selected session.
  */
-export function matchesDebriefReceipt(
+function matchesDebriefReceipt(
   debrief: AutomationDailyDebrief,
   receipt: AlexandriaDebriefReceipt | null | undefined,
 ): receipt is AlexandriaDebriefReceipt {

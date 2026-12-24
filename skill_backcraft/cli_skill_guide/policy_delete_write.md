@@ -34,8 +34,7 @@ Side effect: destructive, irreversible.
 
 ## Notes
 
-- Builtin policies are read-only here (`BUILTIN_POLICY`). Policies referenced by runs, paper sessions or
-  LIVE sessions, or by an active job, are blocked.
+- Policies referenced by runs, paper sessions or LIVE sessions, or by an active job, are blocked.
 - Refusals before any work: `INVALID_SELECTION`, `SELECTION_LIMIT`, `DUPLICATE_POLICY_ID`,
   `CONFIRMATION_MISMATCH`, `REQUEST_ID_CONFLICT`. A missing, expired or changed preview is
   reported per item (`PREVIEW_MISSING`, `PREVIEW_EXPIRED`, `SCOPE_CHANGED`, `TOKEN_MISMATCH`) with the

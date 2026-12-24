@@ -6,36 +6,27 @@ use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Command, ExitStatus};
 use std::ptr;
 
-/// Keep the existing monitor and tunnel lifecycle while owning precisely one
-/// waitpid handle for the separately spawned helper.
-pub(crate) enum ManagedChild {
-    Tunnel(Child),
-    Helper(Helper),
-}
+/// Owns precisely one waitpid handle for the separately spawned `backcraft` helper.
+pub(crate) struct ManagedChild(Helper);
 
 impl ManagedChild {
     pub(crate) fn id(&self) -> u32 {
-        match self {
-            Self::Tunnel(child) => child.id(),
-            Self::Helper(helper) => helper.pid.unsigned_abs(),
-        }
+        self.0.pid.unsigned_abs()
     }
 
     pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        match self {
-            Self::Tunnel(child) => child.try_wait(),
-            Self::Helper(helper) => helper.wait(libc::WNOHANG),
-        }
+        self.0.wait(libc::WNOHANG)
+    }
+
+    pub(crate) fn terminate(&mut self) -> io::Result<()> {
+        self.0.signal(libc::SIGTERM)
     }
 
     pub(crate) fn kill(&mut self) -> io::Result<()> {
-        match self {
-            Self::Tunnel(child) => child.kill(),
-            Self::Helper(helper) => helper.signal(libc::SIGKILL),
-        }
+        self.0.signal(libc::SIGKILL)
     }
 }
 
@@ -108,7 +99,7 @@ impl Suspended {
     pub(super) fn resume(self) -> io::Result<(ManagedChild, PipeWriter, PipeReader, PipeReader)> {
         self.helper.signal(libc::SIGCONT)?;
         Ok((
-            ManagedChild::Helper(self.helper),
+            ManagedChild(self.helper),
             self.stdin,
             self.stdout,
             self.stderr,

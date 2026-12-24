@@ -1,6 +1,5 @@
-use super::{NewOAuthRefreshGrantRecord, Store};
+use super::Store;
 use crate::storage::test_support::TempRoot;
-use rusqlite::params;
 
 #[test]
 fn sqlite_enforces_full_synchronous_and_5s_busy_timeout() {
@@ -16,95 +15,6 @@ fn sqlite_enforces_full_synchronous_and_5s_busy_timeout() {
         .expect("query busy_timeout pragma");
     assert_eq!(synchronous, 2, "PRAGMA synchronous must be FULL (2)");
     assert_eq!(busy_timeout, 5_000, "busy_timeout must be 5000 ms");
-    store.close().expect("close store");
-}
-
-#[test]
-fn oauth_startup_downgrade_list_and_revoke_operate_atomically() {
-    let root = TempRoot::new("oauth-grants");
-    let mut store = Store::open(&root.0).expect("open store");
-    let issuer = "https://skybackcraft.store";
-    let now = 1_000_i64;
-    let future = 10_000_i64;
-    for (sha, client_id, scope, exp) in [
-        (
-            "sha-control",
-            "client-a",
-            "mcp trading:read trading:control",
-            future,
-        ),
-        ("sha-read", "client-b", "mcp trading:read", future),
-        ("sha-research", "client-c", "mcp", future),
-        (
-            "sha-expired",
-            "client-d",
-            "mcp trading:read trading:control",
-            now - 1,
-        ),
-    ] {
-        store
-            .store_oauth_refresh_grant(
-                &NewOAuthRefreshGrantRecord {
-                    issuer: issuer.into(),
-                    token_sha256: sha.into(),
-                    client_id: client_id.into(),
-                    resource: "https://skybackcraft.store/mcp".into(),
-                    scope: scope.into(),
-                    expires_at_epoch_secs: exp,
-                },
-                now,
-                64,
-            )
-            .expect("seed refresh grant");
-    }
-    // Re-insert an expired row directly to verify startup downgrade prunes expired rows too.
-    store
-        .connection
-        .execute(
-            "INSERT INTO oauth_refresh_grants(issuer, token_sha256, client_id, resource, scope, expires_at_epoch_secs) \
-             VALUES (?1, 'sha-expired-2', 'client-d', 'https://skybackcraft.store/mcp', 'mcp trading:read trading:control', ?2)",
-            params![issuer, now - 5],
-        )
-        .expect("insert expired row");
-
-    let downgraded = store
-        .downgrade_oauth_control_grants_on_startup(issuer, now)
-        .expect("downgrade control grants");
-    assert_eq!(downgraded, 1);
-
-    let summaries = store
-        .list_oauth_refresh_grant_summaries(issuer, now)
-        .expect("list summaries");
-    assert_eq!(summaries.len(), 3);
-    assert_eq!(summaries[0].client_id, "client-a");
-    assert_eq!(summaries[0].scopes, vec!["mcp trading:read".to_owned()]);
-    assert_eq!(summaries[1].client_id, "client-b");
-    assert_eq!(summaries[1].scopes, vec!["mcp trading:read".to_owned()]);
-    assert_eq!(summaries[2].client_id, "client-c");
-    assert_eq!(summaries[2].scopes, vec!["mcp".to_owned()]);
-
-    let revoked_one = store
-        .revoke_oauth_refresh_grants(issuer, Some("client-a"))
-        .expect("revoke one client");
-    assert_eq!(revoked_one, 1);
-    assert_eq!(
-        store
-            .list_oauth_refresh_grant_summaries(issuer, now)
-            .expect("list after single revoke")
-            .len(),
-        2
-    );
-
-    let revoked_all = store
-        .revoke_oauth_refresh_grants(issuer, None)
-        .expect("revoke all clients");
-    assert_eq!(revoked_all, 2);
-    assert!(
-        store
-            .list_oauth_refresh_grant_summaries(issuer, now)
-            .expect("list after full revoke")
-            .is_empty()
-    );
     store.close().expect("close store");
 }
 
@@ -219,7 +129,6 @@ fn run_chart_bundle_and_section_records_match_fixture_on_detail_and_sealed_paths
                     &backcraft_research::research::causal_input_digest(
                         &expected.plan,
                         &expected.datasets,
-                        expected.evidence.as_ref(),
                     )
                     .expect("fixture causal digest"),
                 )

@@ -5,6 +5,7 @@ import type { McpDesktopClient } from '@/lib/api';
 import type { AutomationSessionView, PortfolioModeOverview, PortfolioOverview } from '@/lib/contracts';
 import { WorkbenchProvider, useWorkbench } from '@/state/workbench';
 import { NowHero, type LiveHeroData } from './NowHero';
+import { NowWorkspace } from './NowWorkspace';
 
 const metric = { value: null, unit: 'RATIO', unavailable_reason: 'NO_CLOSED_EPISODES' };
 const book = (over: Partial<PortfolioModeOverview> = {}): PortfolioModeOverview => ({
@@ -160,10 +161,43 @@ describe('홈 money area: one section per mode', () => {
     vi.setSystemTime(new Date('2026-12-16T16:00:00Z')); // 01:00 KST, 12-17
     focusManager.setFocused(false);
     focusManager.setFocused(true);
-    await waitFor(() => expect(screen.getByText(/새로 읽지 못해/)).toBeInTheDocument(), { timeout: 4000 });
+    await waitFor(() => expect(screen.getByText(/새로 읽지 못했습니다 · 갱신한 지/)).toBeInTheDocument(), { timeout: 4000 });
     // The held answer has no entry for the real today: no figure, and no claim about today either way.
     await waitFor(() => expect(screen.getByTestId('now-figure')).toHaveTextContent('—'), { timeout: 4000 });
     expect(screen.getByTestId('now-figure')).not.toHaveTextContent('86');
     expect(screen.getByRole('region', { name: '모의투자 손익' })).not.toHaveTextContent('오늘 기록이 아직 없습니다');
+  });
+});
+
+describe('홈: stale account sources', () => {
+  it('names the price feed and quotes its age when only it is stale', async () => {
+    const at = (secondsAgo: number) => new Date(Date.now() - secondsAgo * 1000).toISOString();
+    const session = live('run-1', 'RUNNING', 'KRW-BTC', at(3600));
+    const client = {
+      getBaseUrl: () => 'http://127.0.0.1:1',
+      getToken: () => 'a'.repeat(64),
+      automationSessionList: async () => ({ items: [session], returned_count: 1, total_count: 1 }),
+      fetchLiveOpsBundle: async () => ({
+        roster: [],
+        fills: [],
+        live_status: null,
+        active_session: {
+          session_id: 'run-1',
+          account_risk: {
+            balance: { freshness: 'FRESH', received_at_utc: at(2) },
+            feed: { freshness: 'STALE', received_at_utc: at(630) },
+          },
+        },
+      }),
+    } as unknown as McpDesktopClient;
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <WorkbenchProvider initialClient={client} initialTransportMode="TAURI_CONNECTED" initialWorkspace="now" disableAutoBootstrap>
+          <NowWorkspace />
+        </WorkbenchProvider>
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId('now-mode')).toHaveTextContent('시세를 갱신한 지 10분'));
+    expect(screen.getByTestId('now-mode')).not.toHaveTextContent('계좌 잔고를');
   });
 });

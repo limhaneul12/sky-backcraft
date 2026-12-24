@@ -14,8 +14,6 @@ use std::future::IntoFuture as _;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protected-resource";
-
 /// The `initialize` result (server info, protocol version, capabilities,
 /// instructions) and the tool list with schemas of every exposure.
 /// Re-pinned for the binary rename: the only change was 35 mentions of
@@ -102,7 +100,31 @@ const METADATA_URL: &str = "https://skybackcraft.store/.well-known/oauth-protect
 /// Re-pinned for the same rule: `job_control`, `paper_review_query` and
 /// `decision_analysis_query` serve the schema of the type they parse (`JobControl`,
 /// `PaperReviewQuery`, `DecisionAnalysisQuery`); accepted requests are unchanged.
-const MCP_SURFACE_DIGEST: &str = "5fa9d5a0f04e31b3bc1cbe1e0bc599fdc93f697c0e61dff3ddcfc98c4fd2755b";
+/// Re-pinned for the 2026-12-22 dependency upgrade: the only change is rmcp's self-reported
+/// `serverInfo.version` (3.4.1 to 3.16.0).
+/// Re-pinned for 2026-12-22: the server now reports its own identity (`serverInfo` `sky-backcraft`
+/// and the binary's version instead of `rmcp` 3.16.0), so library upgrades no longer move the pin;
+/// nothing else changed.
+/// Re-pinned for Phase 1 local loopback diet: replaced `McpExposure::OAuth` and OAuth
+/// `securitySchemes` metadata with `McpExposure::Trading` (`local_bearer`), updated `live_order_control`
+/// description to reflect Desktop-only `enable`, and refreshed instructions/descriptions to drop OAuth wording.
+/// Re-pinned for Phase 2 standalone quant & live safety upgrades: added CLI/Desktop
+/// `market_screener_query` (CLI-only tool count 31 -> 32); extended `policy_write` with
+/// multi-series indicators (`open`/`high`/`low`/`close`/`volume`/`quote_turnover`), `vwap(window)`,
+/// expanded AST/indicator/rule/state/window limits, and custom `RULES` `preflight`/`sweep` via
+/// `rules_template`; extended `paper_session_write` with optional `orderbook_execution` and
+/// `"upbit-krw-spot-realistic"` preset; extended `automation_session_write` with optional
+/// ratcheted protection fields (`trailing_stop_bps`, `breakeven_trigger_bps`, `breakeven_offset_bps`)
+/// and additive `tactical_order` action.
+/// Re-pinned for M1 autonomous money boundaries: added `rejected_adoption_requests` action to
+/// `automation_session_query`, added `DESKTOP_APPROVAL_REQUIRED` refusal code, and updated
+/// `automation_session_query`, `automation_adoption_write`, and `automation_capital_write`
+/// descriptions to document non-Desktop LIVE money caps (`100,000` KRW capital / `20,000` KRW loss
+/// / account-cap tightening-only).
+/// Re-pinned for built-in strategy retirement, retired research-evidence/OAuth/derivation table
+/// cleanup (v36), Group A schema cleanup (`OrderLimit`, `EvidenceSnapshot`, `vacuumed`, legacy
+/// paging aliases), and `PolicyConditionScope::BuiltinStrategy` removal.
+const MCP_SURFACE_DIGEST: &str = "4ca2c7b3df6567da984f056e3af3bd1db3248aae4323c776cc3a15bf354772e8";
 
 /// Method and path of every desktop API route, with the status the route and
 /// the other method answer to a request without a valid body.
@@ -117,8 +139,10 @@ const MCP_SURFACE_DIGEST: &str = "5fa9d5a0f04e31b3bc1cbe1e0bc599fdc93f697c0e61df
 /// read only, no gate attestation, not an MCP tool.
 /// Re-pinned for `POST /desktop/ui/pnl-waveform` (`400` on invalid payload, `405` on `GET`);
 /// read only, no gate attestation, not an MCP tool.
+/// Re-pinned for Phase 1 local loopback diet: removed `GET /desktop/ui/oauth-grants` and
+/// `POST /desktop/ui/oauth-revoke`.
 const DESKTOP_ROUTES_DIGEST: &str =
-    "da3757a4c749d5dabdc0494e3e32f2cf6c7783c6a881228429e2ee6839573eb4";
+    "a7ee0b6ec62e6f38e24c1cad5d0270641bb9737a5cbdc2413070beec0d04f3ab";
 
 struct Root(std::path::PathBuf);
 
@@ -165,10 +189,10 @@ async fn mcp_initialize_and_tool_lists_are_pinned() -> TestResult {
         ("local", build(McpExposure::Local, disabled)),
         ("cli", build(McpExposure::Cli, disabled)),
         ("desktop", build(McpExposure::Desktop, disabled)),
-        ("oauth", build(McpExposure::OAuth, disabled)),
+        ("trading_disabled", build(McpExposure::Trading, disabled)),
         (
-            "oauth_trading",
-            build(McpExposure::OAuth, disabled).with_remote_trading_oauth(METADATA_URL.to_owned()),
+            "trading",
+            build(McpExposure::Trading, disabled).with_local_trading(),
         ),
     ];
     let mut surface = Vec::new();
@@ -192,8 +216,6 @@ async fn mcp_initialize_and_tool_lists_are_pinned() -> TestResult {
 #[tokio::test]
 async fn desktop_api_route_table_is_pinned() -> TestResult {
     const ROUTES: &[(&str, &str)] = &[
-        ("GET", "/desktop/ui/oauth-grants"),
-        ("POST", "/desktop/ui/oauth-revoke"),
         ("POST", "/desktop/ui/run-chart-bundle"),
         ("POST", "/desktop/ui/run-ledger-csv"),
         ("POST", "/desktop/ui/policy-detail"),
@@ -219,7 +241,7 @@ async fn desktop_api_route_table_is_pinned() -> TestResult {
     let address = listener.local_addr()?;
     let stop = tokio_util::sync::CancellationToken::new();
     let server = tokio::spawn(
-        axum::serve(listener, super::desktop_api::router(owner.handle(), None))
+        axum::serve(listener, super::desktop_api::router(owner.handle()))
             .with_graceful_shutdown(stop.clone().cancelled_owned())
             .into_future(),
     );

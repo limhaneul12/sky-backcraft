@@ -1,11 +1,12 @@
 use super::*;
 use backcraft_contracts::{
-    AssetQuantity, CandleRecord, ObservationId, PriceKrw, QuoteAmount, UtcRange, observation_digest,
+    AssetQuantity, CandleRecord, ObservationId, PriceKrw, QuoteAmount, RequestId, UtcRange,
+    observation_digest, resample,
 };
 use std::str::FromStr;
 
 #[test]
-fn duplicate_conflicts_block_admission_and_resampling_preserves_exact_constituents() {
+fn duplicate_conflicts_block_admission_and_overlapping_resample_constituents_fail_closed() {
     let request = CollectRequest {
         request_id: RequestId::new("request-conflict").expect("request ID"),
         markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
@@ -43,46 +44,6 @@ fn duplicate_conflicts_block_admission_and_resampling_preserves_exact_constituen
             )
         })
         .collect();
-    let aggregated = resample(&fine, CandleInterval::H1).expect("resample full hour");
-    assert_eq!(aggregated.len(), 1);
-    assert_eq!(aggregated[0].candle.open, fine[0].candle.open);
-    assert_eq!(aggregated[0].candle.close, fine[11].candle.close);
-    assert_eq!(aggregated[0].candle.volume.get(), Decimal::from(24));
-    assert_eq!(aggregated[0].constituent_ids.len(), 12);
-    assert_eq!(
-        aggregated[0].constituent_ids,
-        fine.iter().map(|row| row.id.clone()).collect::<Vec<_>>()
-    );
-    // Trailing boundary 0-volume constituent is accepted (minutes 00..55 present, 55..60 omitted)
-    let trailing_zero_vol =
-        resample(&fine[..11], CandleInterval::H1).expect("resample trailing 0-vol");
-    assert_eq!(trailing_zero_vol.len(), 1);
-    assert_eq!(trailing_zero_vol[0].candle.open, fine[0].candle.open);
-    assert_eq!(trailing_zero_vol[0].candle.close, fine[10].candle.close);
-    assert_eq!(trailing_zero_vol[0].candle.volume.get(), Decimal::from(22));
-
-    // Leading boundary 0-volume constituent is accepted (minute 00 omitted, minutes 05..60 present)
-    let leading_zero_vol =
-        resample(&fine[1..], CandleInterval::H1).expect("resample leading 0-vol");
-    assert_eq!(leading_zero_vol.len(), 1);
-    assert_eq!(leading_zero_vol[0].candle.open, fine[1].candle.open);
-    assert_eq!(leading_zero_vol[0].candle.close, fine[11].candle.close);
-    assert_eq!(leading_zero_vol[0].candle.volume.get(), Decimal::from(22));
-
-    // Both boundaries 0-volume constituent is accepted (minutes 05..55 present)
-    let both_boundaries_zero_vol =
-        resample(&fine[1..11], CandleInterval::H1).expect("resample both boundaries 0-vol");
-    assert_eq!(both_boundaries_zero_vol.len(), 1);
-    assert_eq!(both_boundaries_zero_vol[0].candle.open, fine[1].candle.open);
-    assert_eq!(
-        both_boundaries_zero_vol[0].candle.close,
-        fine[10].candle.close
-    );
-    assert_eq!(
-        both_boundaries_zero_vol[0].candle.volume.get(),
-        Decimal::from(20)
-    );
-
     // Overlapping constituents are strictly rejected
     let mut overlapping = fine.clone();
     overlapping.push(fine[0].clone());

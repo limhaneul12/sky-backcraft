@@ -7,13 +7,18 @@
     reason = "fixture builders fail loudly; built only for tests or the test-support feature"
 )]
 
+use backcraft_contracts::policy::{
+    BoolExpr, CompareOp, FrozenPolicyRevision, NumericExpr, PolicyDefinition, PolicyIndicator,
+    PolicyIndicatorKind, PolicyOrigin, PolicyProgram, PolicyRevisionRef, PolicyRule,
+    PolicySignalExpiry, PolicyTarget, RulesProgram,
+};
 use backcraft_contracts::{
     AdmissionStatus, AssetQuantity, BasisPoints, CandleInterval, CandleObservation, CandleRecord,
     CollectRequest, ContentHash, CostPolicy, DatasetId, DatasetManifest, DatasetSnapshot,
-    DatasetStatus, EvidenceUnavailablePolicy, ExecutionPolicy, MarketDataOrigin, MarketId,
-    MarketRuleSnapshot, ModelAdmission, ModelId, PitPolicy, PlanId, PriceKrw, QuoteAmount,
+    DatasetStatus, ExecutionPolicy, MarketDataOrigin, MarketId, MarketRuleSnapshot, ModelAdmission,
+    ModelId, POLICY_SCHEMA_VERSION, PlanId, PolicyId, PolicyRevisionId, PriceKrw, QuoteAmount,
     ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId, RunId, SCHEMA_VERSION,
-    StrategyKind, StrategySpec, TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
+    StrategyKind, TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
 };
 use rust_decimal::Decimal;
 
@@ -69,6 +74,213 @@ pub fn rules(min_notional: &str, quantity_step: &str, tick: &str) -> MarketRuleS
     }
 }
 
+pub fn always_long_policy(seed: &str) -> FrozenPolicyRevision {
+    let definition = PolicyDefinition {
+        schema_version: POLICY_SCHEMA_VERSION.into(),
+        name: format!("always_long_{seed}"),
+        description: "SYNTHETIC_TEST_ONLY".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![PolicyIndicator {
+                    id: "close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: None,
+                    source_market: None,
+                }],
+                states: Vec::new(),
+                rules: vec![PolicyRule {
+                    id: "always_long".into(),
+                    condition: BoolExpr::Compare {
+                        comparison: CompareOp::Gt,
+                        left: NumericExpr::Indicator { id: "close".into() },
+                        right: NumericExpr::Constant { value: 0.0 },
+                    },
+                    target: PolicyTarget::Weight {
+                        value: NumericExpr::Constant { value: 1.0 },
+                    },
+                }],
+                fallback: PolicyTarget::Weight {
+                    value: NumericExpr::Constant { value: 0.0 },
+                },
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
+        },
+    };
+    let digest = ContentHash::of_value(&definition).expect("definition digest");
+    FrozenPolicyRevision {
+        reference: PolicyRevisionRef {
+            policy_id: PolicyId::new(format!("policy-{seed}")).expect("policy id"),
+            revision_id: PolicyRevisionId::new(format!("revision-{seed}")).expect("revision id"),
+            definition_digest: digest,
+        },
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition,
+    }
+}
+
+pub fn ema_vol_rules_policy(
+    ema_length: usize,
+    vol_length: usize,
+    seed: &str,
+) -> FrozenPolicyRevision {
+    let definition = PolicyDefinition {
+        schema_version: POLICY_SCHEMA_VERSION.into(),
+        name: format!("ema_vol_{seed}"),
+        description: "SYNTHETIC_TEST_ONLY".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![
+                    PolicyIndicator {
+                        id: "close".into(),
+                        indicator: PolicyIndicatorKind::Close,
+                        source_interval: None,
+                        source_market: None,
+                    },
+                    PolicyIndicator {
+                        id: "ema".into(),
+                        indicator: PolicyIndicatorKind::Ema {
+                            window: ema_length,
+                            series: backcraft_contracts::PolicySeries::Close,
+                        },
+                        source_interval: None,
+                        source_market: None,
+                    },
+                    PolicyIndicator {
+                        id: "vol".into(),
+                        indicator: PolicyIndicatorKind::SampleVol {
+                            window: vol_length,
+                            series: backcraft_contracts::PolicySeries::Close,
+                        },
+                        source_interval: None,
+                        source_market: None,
+                    },
+                ],
+                states: Vec::new(),
+                rules: vec![PolicyRule {
+                    id: "above_ema".into(),
+                    condition: BoolExpr::Compare {
+                        comparison: CompareOp::Gt,
+                        left: NumericExpr::Indicator { id: "close".into() },
+                        right: NumericExpr::Indicator { id: "ema".into() },
+                    },
+                    target: PolicyTarget::Weight {
+                        value: NumericExpr::Constant { value: 1.0 },
+                    },
+                }],
+                fallback: PolicyTarget::Weight {
+                    value: NumericExpr::Constant { value: 0.0 },
+                },
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
+        },
+    };
+    let digest = ContentHash::of_value(&definition).expect("definition digest");
+    FrozenPolicyRevision {
+        reference: PolicyRevisionRef {
+            policy_id: PolicyId::new(format!("policy-{seed}")).expect("policy id"),
+            revision_id: PolicyRevisionId::new(format!("revision-{seed}")).expect("revision id"),
+            definition_digest: digest,
+        },
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition,
+    }
+}
+
+pub fn donchian_rules_policy(
+    entry_window: usize,
+    exit_window: usize,
+    seed: &str,
+) -> FrozenPolicyRevision {
+    let definition = PolicyDefinition {
+        schema_version: POLICY_SCHEMA_VERSION.into(),
+        name: format!("donchian_{seed}"),
+        description: "SYNTHETIC_TEST_ONLY".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![
+                    PolicyIndicator {
+                        id: "close".into(),
+                        indicator: PolicyIndicatorKind::Close,
+                        source_interval: None,
+                        source_market: None,
+                    },
+                    PolicyIndicator {
+                        id: "entry_high".into(),
+                        indicator: PolicyIndicatorKind::PriorHigh {
+                            window: entry_window,
+                            series: backcraft_contracts::PolicySeries::High,
+                        },
+                        source_interval: None,
+                        source_market: None,
+                    },
+                    PolicyIndicator {
+                        id: "exit_low".into(),
+                        indicator: PolicyIndicatorKind::PriorLow {
+                            window: exit_window,
+                            series: backcraft_contracts::PolicySeries::Low,
+                        },
+                        source_interval: None,
+                        source_market: None,
+                    },
+                ],
+                states: Vec::new(),
+                rules: vec![
+                    PolicyRule {
+                        id: "enter_breakout".into(),
+                        condition: BoolExpr::Compare {
+                            comparison: CompareOp::Gt,
+                            left: NumericExpr::Indicator { id: "close".into() },
+                            right: NumericExpr::Indicator {
+                                id: "entry_high".into(),
+                            },
+                        },
+                        target: PolicyTarget::Weight {
+                            value: NumericExpr::Constant { value: 1.0 },
+                        },
+                    },
+                    PolicyRule {
+                        id: "exit_breakdown".into(),
+                        condition: BoolExpr::Compare {
+                            comparison: CompareOp::Lt,
+                            left: NumericExpr::Indicator { id: "close".into() },
+                            right: NumericExpr::Indicator {
+                                id: "exit_low".into(),
+                            },
+                        },
+                        target: PolicyTarget::Weight {
+                            value: NumericExpr::Constant { value: 0.0 },
+                        },
+                    },
+                ],
+                fallback: PolicyTarget::Hold,
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
+        },
+    };
+    let digest = ContentHash::of_value(&definition).expect("definition digest");
+    FrozenPolicyRevision {
+        reference: PolicyRevisionRef {
+            policy_id: PolicyId::new(format!("policy-{seed}")).expect("policy id"),
+            revision_id: PolicyRevisionId::new(format!("revision-{seed}")).expect("revision id"),
+            definition_digest: digest,
+        },
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition,
+    }
+}
+
 pub fn buy_and_hold_fixture() -> (
     ResolvedPlan,
     DatasetSnapshot,
@@ -114,24 +326,24 @@ pub fn buy_and_hold_fixture() -> (
         },
         observations,
     };
+    let policy = always_long_policy("bh");
     let model_id = ModelId::new("model-bh").expect("fixture model id");
     let admission = ModelAdmission {
         model_id: model_id.clone(),
         market: market.clone(),
-        strategy: StrategyKind::BuyAndHold,
-        policy_ref: None,
+        strategy: StrategyKind::Other,
+        policy_ref: Some(policy.reference.clone()),
         status: AdmissionStatus::Eligible,
         reasons: Vec::new(),
     };
     let plan = ResolvedPlan {
         id: PlanId::new("plan-bh").expect("fixture plan id"),
         spec: backcraft_contracts::ExperimentSpec {
-            schema_version: SCHEMA_VERSION.into(),
+            schema_version: "2.0".into(),
             dataset_ids: vec![dataset_id.clone()],
             markets: vec![market],
             range,
-            strategies: vec![StrategySpec::BuyAndHold],
-            policy_selections: Vec::new(),
+            policy_selections: vec![policy.reference.clone()],
             causal_execution: None,
             capital_mode: None,
             decision_interval: CandleInterval::H1,
@@ -146,9 +358,6 @@ pub fn buy_and_hold_fixture() -> (
             market_rules: rules("1", "0.1", "1"),
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::MarkToMarket,
-            evidence_snapshot_id: None,
-            pit_policy: PitPolicy::StrictPit,
-            evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -159,9 +368,8 @@ pub fn buy_and_hold_fixture() -> (
         config_digest: ContentHash::of_bytes(b"fixture-config"),
         input_digest: ContentHash::of_bytes(b"fixture-input"),
         dataset_digests: vec![(dataset_id, semantic_digest)],
-        evidence_digest: None,
         admissions: vec![admission.clone()],
-        policy_revisions: Vec::new(),
+        policy_revisions: vec![policy],
         warnings: Vec::new(),
         estimated_events: 32,
     };

@@ -13,7 +13,6 @@ import { deriveQueryStatus, QueryState } from '@/components/ui/QueryState';
 import {
   buildRunEvidencePayload,
   fetchPoliciesOverviewWithFallback,
-  fetchRunChartBundleWithFallback,
   type LedgerSection,
 } from './strategy/strategyWorkspaceModel';
 import { PolicyCatalogRail } from './strategy/PolicyCatalogRail';
@@ -126,12 +125,12 @@ export function StrategyBacktestWorkspace() {
     ],
     queryFn: ({ signal }) =>
       client && activeRunId
-        ? fetchRunChartBundleWithFallback(
-            client,
+        ? client.fetchRunChartBundle(
             {
               run_id: activeRunId,
               model_id: selectedModelId,
               preferred_policy_id: effectivePreferredPolicyId,
+              max_points: 600,
             },
             signal,
           )

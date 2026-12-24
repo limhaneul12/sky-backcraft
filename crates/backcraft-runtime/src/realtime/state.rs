@@ -10,6 +10,7 @@ use crate::contracts::{
 };
 
 use super::parser::ValidatedCandleFrame;
+use super::same_economic_candle;
 use super::subscription::PublicMarketSubscription;
 
 const MAX_PENDING_CANDIDATES_PER_SUBSCRIPTION: usize = 2;
@@ -546,7 +547,7 @@ impl FeedCache {
                 ));
             }
             let economics_changed = observation.content_digest != pinned.content_digest;
-            if !economics_changed && !same_candle_economics(&observation.candle, &pinned.candle) {
+            if !economics_changed && !same_economic_candle(&observation.candle, &pinned.candle) {
                 return Err(LabError::DataCorrupt(
                     "REST snapshot digest disagrees with accepted candle economics".into(),
                 ));
@@ -1120,7 +1121,7 @@ impl FeedCache {
                 && !observations
                     .iter()
                     .find(|row| row.candle.open_time_utc == previous.candle.open_time_utc)
-                    .is_some_and(|row| same_candle_economics(&previous.candle, &row.candle))
+                    .is_some_and(|row| same_economic_candle(&previous.candle, &row.candle))
         }) {
             return false;
         }
@@ -1155,7 +1156,7 @@ impl FeedCache {
         if !observations
             .iter()
             .find(|rest| rest.candle.open_time_utc == confirmed_open_time)
-            .is_some_and(|rest| same_candle_economics(&latest_confirmed.candle, &rest.candle))
+            .is_some_and(|rest| same_economic_candle(&latest_confirmed.candle, &rest.candle))
         {
             return false;
         }
@@ -1170,7 +1171,7 @@ impl FeedCache {
             observations
                 .iter()
                 .find(|rest| rest.candle.open_time_utc == open_time)
-                .is_some_and(|rest| same_candle_economics(&confirmed.candle, &rest.candle))
+                .is_some_and(|rest| same_economic_candle(&confirmed.candle, &rest.candle))
         })
     }
 
@@ -1391,7 +1392,7 @@ impl FeedCache {
             current.transport.connection_epoch != candidate.transport.connection_epoch
                 || (current.frame.candle.open_time_utc == candidate.frame.candle.open_time_utc
                     && current.transport.message_sequence > candidate.transport.message_sequence
-                    && !same_candle_economics(&current.frame.candle, &candidate.frame.candle))
+                    && !same_economic_candle(&current.frame.candle, &candidate.frame.candle))
         }) {
             cache.recovery_required = true;
             cache.reconciled = false;
@@ -1782,15 +1783,6 @@ fn is_monotonic_candle_update(
         && incoming.low <= prior.low
         && incoming.volume.get() >= prior.volume.get()
         && incoming.quote_turnover.get() >= prior.quote_turnover.get()
-}
-
-fn same_candle_economics(
-    left: &crate::contracts::CandleRecord,
-    right: &crate::contracts::CandleRecord,
-) -> bool {
-    let mut left = left.clone();
-    left.completed = right.completed;
-    left == *right
 }
 
 const fn confirms_subscription(kind: super::parser::CandleStreamKind) -> bool {

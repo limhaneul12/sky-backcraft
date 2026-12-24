@@ -3,7 +3,7 @@
 //!
 //! Every event names its target explicitly, so the `target` field of the JSON
 //! log lines stays the same whichever crate the code lives in. The values are
-//! `backcraft::` and the module path; `self_naming_tests` pins them.
+//! `backcraft::` and the module path.
 
 pub(crate) const JOBS: &str = "backcraft::jobs";
 pub(crate) const AUTOMATION_SERVICE: &str = "backcraft::jobs::automation_service";

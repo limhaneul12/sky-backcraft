@@ -1,4 +1,4 @@
-import type { ContentHash, DecimalString, StrategyKind, UtcTimestamp } from './common';
+import type { ContentHash, DecimalString, UtcTimestamp } from './common';
 import type { CompareOp, PolicyConditionRole, PolicyRevisionRef, PositionState } from './policy';
 
 export type PolicyConditionReason =
@@ -22,8 +22,7 @@ export type PolicyConditionScope =
   | { kind: 'RULE_CONDITION'; rule_id: string }
   | { kind: 'STATE_TRANSITION'; state_id: string }
   | { kind: 'RULE_TARGET'; rule_id: string }
-  | { kind: 'FALLBACK_TARGET' }
-  | { kind: 'BUILTIN_STRATEGY'; strategy: StrategyKind };
+  | { kind: 'FALLBACK_TARGET' };
 
 export interface PolicyOperandPair {
   left: number;

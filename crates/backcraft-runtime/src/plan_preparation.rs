@@ -1,10 +1,10 @@
-//! Plan preparation against stored inputs: load and verify the frozen datasets,
-//! evidence and policy revisions through the database owner, resolve the plan
-//! with the pure planner and save it.
+//! Plan preparation against stored inputs: load and verify the frozen datasets
+//! and policy revisions through the database owner, resolve the plan with the
+//! pure planner and save it.
 
 use crate::contracts::{
-    ContentHash, DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, LabError, PlanRequest,
-    ResolvedPlan, dataset_digests, dataset_id,
+    ContentHash, DatasetSnapshot, ExperimentSpec, LabError, PlanRequest, ResolvedPlan,
+    dataset_digests, dataset_id,
 };
 use backcraft_research::planning::resolve_with_policies;
 use backcraft_storage::storage::owner::DatabaseHandle;
@@ -36,7 +36,7 @@ pub(crate) async fn prepare_with_causal_digest(
     request: PlanRequest,
 ) -> Result<(ResolvedPlan, ContentHash), LabError> {
     request.spec.validate()?;
-    let (datasets, evidence) = load_inputs(database, &request.spec).await?;
+    let datasets = load_inputs(database, &request.spec).await?;
     let references = request.spec.policy_selections.clone();
     let policies = database
         .call("load_policy_selections", move |store| {
@@ -51,9 +51,8 @@ pub(crate) async fn prepare_with_causal_digest(
                 .collect::<Result<Vec<_>, LabError>>()
         })
         .await?;
-    let plan = resolve_with_policies(&request.spec, &datasets, evidence.as_ref(), &policies)?;
-    let causal_digest =
-        backcraft_research::research::causal_input_digest(&plan, &datasets, evidence.as_ref())?;
+    let plan = resolve_with_policies(&request.spec, &datasets, &policies)?;
+    let causal_digest = backcraft_research::research::causal_input_digest(&plan, &datasets)?;
     let saved = plan.clone();
     database
         .call("save_plan", move |store| store.save_plan(&request, &saved))
@@ -61,15 +60,14 @@ pub(crate) async fn prepare_with_causal_digest(
     Ok((plan, causal_digest))
 }
 
-/// Load immutable datasets and evidence, verifying bytes and economic identities.
+/// Load immutable datasets, verifying bytes and economic identities.
 /// # Errors
 /// Returns invalid-input, corrupt-data or persistence errors.
 pub async fn load_inputs(
     database: &DatabaseHandle,
     spec: &ExperimentSpec,
-) -> Result<(Vec<DatasetSnapshot>, Option<EvidenceSnapshot>), LabError> {
+) -> Result<Vec<DatasetSnapshot>, LabError> {
     let ids = spec.dataset_ids.clone();
-    let evidence_id = spec.evidence_snapshot_id.clone();
     database
         .call("load_frozen_inputs", move |store| {
             let mut datasets = Vec::with_capacity(ids.len());
@@ -91,14 +89,7 @@ pub async fn load_inputs(
                 }
                 datasets.push(dataset);
             }
-            let evidence = evidence_id
-                .map(|id| {
-                    store.load_evidence_snapshot(&id)?.ok_or_else(|| {
-                        LabError::InvalidConfig(format!("unknown evidence snapshot {id}"))
-                    })
-                })
-                .transpose()?;
-            Ok((datasets, evidence))
+            Ok(datasets)
         })
         .await
 }

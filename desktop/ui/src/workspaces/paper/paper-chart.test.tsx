@@ -21,7 +21,7 @@ const trades = { recent_trades: [{ sequential_id: 1, trade_at_utc: new Date(Date
 describe('useLastTradePrice', () => {
   it('draws no price for a session that is not running, even when the order book already cached one', () => {
     const queryClient = new QueryClient();
-    queryClient.setQueryData(['market-microstructure', 'http://x', 'KRW-BTC', 15, null], trades);
+    queryClient.setQueryData(['market-microstructure', 'http://x', 'KRW-BTC', 15], trades);
     workbench.client = { getBaseUrl: () => 'http://x', fetchMarketMicrostructure: vi.fn() } as unknown as McpDesktopClient;
     const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
     expect(renderHook(() => useLastTradePrice('KRW-BTC', false), { wrapper }).result.current.price).toBeNull();
@@ -32,7 +32,7 @@ describe('useLastTradePrice', () => {
     const fetchMarketMicrostructure = vi.fn().mockRejectedValue(new Error('down'));
     workbench.client = { getBaseUrl: () => 'http://y', fetchMarketMicrostructure } as unknown as McpDesktopClient;
     const queryClient = new QueryClient();
-    queryClient.setQueryData(['market-microstructure', 'http://y', 'KRW-BTC', 15, null], trades);
+    queryClient.setQueryData(['market-microstructure', 'http://y', 'KRW-BTC', 15], trades);
     const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
     const { result } = renderHook(() => useLastTradePrice('KRW-BTC', true, 60_000), { wrapper });
     await waitFor(() => expect(result.current.price).toBe('100'));

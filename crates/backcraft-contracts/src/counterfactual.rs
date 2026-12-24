@@ -2,16 +2,15 @@
 
 use super::{
     AccountState, AssetQuantity, BasisPoints, CandleInterval, CapitalMode, ContentHash,
-    EvidenceSnapshot, ExecutionPolicy, FillId, FrozenPolicyRevision, LabError, MarketRuleSnapshot,
-    OrderId, PaperNullReason, PaperSessionEvent, PaperSessionId, PaperSessionStartRequest,
-    PitPolicy, PolicyRevisionRef, PositionState, PriceKrw, QuoteAmount, ReasonCode, Side, SignalId,
-    SignedAmount, UtcTimestamp, Weight,
+    ExecutionPolicy, FillId, FrozenPolicyRevision, LabError, MarketRuleSnapshot, OrderId,
+    PaperSessionEvent, PaperSessionId, PaperSessionStartRequest, PolicyRevisionRef, PositionState,
+    PriceKrw, QuoteAmount, ReasonCode, Side, SignalId, SignedAmount, UtcTimestamp, Weight,
 };
 use crate::{CandleObservation, CostPolicy, PortfolioRiskPolicy};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const COUNTERFACTUAL_CONTRACT_VERSION: &str = "1.0";
+pub const COUNTERFACTUAL_CONTRACT_VERSION: &str = "2.0";
 pub const MAX_COUNTERFACTUAL_CANDIDATES: usize = 32;
 pub const MAX_COUNTERFACTUAL_VARIANTS: usize = 8;
 pub const MAX_COUNTERFACTUAL_BARS_PER_CANDIDATE: usize = 4_096;
@@ -37,19 +36,8 @@ pub enum CounterfactualCandidateRole {
     EntryOpportunity,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(
-    tag = "availability",
-    rename_all = "SCREAMING_SNAKE_CASE",
-    deny_unknown_fields
-)]
-pub enum CounterfactualEvidenceInput {
-    Snapshot { snapshot: EvidenceSnapshot },
-    Unavailable { reason: PaperNullReason },
-}
-
 /// One saved paper event and signal, with the exact session configuration and
-/// explicit market/evidence bars needed for a caller-declared scenario.
+/// explicit market bars needed for a caller-declared scenario.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CounterfactualCandidateInput {
@@ -62,7 +50,6 @@ pub struct CounterfactualCandidateInput {
     /// is validated independently; the vector includes the source event candle,
     /// decision prefix, fixed exit and declared post-exit valuation horizon.
     pub bars: Vec<CandleObservation>,
-    pub evidence: CounterfactualEvidenceInput,
 }
 
 /// A fixed exit after N completed decision bars, followed by an explicitly
@@ -92,7 +79,6 @@ pub struct CounterfactualVariant {
     pub execution_resolution: CandleInterval,
     pub latency_ms: u64,
     pub market_rules: MarketRuleSnapshot,
-    pub pit_policy: PitPolicy,
     pub exit: CounterfactualFixedExit,
 }
 
@@ -164,7 +150,6 @@ pub struct CounterfactualCandidateIdentity {
     pub source_state_after: PositionState,
     pub source_decision_bar_id: super::ObservationId,
     pub source_state_mark_digest: ContentHash,
-    pub evidence_digest: ContentHash,
     pub bar_evidence_digest: ContentHash,
     pub declaration: CounterfactualCandidateDeclaration,
 }
@@ -203,8 +188,6 @@ pub enum CounterfactualUnavailableReason {
     NonzeroLatencyUnsupported,
     CrossIntervalPolicyUnsupported,
     SourceStateNotCash,
-    MissingRequiredEvidence,
-    SourceEvidenceIdentityMismatch,
     SourceEventCandleUnavailable,
     MissingSourceStateMark,
     MissingExitEvidence,

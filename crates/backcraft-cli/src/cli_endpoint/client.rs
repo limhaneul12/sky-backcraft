@@ -365,17 +365,23 @@ async fn connect_endpoint(endpoint: &CliEndpoint) -> Result<McpClient, LabError>
     }
 }
 
-/// rmcp 3.4.1 reports a non-JSON-RPC HTTP rejection as
-/// `StreamableHttpError::UnexpectedServerResponse("HTTP <status>: <body>")`,
-/// displayed with this prefix inside the initialize/send error chain.
-const RMCP_UNEXPECTED_STATUS_PREFIX: &str = "unexpected server response: HTTP ";
+/// rmcp displays a failed send as `Transport [<name>] error: <cause>`. From 3.8 the
+/// cause of a 429 is `HttpStatusError` (`HTTP 429`, no body); other rejections are
+/// `unexpected server response: HTTP <status>: <body>`.
+const RMCP_TRANSPORT_ERROR_MARKER: &str = "] error: ";
+const RMCP_UNEXPECTED_RESPONSE_PREFIX: &str = "unexpected server response: ";
 
-/// Whether rmcp's first rejection marker carries status 429; text inside the
+/// Whether rmcp's first transport error carries status 429; text inside the
 /// response body that follows it is never inspected.
 fn rejected_as_too_many_requests(detail: &str) -> bool {
     detail
-        .split_once(RMCP_UNEXPECTED_STATUS_PREFIX)
-        .is_some_and(|(_, status)| status.starts_with("429 "))
+        .split_once(RMCP_TRANSPORT_ERROR_MARKER)
+        .is_some_and(|(_, cause)| {
+            cause
+                .strip_prefix(RMCP_UNEXPECTED_RESPONSE_PREFIX)
+                .unwrap_or(cause)
+                .starts_with("HTTP 429")
+        })
 }
 
 /// A server that answered but refused a request. HTTP 429 is the CLI listener's

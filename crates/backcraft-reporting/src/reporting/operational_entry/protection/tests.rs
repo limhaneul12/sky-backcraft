@@ -76,6 +76,8 @@ fn check(session: &AutomationSessionView) -> AutomationProtectionAvailability {
 fn protection_uses_own_quantity_even_after_window_and_without_review() {
     let mut live = session();
     live.active_until = Some(now());
+    // At its limit of one, and still no gate for the stop.
+    live.account_risk.as_mut().unwrap().risk.open_order_count = 1;
     let ready = check(&live);
     assert_eq!(ready.status, Status::Ready);
     assert_eq!(ready.strategy_quantity.unwrap().get(), Decimal::ONE);
@@ -115,7 +117,7 @@ fn protection_reports_independent_control_and_recovery_gates() {
     let account = live.account_risk.as_mut().unwrap();
     account.feed.freshness = AutomationFreshness::Delayed;
     account.balance.freshness = AutomationFreshness::Stale;
-    account.risk.open_order_count = 1;
+    account.risk.orders_in_interval = Some(2);
     account.risk.emergency_latched = true;
     let controls = Controls {
         admission: Admission::Blocked,
@@ -135,7 +137,6 @@ fn protection_reports_independent_control_and_recovery_gates() {
         Blocker::PrivateNotReady,
         Blocker::LiveSendDisabled,
         Blocker::AdmissionBlocked,
-        Blocker::OrderLimit,
     ] {
         assert!(result.blockers.contains(&reason), "{reason:?}");
     }

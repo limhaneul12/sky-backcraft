@@ -154,7 +154,6 @@ def main():
         verify("bounded typed capability", capability == {"mode": "POLICY_ONLY_CONFIRMED", "max_items": 100,
                "archive_available": False, "request_readback": True, "confirmation_required": True})
         before = rows()
-        builtin = next(key for key, origin in before.items() if origin == "BUILTIN")
         first = request("delete-single", [ids[0]])
         complete = call("policy_delete_write", first)
         verify("single USER policy deleted with durable scope echo", complete["state"] == "COMPLETE" and
@@ -170,9 +169,11 @@ def main():
         receipt["oversized_reused_response"] = rejected_size
         verify("oversized reused ID rejects before lookup without changing receipt",
                rejected_size["error"]["code"] == "SELECTION_LIMIT" and query("delete-single") == complete)
-        mixed = call("policy_delete_write", request("delete-mixed", [builtin, ids[1]]))
-        verify("mixed batch protects builtin and deletes USER", mixed["state"] == "PARTIAL" and
-               mixed["counts"]["blocked"] == 1 and mixed["counts"]["deleted"] == 1 and builtin in rows() and ids[1] not in rows())
+        mixed_req = request("delete-mixed", [ids[5], ids[1]])
+        mixed_req["items"][0]["preview"]["confirmation_token"] = "0" * 64
+        mixed = call("policy_delete_write", mixed_req)
+        verify("mixed batch rejects tampered item and deletes valid USER policy", mixed["state"] == "PARTIAL" and
+               mixed["counts"]["stale"] == 1 and mixed["counts"]["deleted"] == 1 and ids[5] in rows() and ids[1] not in rows())
         tampered = request("delete-tampered", [ids[2]])
         tampered["items"][0]["preview"]["confirmation_token"] = "0" * 64
         rejected = call("policy_delete_write", tampered)

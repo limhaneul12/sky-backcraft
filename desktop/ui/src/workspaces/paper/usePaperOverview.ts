@@ -22,7 +22,7 @@ export function usePaperOverview(client: McpDesktopClient | null) {
       } catch (err) {
         if (err instanceof McpToolError && err.httpStatus === 404) {
           const raw = await client.paperSessionQuery(
-            { action: 'list', after_session_id: null, limit: 50 },
+            { action: 'list', cursor: null, limit: 50 },
             signal,
           );
           const items =
@@ -36,5 +36,8 @@ export function usePaperOverview(client: McpDesktopClient | null) {
     },
     enabled: Boolean(client),
     retry: false,
+    // Fallback: the realtime status stream carries feed health only, not session changes.
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
   });
 }

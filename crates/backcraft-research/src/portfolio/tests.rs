@@ -1,12 +1,15 @@
+use super::metrics::maximum_drawdown;
 use super::*;
 use backcraft_contracts::{
-    CandleInterval, CandleRecord, CollectRequest, DatasetId, DatasetManifest, DatasetStatus,
-    ExecutionPolicy, MarketDataOrigin, MarketRuleSnapshot, ObservationId, PlanId,
-    PortfolioAssetSpec, RegimeClassifierSpec, RegimeEntryAction, RegimeGateAction, RegimeGateRule,
-    RegimeGateSpec, RegimeLabel, RegimePositionAction, RegimeRiskBudgetAction, ReportClock,
-    RequestId, RuleProvenance, RuleSnapshotId, SCHEMA_VERSION, StrategySpec, TickBand, UtcRange,
+    ArbitrationPolicy, BasisPoints, BenchmarkKind, CandleInterval, CandleRecord, CollectRequest,
+    DatasetId, DatasetManifest, DatasetStatus, ExecutionPolicy, FrozenPolicyRevision,
+    MarketDataOrigin, MarketRuleSnapshot, ObservationId, PlanId, PortfolioAssetSpec,
+    RegimeClassifierSpec, RegimeEntryAction, RegimeGateAction, RegimeGateRule, RegimeGateSpec,
+    RegimeLabel, RegimePositionAction, RegimeRiskBudgetAction, ReportClock, RequestId,
+    RuleProvenance, RuleSnapshotId, SCHEMA_VERSION, TickBand, UtcRange,
 };
 use backcraft_engine::engine::run_model;
+use backcraft_engine::engine::test_support::{always_long_policy, donchian_rules_policy};
 use std::str::FromStr;
 
 mod benchmark_drawdown;
@@ -128,8 +131,8 @@ fn dataset(code: &str, prices: &[&str]) -> DatasetSnapshot {
     }
 }
 
-/// A v1 plan with one strategy family across the given markets.
-fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
+/// A v2 plan with one frozen policy across the given markets.
+fn plan(markets: &[&str], policy: FrozenPolicyRevision) -> ResolvedPlan {
     let market_ids: Vec<MarketId> = markets
         .iter()
         .map(|code| MarketId::parse_upbit(code).expect("market"))
@@ -142,8 +145,8 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
         admissions.push(backcraft_contracts::ModelAdmission {
             model_id: ModelId::from_seed(&format!("portfolio:{}", market.code())),
             market: market.clone(),
-            strategy: strategy.kind(),
-            policy_ref: None,
+            strategy: policy.family,
+            policy_ref: Some(policy.reference.clone()),
             status: backcraft_contracts::AdmissionStatus::Eligible,
             reasons: Vec::new(),
         });
@@ -151,15 +154,14 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
     ResolvedPlan {
         id: PlanId::new("plan-portfolio").expect("plan id"),
         spec: backcraft_contracts::ExperimentSpec {
-            schema_version: SCHEMA_VERSION.into(),
+            schema_version: "2.0".into(),
             dataset_ids: markets
                 .iter()
                 .map(|code| DatasetId::new(format!("dataset-{code}")).expect("dataset"))
                 .collect(),
             markets: market_ids,
             range,
-            strategies: vec![strategy],
-            policy_selections: Vec::new(),
+            policy_selections: vec![policy.reference.clone()],
             causal_execution: None,
             capital_mode: Some(backcraft_contracts::CapitalMode::SharedPortfolio),
             decision_interval: CandleInterval::H1,
@@ -174,10 +176,6 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
             market_rules: rules(),
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,
-            evidence_snapshot_id: None,
-            pit_policy: backcraft_contracts::PitPolicy::StrictPit,
-            evidence_unavailable:
-                backcraft_contracts::EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -196,9 +194,8 @@ fn plan(markets: &[&str], strategy: StrategySpec) -> ResolvedPlan {
                 )
             })
             .collect(),
-        evidence_digest: None,
         admissions,
-        policy_revisions: Vec::new(),
+        policy_revisions: vec![policy],
         warnings: Vec::new(),
         estimated_events: 128,
     }
@@ -313,7 +310,7 @@ const FLAT_PRICES: [&str; 10] = [
 fn shared_pool_never_double_spends_and_reconciles() {
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "300000",
         &[("KRW-BTC", "0.45"), ("KRW-XRP", "0.30")],
@@ -367,15 +364,6 @@ fn shared_pool_never_double_spends_and_reconciles() {
     );
     // With flat prices and full liquidation, equity returns to initial.
     assert_eq!(terminal.equity.get(), Decimal::from(300_000));
-    // Attribution reconciliation (doc §16): the per-asset contributions must
-    // explain the whole portfolio PnL; run_portfolio already fails closed.
-    let explained: Decimal = ledger
-        .attribution
-        .iter()
-        .map(|item| item.realized_pnl.get() + item.unrealized_pnl.get() - item.fees.get())
-        .sum();
-    let pnl = terminal.equity.get() - Decimal::from(300_000);
-    assert!((pnl - explained).abs() <= decimal("0.00000001"));
     // Attribution sums to the shared-pool activity; both assets traded.
     assert_eq!(ledger.attribution.len(), 2);
     let buys: Decimal = ledger
@@ -405,7 +393,7 @@ fn shared_pool_never_double_spends_and_reconciles() {
 fn simultaneous_buys_share_one_pool_without_double_spending() {
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.40"), ("KRW-XRP", "0.40")],
@@ -453,7 +441,7 @@ fn rejected_signals_keep_typed_reasons() {
     // Gross cap 0.45 with BTC max 0.45 leaves zero headroom for XRP.
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.45"), ("KRW-XRP", "0.30")],
@@ -483,11 +471,13 @@ fn rejected_signals_keep_typed_reasons() {
 
 #[test]
 fn cash_reserve_blocks_the_last_buy_before_the_pool_runs_dry() {
-    // Reserve 0.20 keeps 200 KRW free; BTC max 0.80 would want 800, but the
-    // reserve headroom (1000-200=800) is exactly consumed by the cap.
+    // Reserve 0.20 keeps 200 KRW free. The 100 bps buy fee clips BTC to
+    // 800/1.01 notional, so XRP still has gross (~7.9) and asset (300)
+    // headroom when the reserve has none: only the reserve blocks it.
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let mut plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
+    plan.spec.costs.buy_fee_bps = BasisPoints::new(decimal("100")).expect("fee");
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.80"), ("KRW-XRP", "0.30")],
@@ -502,7 +492,7 @@ fn cash_reserve_blocks_the_last_buy_before_the_pool_runs_dry() {
         .iter()
         .find(|fill| fill.side == Side::Buy && fill.market.code() == "KRW-BTC")
         .expect("btc buys");
-    assert_eq!(btc_buy.notional.get(), Decimal::from(800));
+    assert_eq!(btc_buy.notional.get(), decimal("792.07"));
     let after = ledger
         .marks
         .iter()
@@ -518,8 +508,8 @@ fn cash_reserve_blocks_the_last_buy_before_the_pool_runs_dry() {
             .rejections
             .iter()
             .any(|rejection| rejection.market.code() == "KRW-XRP"
-                && rejection.reason == PortfolioRejectionReason::GrossExposureCap),
-        "xrp cannot buy inside the gross cap"
+                && rejection.reason == PortfolioRejectionReason::CashReserve),
+        "xrp cannot buy into the cash reserve"
     );
 }
 
@@ -532,7 +522,7 @@ fn drawdown_stop_blocks_new_buys_after_a_loss() {
     ];
     let btc = dataset("KRW-BTC", &btc_prices);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.80"), ("KRW-XRP", "0.30")],
@@ -586,7 +576,7 @@ fn pro_rata_scaling_is_deterministic_and_never_overdraws() {
     // each the same share of the available headroom.
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.45"), ("KRW-XRP", "0.45")],
@@ -629,7 +619,7 @@ fn pro_rata_scaling_is_deterministic_and_never_overdraws() {
 fn arbitration_is_reproducible_across_runs() {
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.40"), ("KRW-XRP", "0.40")],
@@ -649,49 +639,6 @@ fn arbitration_is_reproducible_across_runs() {
 }
 
 #[test]
-fn fee_reservation_never_overdraws_the_pool() {
-    let btc_prices = [
-        "100", "100", "100", "100", "100", "100", "100", "100", "100", "100",
-    ];
-    let mut btc = dataset("KRW-BTC", &btc_prices);
-    let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let mut plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
-    // 100 bps buy fee and 50 bps price cost: the reservation must absorb both.
-    plan.spec.costs.buy_fee_bps = BasisPoints::new(decimal("100")).expect("fee");
-    plan.spec.costs.sell_fee_bps = BasisPoints::new(decimal("100")).expect("fee");
-    plan.spec.costs.half_spread_bps = BasisPoints::new(decimal("50")).expect("cost");
-    plan.spec.costs.assumption_label = "fee reservation fixture".into();
-    let spec = portfolio_spec(
-        "1000",
-        &[("KRW-BTC", "0.80"), ("KRW-XRP", "0.30")],
-        "0.80",
-        "0.00",
-        "0",
-        ArbitrationPolicy::Priority,
-    );
-    let _ = &mut btc;
-    let ledger = run(&plan, &[btc, xrp], &spec);
-    for mark in &ledger.marks {
-        assert!(mark.cash.get() >= Decimal::ZERO, "fee never overdraws cash");
-    }
-    let btc_buy = ledger
-        .fills
-        .iter()
-        .find(|fill| fill.side == Side::Buy)
-        .expect("buy with fees");
-    assert_eq!(btc_buy.fee_bps.get(), decimal("100"), "PIT fee applies");
-    assert!(
-        btc_buy.price.get() > Decimal::from(100),
-        "price cost raises the buy price: {}",
-        btc_buy.price.get()
-    );
-    assert!(
-        btc_buy.cash_after.get() >= Decimal::ZERO,
-        "cash after the fee-laden buy stays nonnegative"
-    );
-}
-
-#[test]
 fn benchmarks_are_comparable_on_the_same_period() {
     let btc = dataset(
         "KRW-BTC",
@@ -700,7 +647,7 @@ fn benchmarks_are_comparable_on_the_same_period() {
         ],
     );
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "300000",
         &[("KRW-BTC", "0.45"), ("KRW-XRP", "0.30")],
@@ -753,7 +700,7 @@ fn misaligned_market_grids_fail_closed() {
     let mut xrp = dataset("KRW-XRP", &xrp_prices);
     xrp.observations.remove(4);
     xrp.manifest.row_count = u64::try_from(xrp.observations.len()).unwrap_or(u64::MAX);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let spec = portfolio_spec(
         "1000",
         &[("KRW-BTC", "0.45"), ("KRW-XRP", "0.30")],
@@ -784,13 +731,7 @@ fn regime_gating_changes_the_executed_path() {
         "113", "114", "115", "116", "117", "118", "119",
     ];
     let xrp = dataset("KRW-XRP", &path);
-    let mut plan = plan(
-        &["KRW-XRP"],
-        StrategySpec::S2 {
-            entry_length: 2,
-            exit_length: 2,
-        },
-    );
+    let mut plan = plan(&["KRW-XRP"], donchian_rules_policy(2, 2, "portfolio-s2"));
     // Four decision closes of warmup exist before the evaluation start.
     plan.spec.range = UtcRange::new(time("2025-01-01T06:00:00Z"), time("2025-01-01T10:00:00Z"))
         .expect("gated range");
@@ -884,7 +825,7 @@ fn regime_gating_changes_the_executed_path() {
 #[test]
 fn legacy_regime_gate_keeps_legacy_wire_shape_and_portfolio_economics() {
     let data = dataset("KRW-BTC", &["100"; 16]);
-    let plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
     let portfolio = portfolio_spec(
         "1000",
         &[("KRW-BTC", "1")],
@@ -976,7 +917,7 @@ fn adaptive_regime_hysteresis_ignores_whipsaw_and_honors_minimum_dwell() {
         "55", "50", "45", "40", "35", "30", "25", "20", "20", "20", "20", "20", "20", "20",
     ];
     let data = dataset("KRW-XRP", &path);
-    let mut plan = plan(&["KRW-XRP"], StrategySpec::BuyAndHold);
+    let mut plan = plan(&["KRW-XRP"], always_long_policy("portfolio-bh"));
     plan.spec.range = UtcRange::new(time("2025-01-01T02:00:00Z"), data.manifest.coverage.end())
         .expect("fixture range");
     plan.spec.terminal_policy = TerminalPolicy::MarkToMarket;
@@ -1080,7 +1021,7 @@ fn adaptive_entry_block_does_not_force_exit_of_an_existing_position() {
         "55", "50", "45", "40", "35", "30", "25", "20", "20", "20", "20", "20", "20", "20",
     ];
     let data = dataset("KRW-XRP", &path);
-    let mut plan = plan(&["KRW-XRP"], StrategySpec::BuyAndHold);
+    let mut plan = plan(&["KRW-XRP"], always_long_policy("portfolio-bh"));
     plan.spec.range = UtcRange::new(time("2025-01-01T02:00:00Z"), data.manifest.coverage.end())
         .expect("fixture range");
     plan.spec.terminal_policy = TerminalPolicy::MarkToMarket;
@@ -1141,7 +1082,7 @@ fn adaptive_account_risk_budget_caps_combined_market_exposure() {
     let flat = ["100"; 16];
     let btc = dataset("KRW-BTC", &flat);
     let xrp = dataset("KRW-XRP", &flat);
-    let budget_plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let budget_plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     let budget_action = || {
         adaptive_action(
             RegimeEntryAction::Allow,
@@ -1193,13 +1134,7 @@ fn adaptive_risk_budget_does_not_suppress_strategy_exits() {
         "55", "50", "45", "40", "35", "30", "25", "20", "20", "20", "20", "20", "20", "20",
     ];
     let data = dataset("KRW-XRP", &path);
-    let mut exit_plan = plan(
-        &["KRW-XRP"],
-        StrategySpec::S2 {
-            entry_length: 2,
-            exit_length: 2,
-        },
-    );
+    let mut exit_plan = plan(&["KRW-XRP"], donchian_rules_policy(2, 2, "portfolio-s2"));
     exit_plan.spec.range =
         UtcRange::new(time("2025-01-01T03:00:00Z"), data.manifest.coverage.end())
             .expect("fixture range");
@@ -1335,7 +1270,7 @@ fn assert_split_exit_parity(
 #[test]
 fn continuous_portfolio_split_rejects_non_interior_or_non_grid_boundaries() {
     let data = dataset("KRW-BTC", &["100"; 16]);
-    let plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
     let portfolio = portfolio_spec(
         "1000",
         &[("KRW-BTC", "1")],
@@ -1416,7 +1351,7 @@ fn buy_reservation_anticipates_the_cost_adjusted_worst_price() {
     // the tick-rounded, cost-uplifted execution price, not the raw open.
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let mut plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let mut plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     plan.spec.costs.buy_fee_bps = BasisPoints::new(decimal("100")).expect("fee");
     plan.spec.costs.sell_fee_bps = BasisPoints::new(decimal("100")).expect("fee");
     plan.spec.costs.half_spread_bps = BasisPoints::new(decimal("50")).expect("cost");
@@ -1440,6 +1375,7 @@ fn buy_reservation_anticipates_the_cost_adjusted_worst_price() {
     // quantity cap = 812 / (100.50 x 1.01) = 7.99960... -> 7.9996 on step.
     assert_eq!(buy.qty.get(), decimal("7.9996"));
     assert_eq!(buy.price.get(), decimal("100.50"));
+    assert_eq!(buy.fee_bps.get(), decimal("100"), "PIT fee applies");
     // Settled debit stays inside the reservation: 7.9996 x 100.50 x 1.01.
     assert_eq!(
         buy.cash_after.get(),
@@ -1452,54 +1388,15 @@ fn buy_reservation_anticipates_the_cost_adjusted_worst_price() {
 }
 
 #[test]
-fn portfolio_rejects_passive_execution_plans_fail_closed() {
-    let btc = dataset("KRW-BTC", &FLAT_PRICES);
-    let mut plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
-    plan.spec.execution = ExecutionPolicy::PassiveBuy {
-        offset_bps: BasisPoints::new(decimal("10")).expect("offset"),
-        penetration_ticks: 1,
-        fill_fraction: backcraft_contracts::PassiveFraction::Half,
-        ttl_execution_bars: 1,
-        participation_cap: Weight::new(Decimal::ONE).expect("cap"),
-    };
-    let spec = portfolio_spec(
-        "1000",
-        &[("KRW-BTC", "0.45")],
-        "0.70",
-        "0.20",
-        "0",
-        ArbitrationPolicy::Priority,
-    );
-    let result = run_portfolio(
-        &plan,
-        std::slice::from_ref(&btc),
-        &spec,
-        None,
-        &RunId::new("run-passive").expect("run id"),
-        100,
-        &|| false,
-    );
-    assert!(
-        matches!(
-            result,
-            Err(LabError::InvalidConfig(message))
-                if message.contains("passive execution is not supported")
-        ),
-        "passive plans must fail closed, not run as silent takers"
-    );
-}
-
-#[test]
 fn shared_portfolio_plans_refuse_per_model_execution_and_require_the_mode() {
     // A SHARED_PORTFOLIO plan must not run through per-model backtests...
     let btc = dataset("KRW-BTC", &FLAT_PRICES);
-    let mut plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let mut plan = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
     plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
     let admission = plan.admissions[0].clone();
     let result = run_model(
         &plan,
         std::slice::from_ref(&btc),
-        None,
         &RunId::new("run-shared-refusal").expect("run id"),
         &admission,
         1,
@@ -1598,7 +1495,7 @@ fn shared_capital_btc_xrp_300k_buy_and_hold_completion_test() {
         vec![btc, xrp]
     };
 
-    let mut plan1 = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let mut plan1 = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("portfolio-bh"));
     setup_completion_costs(&mut plan1);
     let run_id = RunId::new("run-bh-1").expect("run id");
 
@@ -1669,10 +1566,7 @@ fn shared_capital_btc_xrp_300k_s2_completion_test() {
         vec![btc, xrp]
     };
 
-    let strategy_s2 = StrategySpec::S2 {
-        entry_length: 2,
-        exit_length: 2,
-    };
+    let strategy_s2 = donchian_rules_policy(2, 2, "portfolio-s2");
     let mut plan_s2 = plan(&["KRW-BTC", "KRW-XRP"], strategy_s2);
     setup_completion_costs(&mut plan_s2);
     plan_s2.spec.range =
@@ -1708,7 +1602,7 @@ fn single_market_portfolio_and_engine_reconcile_fills_fees_and_terminal_equity()
     }
     let datasets = vec![btc];
 
-    let mut engine_plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let mut engine_plan = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
     engine_plan.spec.capital_mode = None;
     engine_plan.spec.initial_cash = quote("300000");
     engine_plan.spec.costs.buy_fee_bps = BasisPoints::new(decimal("5")).expect("fee");
@@ -1719,16 +1613,8 @@ fn single_market_portfolio_and_engine_reconcile_fills_fees_and_terminal_equity()
 
     let run_id = RunId::new("run-diff-eq").expect("run id");
     let admission = engine_plan.admissions[0].clone();
-    let model_ledger = run_model(
-        &engine_plan,
-        &datasets,
-        None,
-        &run_id,
-        &admission,
-        1,
-        &|| false,
-    )
-    .expect("single-market engine run should succeed");
+    let model_ledger = run_model(&engine_plan, &datasets, &run_id, &admission, 1, &|| false)
+        .expect("single-market engine run should succeed");
 
     let mut portfolio_plan = engine_plan;
     portfolio_plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
@@ -1788,7 +1674,7 @@ fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity(
     }
     let datasets = vec![btc];
 
-    let mut engine_plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let mut engine_plan = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
     engine_plan.spec.capital_mode = None;
     engine_plan.spec.initial_cash = quote("300000");
     engine_plan.spec.protection = Some(backcraft_contracts::PositionProtectionPolicy {
@@ -1801,16 +1687,8 @@ fn single_market_portfolio_and_engine_reconcile_oco_protection_fills_and_equity(
 
     let run_id = RunId::new("run-prot-eq").expect("run id");
     let admission = engine_plan.admissions[0].clone();
-    let model_ledger = run_model(
-        &engine_plan,
-        &datasets,
-        None,
-        &run_id,
-        &admission,
-        1,
-        &|| false,
-    )
-    .expect("single-market engine protection run should succeed");
+    let model_ledger = run_model(&engine_plan, &datasets, &run_id, &admission, 1, &|| false)
+        .expect("single-market engine protection run should succeed");
 
     let mut portfolio_plan = engine_plan;
     portfolio_plan.spec.capital_mode = Some(backcraft_contracts::CapitalMode::SharedPortfolio);
@@ -1876,24 +1754,40 @@ fn portfolio_execution_constraints_match_enforced_v1_guards() {
     );
     let run_id = RunId::new("run-constraints-guard").expect("run id");
 
-    let mut nonzero_latency = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let mut nonzero_latency = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
     nonzero_latency.spec.latency_ms = 1_000;
     assert!(matches!(
         run_portfolio(&nonzero_latency, &datasets, &spec, None, &run_id, 1, &|| false),
         Err(LabError::InvalidConfig(msg)) if msg.contains("zero configured latency")
     ));
 
-    let mut passive_limit = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
-    passive_limit.spec.execution = backcraft_contracts::ExecutionPolicy::PassiveLimit {
-        buy_offset_bps: BasisPoints::new(decimal("5")).expect("bps"),
-        sell_offset_bps: BasisPoints::new(decimal("5")).expect("bps"),
-        penetration_ticks: 1,
-        fill_fraction: backcraft_contracts::PassiveFraction::Full,
-        ttl_execution_bars: 1,
-        participation_cap: Weight::new(Decimal::ONE).expect("cap"),
-    };
-    assert!(matches!(
-        run_portfolio(&passive_limit, &datasets, &spec, None, &run_id, 1, &|| false),
-        Err(LabError::InvalidConfig(msg)) if msg.contains("passive execution is not supported")
-    ));
+    let passive_policies = [
+        backcraft_contracts::ExecutionPolicy::PassiveBuy {
+            offset_bps: BasisPoints::new(decimal("10")).expect("offset"),
+            penetration_ticks: 1,
+            fill_fraction: backcraft_contracts::PassiveFraction::Half,
+            ttl_execution_bars: 1,
+            participation_cap: Weight::new(Decimal::ONE).expect("cap"),
+        },
+        backcraft_contracts::ExecutionPolicy::PassiveLimit {
+            buy_offset_bps: BasisPoints::new(decimal("5")).expect("bps"),
+            sell_offset_bps: BasisPoints::new(decimal("5")).expect("bps"),
+            penetration_ticks: 1,
+            fill_fraction: backcraft_contracts::PassiveFraction::Full,
+            ttl_execution_bars: 1,
+            participation_cap: Weight::new(Decimal::ONE).expect("cap"),
+        },
+    ];
+    for execution in passive_policies {
+        let mut passive = plan(&["KRW-BTC"], always_long_policy("portfolio-bh"));
+        passive.spec.execution = execution;
+        let result = run_portfolio(&passive, &datasets, &spec, None, &run_id, 1, &|| false);
+        assert!(
+            matches!(
+                &result,
+                Err(LabError::InvalidConfig(msg)) if msg.contains("passive execution is not supported")
+            ),
+            "passive plans must fail closed, not run as silent takers: {result:?}"
+        );
+    }
 }

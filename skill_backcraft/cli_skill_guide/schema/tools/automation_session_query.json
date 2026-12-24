@@ -99,15 +99,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "required": [
@@ -153,15 +144,6 @@
           "const": "events",
           "type": "string"
         },
-        "after_sequence": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "cursor": {
           "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
           "format": "uint64",
@@ -198,15 +180,6 @@
         "action": {
           "const": "ledger",
           "type": "string"
-        },
-        "after_sequence": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "cursor": {
           "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
@@ -278,15 +251,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "session_id": {
           "type": "string"
@@ -599,15 +563,6 @@
               "type": "null"
             }
           ]
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "required": [
@@ -665,8 +620,33 @@
           "minimum": 0,
           "type": "integer"
         },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "List rejected `register_approval` requests awaiting owner confirmation\nin the native desktop app (`DESKTOP_APPROVAL_REQUIRED`), newest first.",
+      "properties": {
+        "account_identity": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "const": "rejected_adoption_requests",
+          "type": "string"
+        },
+        "cursor": {
+          "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
           "format": "uint32",
           "minimum": 0,
           "type": [
@@ -674,11 +654,12 @@
             "null"
           ]
         },
-        "session_id": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "limit": {
+          "default": 50,
+          "description": "Page size; 50 when omitted.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -766,15 +747,6 @@
               "type": "null"
             }
           ]
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "required": [
@@ -820,15 +792,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "session_id": {
           "type": [
@@ -940,6 +903,10 @@
           "type": "string"
         },
         {
+          "const": "rejected_adoption_requests",
+          "type": "string"
+        },
+        {
           "const": "account_capital_cap",
           "type": "string"
         },
@@ -955,15 +922,6 @@
           "const": "capital_events",
           "type": "string"
         }
-      ]
-    },
-    "after_sequence": {
-      "description": "Deprecated name of `cursor`; send one of them, not both.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
       ]
     },
     "allocation_id": {
@@ -1092,15 +1050,6 @@
     },
     "offset": {
       "anyOf": [
-        {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         {
           "default": 0,
           "format": "uint32",

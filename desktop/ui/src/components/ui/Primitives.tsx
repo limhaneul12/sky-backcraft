@@ -14,7 +14,6 @@ export function MoneyValue({
   colored = false,
   className = '',
   unavailableText = '—',
-  includeSymbol = true,
 }: {
   value: DecimalInput;
   decimals?: number;
@@ -22,7 +21,6 @@ export function MoneyValue({
   colored?: boolean;
   className?: string;
   unavailableText?: string;
-  includeSymbol?: boolean;
 }) {
   const { balanceMasked } = useWorkbench();
   const formatted = formatKrw(value, {
@@ -30,7 +28,6 @@ export function MoneyValue({
     signed,
     masked: balanceMasked,
     unavailableText,
-    includeSymbol,
   });
   const sign = decimalSign(value);
   // Direction, not good or bad: red up and blue down (Upbit's convention), never green and red.
@@ -58,15 +55,13 @@ export function MoneyValue({
 export function QtyValue({
   value,
   maxDecimals = 6,
-  className = '',
 }: {
   value: DecimalInput;
   maxDecimals?: number;
-  className?: string;
 }) {
   const { balanceMasked } = useWorkbench();
   return (
-    <span className={`num ${className}`}>
+    <span className="num">
       {formatQty(value, { maxDecimals, masked: balanceMasked })}
     </span>
   );
@@ -74,11 +69,9 @@ export function QtyValue({
 
 export function CopyableChip({
   value,
-  label,
   truncateChars = 16,
 }: {
   value: string;
-  label?: string;
   truncateChars?: number;
 }) {
   const [copied, setCopied] = React.useState(false);
@@ -103,7 +96,6 @@ export function CopyableChip({
       title={`클릭하여 복사: ${value}`}
       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-caption num text-[var(--foreground)] transition-colors"
     >
-      {label ? <span className="text-[var(--muted-foreground)] font-sans">{label}</span> : null}
       <span>{display}</span>
       {copied ? (
         <Check className="w-3 h-3 text-[var(--success)]" strokeWidth={1.75} />
@@ -147,22 +139,13 @@ export function OfflineGuardBanner({ workspaceTitle }: { workspaceTitle: string 
   );
 }
 
-export function ErrorBanner({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorBanner({ message }: { message: string }) {
   return (
     <div className="p-3 rounded border border-[var(--error)]/40 bg-[var(--error)]/10 text-caption flex items-start justify-between gap-3">
       <div className="flex items-start gap-2 min-w-0">
         <AlertTriangle className="w-4 h-4 text-[var(--error)] shrink-0 mt-0.5" strokeWidth={1.75} />
         <span className="text-[var(--foreground)] break-all">{message}</span>
       </div>
-      {onRetry ? (
-        <button
-          type="button"
-          onClick={onRetry}
-          className="shrink-0 px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]"
-        >
-          다시 시도
-        </button>
-      ) : null}
     </div>
   );
 }
@@ -198,17 +181,6 @@ const FOCUSABLE_SELECTOR = [
 /** Open modals in mount order. Only the topmost one reacts to Escape and Tab. */
 const modalStack: symbol[] = [];
 
-/**
- * Where focus should return when a dialog opened from a transient control (a menu item that
- * unmounts as it is chosen) closes. The control sets this just before it hands off; the next
- * dialog to open takes it once.
- */
-export const dialogReturnFocus: {
-  target: HTMLElement | null;
-  /** Looked up on close when the target no longer exists (the action removed its own trigger). */
-  fallback: (() => HTMLElement | null) | null;
-} = { target: null, fallback: null };
-
 export function ModalShell({
   open,
   title,
@@ -238,12 +210,7 @@ export function ModalShell({
     if (!open) return;
     const token = Symbol('modal');
     modalStack.push(token);
-    const handedOff = dialogReturnFocus.target;
-    const fallback = dialogReturnFocus.fallback;
-    dialogReturnFocus.target = null;
-    dialogReturnFocus.fallback = null;
-    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    const opener = handedOff ?? active;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     (initialFocusRef?.current ?? panelRef.current)?.focus();
 
     // Capture phase so this runs before app-level Escape handlers that would
@@ -281,7 +248,6 @@ export function ModalShell({
       window.removeEventListener('keydown', onKeyDown, true);
       modalStack.splice(modalStack.indexOf(token), 1);
       if (opener?.isConnected) opener.focus();
-      else fallback?.()?.focus();
     };
     // initialFocusRef is a ref object; focus is assigned only on the open transition.
   }, [open]);
@@ -317,7 +283,7 @@ export function ModalShell({
             <X className="w-3.5 h-3.5" strokeWidth={1.75} />
           </button>
         </div>
-        <div className="p-4 max-h-[80vh] overflow-y-auto scroll-thin">{children}</div>
+        <div className="p-4 max-h-[80vh] overflow-y-auto scroll-thin scroll-pb-16">{children}</div>
       </div>
     </div>
   );

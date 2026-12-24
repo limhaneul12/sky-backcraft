@@ -582,7 +582,7 @@ fn load_pre_start_rows_available_by(
         .prepare(
             "SELECT observation_json FROM candle_observations \
              WHERE market = ?1 AND interval = ?2 AND completed = 1 AND close_time_ms <= ?3 \
-             ORDER BY close_time_ms DESC, id DESC LIMIT ?4 OFFSET ?5",
+             ORDER BY close_time_ms DESC, open_time_ms, rowid LIMIT ?4 OFFSET ?5",
         )
         .map_err(sql_error)?;
     let mut scanned = 0_usize;

@@ -5,12 +5,10 @@
 use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, ProbeCount, ProbeReport, UtcTimestamp,
 };
-use backcraft_market::market_data::{
-    CandleResponse, UpbitClient, http_error, parse_candle_bytes, validate_continuity,
-};
+use backcraft_market::market_data::{CandleResponse, UpbitClient, http_error, validate_continuity};
 use backcraft_market::upbit_candles::decode_candles;
-use backcraft_storage::storage::RawObjectInput;
 use backcraft_storage::storage::owner::DatabaseHandle;
+use backcraft_storage::storage::{PublishedRaw, RawObjectInput};
 use tokio_util::sync::CancellationToken;
 
 /// One real network probe. Requests one extra candle so that the newest,
@@ -64,21 +62,7 @@ async fn publish_probe(
     let origin = response.origin;
     let raw_sha256 = ContentHash::of_bytes(&response.body).to_string();
     let (raw, raw_file) = if let Some(database) = database {
-        let published = database
-            .call("publish_probe_raw", move |store| {
-                let result = store.publish_raw(RawObjectInput {
-                    source_url: response.source_url,
-                    fetched_at: response.fetched_at,
-                    persisted_at: UtcTimestamp::now(),
-                    http_status: response.http_status,
-                    remaining_req: response.remaining_req,
-                    origin: response.origin,
-                    body: response.body,
-                })?;
-                store.catalog_raw(&result.object)?;
-                Ok(result)
-            })
-            .await?;
+        let published = publish_page_raw(database, "publish_probe_raw", response).await?;
         (
             published.body,
             Some(format!("{}/body.json.gz", published.object.relative_path)),
@@ -89,7 +73,7 @@ async fn publish_probe(
     if !(200..300).contains(&http_status) {
         return Err(http_error(http_status, &raw_sha256, raw_file.as_deref()));
     }
-    let mut candles = parse_candle_bytes(&raw, market, interval, fetched_at)?;
+    let mut candles = decode_candles(&raw, market, interval, fetched_at)?;
     let requested = usize::try_from(completed_count.get())
         .map_err(|_| LabError::InvalidConfig("completed_count out of range".to_owned()))?;
     candles.retain(|record| record.completed);
@@ -118,6 +102,29 @@ async fn publish_probe(
     })
 }
 
+/// Publish and catalog one raw provider response in a single owner call.
+async fn publish_page_raw(
+    database: &DatabaseHandle,
+    operation: &'static str,
+    response: CandleResponse,
+) -> Result<PublishedRaw, LabError> {
+    database
+        .call(operation, move |store| {
+            let published = store.publish_raw(RawObjectInput {
+                source_url: response.source_url,
+                fetched_at: response.fetched_at,
+                persisted_at: UtcTimestamp::now(),
+                http_status: response.http_status,
+                remaining_req: response.remaining_req,
+                origin: response.origin,
+                body: response.body,
+            })?;
+            store.catalog_raw(&published.object)?;
+            Ok(published)
+        })
+        .await
+}
+
 /// Fetch completed candles for an active `RUNNING` paper session and return
 /// the published raw object and ascending `CandleObservation`s.
 pub(crate) async fn poll_paper_observations(
@@ -138,26 +145,12 @@ pub(crate) async fn poll_paper_observations(
         .await?;
     let http_status = response.http_status;
     let raw_sha256 = ContentHash::of_bytes(&response.body).to_string();
-    let published = database
-        .call("publish_paper_poll_raw", move |store| {
-            let result = store.publish_raw(RawObjectInput {
-                source_url: response.source_url,
-                fetched_at: response.fetched_at,
-                persisted_at: UtcTimestamp::now(),
-                http_status: response.http_status,
-                remaining_req: response.remaining_req,
-                origin: response.origin,
-                body: response.body,
-            })?;
-            store.catalog_raw(&result.object)?;
-            Ok(result)
-        })
-        .await?;
+    let published = publish_page_raw(database, "publish_paper_poll_raw", response).await?;
     let raw_file = format!("{}/body.json.gz", published.object.relative_path);
     if !(200..300).contains(&http_status) {
         return Err(http_error(http_status, &raw_sha256, Some(&raw_file)));
     }
-    let mut candles = parse_candle_bytes(&published.body, market, interval, fetched_at)?;
+    let mut candles = decode_candles(&published.body, market, interval, fetched_at)?;
     let requested = usize::try_from(completed_count.get())
         .map_err(|_| LabError::InvalidConfig("completed_count out of range".to_owned()))?;
     candles.retain(|record| record.completed);
@@ -202,21 +195,8 @@ pub(crate) async fn poll_paper_observation_page(
         .await?;
     let raw_sha256 = ContentHash::of_bytes(&response.body);
     let status = response.http_status;
-    let published = database
-        .call("publish_public_feed_recovery_raw", move |store| {
-            let published = store.publish_raw(RawObjectInput {
-                source_url: response.source_url,
-                fetched_at: response.fetched_at,
-                persisted_at: UtcTimestamp::now(),
-                http_status: response.http_status,
-                remaining_req: response.remaining_req,
-                origin: response.origin,
-                body: response.body,
-            })?;
-            store.catalog_raw(&published.object)?;
-            Ok(published)
-        })
-        .await?;
+    let published =
+        publish_page_raw(database, "publish_public_feed_recovery_raw", response).await?;
     if !(200..300).contains(&status) {
         return Err(http_error(
             status,

@@ -11,73 +11,27 @@ fn desktop_access_token_requires_exactly_64_hexadecimal_characters() {
 }
 
 #[test]
-fn server_auth_modes_reject_conflicts_before_runtime_effects() {
-    assert!(
-        server_auth_config(
-            &strings(&["--public-url", "https://skybackcraft.store"]),
-            None
-        )
-        .is_err()
-    );
-    assert!(
-        server_auth_config(
-            &strings(&[
-                "--oauth",
-                "--public-url",
-                "https://skybackcraft.store",
-                "--allow-host",
-                "other.example",
-            ]),
-            Some("synthetic-owner-code-123456".into())
-        )
-        .is_err()
-    );
-    // The legacy Bearer and public no-auth lanes are gone: `mcp-serve` rejects
-    // their flags before parsing.
-    for flag in ["--auth-token", "--public-no-auth"] {
+fn server_auth_modes_reject_legacy_flags_and_non_loopback_binds_before_runtime_effects() {
+    // Retired network, OAuth, Bearer, and public-no-auth flags are rejected before parsing.
+    for flag in [
+        "--auth-token",
+        "--public-no-auth",
+        "--oauth",
+        "--public-url",
+        "--allow-host",
+        "--allow-network-bind",
+    ] {
         assert!(matches!(
-            dispatch(&strings(&["mcp-serve", flag, "long-enough-secret"])),
+            dispatch(&strings(&["mcp-serve", flag, "value"])),
             Err(LabError::InvalidConfig(message))
                 if message == format!("unknown option or positional argument: {flag}")
         ));
     }
-    // Without OAuth a server stays on loopback and accepts no extra Host.
-    assert!(
-        McpServeConfig::parse(&strings(&["--bind", "0.0.0.0", "--allow-network-bind",])).is_err()
-    );
-    assert!(McpServeConfig::parse(&strings(&["--allow-host", "tunnel.example"])).is_err());
-}
-
-#[test]
-fn oauth_client_registry_file_is_optional_and_fails_closed()
--> Result<(), Box<dyn std::error::Error>> {
-    let temporary = TempRoot::new("oauth-client-registry")?;
-    assert!(read_oauth_client_registry(&temporary.0)?.is_none());
-
-    let registry_path = temporary.0.join("oauth-clients.json");
-    std::fs::write(
-        &registry_path,
-        serde_json::json!({
-            "issuer": "https://fixture.invalid",
-            "clients": [{
-                "client_id": "8F0StuL0EU12ERL2cVoTZW0ZrvGYB0MJ",
-                "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
-                "client_name": "ChatGPT"
-            }]
-        })
-        .to_string(),
-    )?;
-    let registry = read_oauth_client_registry(&temporary.0)?
-        .ok_or("present oauth-clients.json was ignored")?;
-    assert_eq!(registry.issuer, "https://fixture.invalid");
-    assert_eq!(registry.clients.len(), 1);
-
-    std::fs::write(&registry_path, b"{")?;
-    assert!(read_oauth_client_registry(&temporary.0).is_err());
-    std::fs::remove_file(&registry_path)?;
-    std::fs::create_dir(&registry_path)?;
-    assert!(read_oauth_client_registry(&temporary.0).is_err());
-    Ok(())
+    // Loopback-only invariant: non-loopback bind addresses fail closed unconditionally.
+    assert!(McpServeConfig::parse(&strings(&["--bind", "0.0.0.0"])).is_err());
+    assert!(McpServeConfig::parse(&strings(&["--bind", "192.168.1.10"])).is_err());
+    assert!(McpServeConfig::parse(&strings(&["--bind", "127.0.0.1"])).is_ok());
+    assert!(McpServeConfig::parse(&strings(&["--bind", "::1"])).is_ok());
 }
 
 #[test]
@@ -85,7 +39,6 @@ fn trading_operator_flags_fail_closed_before_storage_open() -> Result<(), Box<dy
 {
     let temporary = TempRoot::new("trading-operator-config")?;
     for flags in [
-        vec!["--trading-mcp"],
         vec!["--allow-live-orders"],
         vec!["--live-order-control"],
         vec!["--live-order-control", "--allow-live-orders"],
@@ -104,6 +57,7 @@ fn trading_operator_flags_fail_closed_before_storage_open() -> Result<(), Box<dy
     assert!(!default_config.trading_mcp);
     assert!(!default_config.live_order_control);
     assert!(!default_config.live_policy.is_enabled());
+    assert_eq!(default_config.auth, ServerAuth::None);
     assert_eq!(default_config.port, 8130);
     // Port 0 binds a port the system assigns.
     assert_eq!(McpServeConfig::parse(&strings(&["--port", "0"]))?.port, 0);
@@ -115,35 +69,14 @@ fn trading_operator_config_child() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var_os("SKY_TEST_TRADING_OPERATOR_CONFIG").is_none() {
         return Ok(());
     }
-    let temporary = TempRoot::new("trading-operator-client-registry")?;
-    let registry_path = temporary.0.join("oauth-clients.json");
-    std::fs::write(
-        &registry_path,
-        serde_json::json!({
-            "issuer": "https://fixture.invalid",
-            "clients": [{
-                "client_id": "8F0StuL0EU12ERL2cVoTZW0ZrvGYB0MJ",
-                "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
-                "client_name": "ChatGPT"
-            }]
-        })
-        .to_string(),
-    )?;
-    let mut args = strings(&[
-        "--oauth",
-        "--public-url",
-        "https://fixture.invalid",
-        "--allow-host",
-        "fixture.invalid",
-        "--trading-mcp",
-    ]);
-    args.extend(strings(&["--data-root"]));
+    let temporary = TempRoot::new("trading-operator-local-config")?;
+    let mut args = strings(&["--trading-mcp", "--data-root"]);
     args.push(temporary.0.to_string_lossy().into_owned());
     let read_control_only = McpServeConfig::parse(&args)?;
     assert!(read_control_only.trading_mcp);
     assert!(!read_control_only.live_policy.is_enabled());
     assert!(!read_control_only.live_order_control);
-    assert!(matches!(read_control_only.auth, ServerAuth::OAuth(_)));
+    assert_eq!(read_control_only.auth, ServerAuth::LocalTrading);
     args.push("--live-order-control".into());
     let managed = McpServeConfig::parse(&args)?;
     assert!(managed.live_order_control);
@@ -151,8 +84,6 @@ fn trading_operator_config_child() -> Result<(), Box<dyn std::error::Error>> {
         managed.live_policy.is_enabled(),
         "managed ceiling requires an independent OFF gate"
     );
-    std::fs::write(&registry_path, b"{")?;
-    assert!(McpServeConfig::parse(&args).is_err());
     Ok(())
 }
 
@@ -167,7 +98,6 @@ fn operator_config_requires_separate_explicit_live_opt_in() -> Result<(), Box<dy
         ])
         .env_clear()
         .env("SKY_TEST_TRADING_OPERATOR_CONFIG", "1")
-        .env("BACKCRAFT_OAUTH_OWNER_CODE", "synthetic-owner-code-123456")
         .output()?;
     assert!(
         output.status.success(),
@@ -188,26 +118,27 @@ fn desktop_bootstrap_child() -> Result<(), Box<dyn std::error::Error>> {
         args.extend(strings(&["--desktop-port", "0"]));
     }
     if case == "network" {
-        args.extend(strings(&["--bind", "0.0.0.0", "--allow-network-bind"]));
+        args.extend(strings(&["--bind", "0.0.0.0"]));
     }
-    if case != "local" {
-        args.extend(strings(&[
-            "--oauth",
-            "--public-url",
-            "https://fixture.invalid",
-            "--allow-host",
-            "fixture.invalid",
-        ]));
+    if case == "trading-keys" {
+        args.push("--trading-mcp".into());
     }
     let parsed = McpServeConfig::parse(&args);
-    if matches!(case.as_str(), "local" | "oauth" | "keys") {
+    if matches!(case.as_str(), "local" | "keys" | "trading-keys") {
         let mut config = parsed?;
         assert_eq!(config.desktop_access_token, Some("a".repeat(64)));
-        assert_eq!(matches!(config.auth, ServerAuth::OAuth(_)), case != "local");
+        assert_eq!(
+            config.auth,
+            if case == "trading-keys" {
+                ServerAuth::LocalTrading
+            } else {
+                ServerAuth::None
+            }
+        );
         let (service, _) = config
             .private_exchange()?
             .ok_or("missing desktop service")?;
-        assert_eq!(service.client().is_live(), case == "keys");
+        assert_eq!(service.client().is_live(), case != "local");
     } else {
         let Err(error) = parsed else {
             return Err("invalid desktop bootstrap was accepted".into());
@@ -229,13 +160,11 @@ fn desktop_bootstrap_consumes_only_the_expected_prefix_and_rejects_mixed_sources
     let marker = "SKY_BACKCRAFT_DESKTOP_BOOTSTRAP";
     let source = "SKY_BACKCRAFT_UPBIT_SOURCE";
     let token = "a".repeat(64);
-    let prefix = format!("{token}{}", "b".repeat(64));
     for case in [
         "local",
-        "oauth",
         "keys",
+        "trading-keys",
         "bad-token",
-        "bad-owner",
         "short",
         "trailing",
         "marker",
@@ -244,7 +173,6 @@ fn desktop_bootstrap_consumes_only_the_expected_prefix_and_rejects_mixed_sources
         "merged",
         "network",
         "env-token",
-        "env-owner",
         "file",
     ] {
         let mut command = Command::new(std::env::current_exe()?);
@@ -262,30 +190,27 @@ fn desktop_bootstrap_consumes_only_the_expected_prefix_and_rejects_mixed_sources
         match case {
             "marker" => command.env(marker, "bad"),
             "source" => command.env(source, "unknown"),
-            "keys" => command.env(source, "stdin"),
+            "keys" | "trading-keys" => command.env(source, "stdin"),
             "absent-source" => command.env_remove(source),
             "env-token" => command.env("SERVICE_DESKTOP_ACCESS_TOKEN", &token),
-            "env-owner" => command.env("BACKCRAFT_OAUTH_OWNER_CODE", &token),
             "file" => {
                 let path = root.0.join("synthetic-prefix");
-                std::fs::write(&path, &prefix)?;
+                std::fs::write(&path, &token)?;
                 command.stdin(std::fs::File::open(path)?)
             }
             _ => &mut command,
         };
         let frame = match case {
-            "keys" => format!(
-                "{prefix}{}\n{}\n{}\n",
+            "keys" | "trading-keys" => format!(
+                "{token}{}\n{}\n{}\n",
                 "d".repeat(32),
                 "e".repeat(32),
                 "f".repeat(64)
             ),
-            "bad-token" => format!("{}{}", "C".repeat(64), "b".repeat(64)),
-            "bad-owner" => format!("{token}{}", "C".repeat(64)),
-            "short" => prefix[..127].to_owned(),
-            "trailing" => format!("{prefix}\n"),
-            "local" => token.clone(),
-            _ => prefix.clone(),
+            "bad-token" => "C".repeat(64),
+            "short" => token[..63].to_owned(),
+            "trailing" => format!("{token}\n"),
+            _ => token.clone(),
         };
         if case != "file" {
             // No race with a child refusing malformed metadata before
@@ -310,21 +235,10 @@ fn desktop_upbit_source_child() -> Result<(), Box<dyn std::error::Error>> {
     let Ok(case) = std::env::var("SKY_TEST_UPBIT_PIPE") else {
         return Ok(());
     };
-    let mut args = strings(&[
-        "--oauth",
-        "--public-url",
-        "https://fixture.invalid",
-        "--allow-host",
-        "fixture.invalid",
-    ]);
+    let mut args = strings(&["--data-root", "local"]);
     if case == "registered" {
-        // Both refusals happen before consuming the one-shot frame.
+        // Refusal without --desktop-port happens before consuming the one-shot frame.
         assert!(McpServeConfig::parse(&args)?.private_exchange().is_err());
-        assert!(
-            McpServeConfig::parse(&strings(&["--desktop-port", "0", "--data-root", "local"]))?
-                .private_exchange()
-                .is_err()
-        );
     }
     args.extend(strings(&["--desktop-port", "0"]));
     if case != "read-only" {
@@ -393,7 +307,6 @@ fn desktop_upbit_source_preempts_environment_and_never_downgrades_bad_input()
             .env("SKY_TEST_UPBIT_PIPE", case)
             .env("SKY_BACKCRAFT_UPBIT_SOURCE", mode)
             .env("SERVICE_DESKTOP_ACCESS_TOKEN", "a".repeat(64))
-            .env("BACKCRAFT_OAUTH_OWNER_CODE", "synthetic-owner-code-123456")
             // A partial legacy pair would force normal CLI discovery to fail.
             .env("SERVICE_UPBIT_PRIVATE_ACCESS_KEY", "synthetic-partial")
             .stdin(std::process::Stdio::piped())

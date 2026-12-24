@@ -155,14 +155,14 @@ fn tagged_schema_static_tool_catalog_keeps_root_compositions_host_extensible()
 -> Result<(), Box<dyn std::error::Error>> {
     let tools = LabMcpService::tool_catalog();
     // Every lane serves the catalog's input schema unchanged: one schema per tool.
-    for (exposure, remote_trading) in [
+    for (exposure, trading_enabled) in [
         (crate::mcp::McpExposure::Desktop, false),
         (crate::mcp::McpExposure::Cli, false),
         (crate::mcp::McpExposure::Local, false),
-        (crate::mcp::McpExposure::OAuth, false),
-        (crate::mcp::McpExposure::OAuth, true),
+        (crate::mcp::McpExposure::Trading, false),
+        (crate::mcp::McpExposure::Trading, true),
     ] {
-        for served in LabMcpService::exposed_tool_router(exposure, remote_trading).list_all() {
+        for served in LabMcpService::exposed_tool_router(exposure, trading_enabled).list_all() {
             let catalog = tools
                 .iter()
                 .find(|tool| tool.name == served.name)

@@ -23,65 +23,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Bounded opaque identity for a durable strategy capital allocation record.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(try_from = "String", into = "String")]
-#[schemars(with = "String")]
-pub struct AutomationCapitalAllocationId(String);
-
-impl AutomationCapitalAllocationId {
-    /// Construct a bounded opaque strategy capital allocation identity.
-    ///
-    /// # Errors
-    /// Rejects empty, oversized, or unsafe identities.
-    pub fn new(value: impl Into<String>) -> Result<Self, LabError> {
-        let value = value.into();
-        if value.is_empty()
-            || value.len() > 96
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
-            return Err(LabError::InvalidConfig(
-                "AutomationCapitalAllocationId must contain 1..96 ASCII letters, digits, hyphens or underscores"
-                    .into(),
-            ));
-        }
-        Ok(Self(value))
-    }
-
-    #[must_use]
-    pub fn from_seed(seed: &str) -> Self {
-        Self(format!("alloc-{}", ContentHash::of_bytes(seed.as_bytes())))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for AutomationCapitalAllocationId {
-    type Error = LabError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl From<AutomationCapitalAllocationId> for String {
-    fn from(value: AutomationCapitalAllocationId) -> Self {
-        value.0
-    }
-}
-
-impl fmt::Display for AutomationCapitalAllocationId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
+crate::automation::automation_id!(
+    /// Bounded opaque identity for a durable strategy capital allocation record.
+    AutomationCapitalAllocationId,
+    "alloc"
+);
 
 /// Lifecycle state of one strategy capital allocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

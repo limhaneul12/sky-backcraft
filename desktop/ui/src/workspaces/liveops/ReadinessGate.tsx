@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { deriveCauseLadder, describeAccountFlowFacts, type Cause } from '@/lib/liveops/causes';
 import type { GateCellModel, GateModel } from '@/lib/liveops/readiness';
@@ -25,12 +25,9 @@ const VISIBLE_CAUSES = 3;
 function AccountFlowFactList({
   flow,
   masked,
-  hasAction,
 }: {
   flow: AutomationExternalAccountFlowProjection | null | undefined;
   masked: boolean;
-  /** The acknowledge entry states the blocked reasons in Korean itself. */
-  hasAction: boolean;
 }) {
   const facts = describeAccountFlowFacts(flow, masked);
   if (!facts) return null;
@@ -48,7 +45,7 @@ function AccountFlowFactList({
         <dt className="text-[var(--meta)]">인정 가능 여부</dt>
         <dd>{facts.acknowledgeable ? '인정 가능' : '인정 불가'}</dd>
       </div>
-      {!hasAction && !facts.acknowledgeable && facts.blockedReasons.length > 0 ? (
+      {!facts.acknowledgeable && facts.blockedReasons.length > 0 ? (
         <div className="flex gap-1.5 basis-full">
           <dt className="text-[var(--meta)]">인정할 수 없는 이유</dt>
           <dd className="num select-all" title="원본 코드">
@@ -77,10 +74,10 @@ function GateHeadline({
   model,
   accountFlow,
   balanceMasked,
-  accountFlowAction,
   orderControlAvailable,
   unresolvedOrderCount,
   recoveryReason,
+  sessionState,
   buyRefusals = [],
 }: {
   model: GateModel;
@@ -89,8 +86,8 @@ function GateHeadline({
   orderControlAvailable?: boolean | null;
   unresolvedOrderCount?: number | null;
   recoveryReason?: string | null;
+  sessionState?: string | null;
   buyRefusals?: readonly string[];
-  accountFlowAction?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const { headline } = model;
@@ -102,7 +99,7 @@ function GateHeadline({
   const ladder =
     headline.glyph === 'unknown' || (headline.canEnter && !refused)
       ? null
-      : deriveCauseLadder([...headline.rawReasons, ...buyRefusals], { orderControlAvailable, unresolvedOrderCount, recoveryReason });
+      : deriveCauseLadder([...headline.rawReasons, ...buyRefusals], { orderControlAvailable, unresolvedOrderCount, recoveryReason, sessionState });
   if (!ladder) {
     return (
       <p
@@ -152,8 +149,7 @@ function GateHeadline({
             <CauseCodes cause={cause} />
             {cause.key === 'account_flow' ? (
               <span className="basis-full">
-                <AccountFlowFactList flow={accountFlow} masked={balanceMasked} hasAction={Boolean(accountFlowAction)} />
-                {accountFlowAction ? <span className="block pt-1">{accountFlowAction}</span> : null}
+                <AccountFlowFactList flow={accountFlow} masked={balanceMasked} />
               </span>
             ) : null}
           </li>
@@ -167,10 +163,10 @@ export function ReadinessGate({
   model,
   accountFlow,
   balanceMasked = true,
-  accountFlowAction,
   orderControlAvailable,
   unresolvedOrderCount,
   recoveryReason,
+  sessionState,
   buyRefusals,
 }: {
   model: GateModel;
@@ -179,12 +175,11 @@ export function ReadinessGate({
   /** The session's own counts, so a generic reconciliation code is not shown with zero open orders. */
   unresolvedOrderCount?: number | null;
   recoveryReason?: string | null;
+  sessionState?: string | null;
   /** Codes from `buyRefusals(session)`: entry-only refusals the gate does not carry. */
   buyRefusals?: readonly string[];
   /** `live_order_control_available`: with a send gate, LIVE_TRADING_DISABLED means the gate is off. */
   orderControlAvailable?: boolean | null;
-  /** The "acknowledge deposit/withdrawal" entry, shown in the account-flow row. */
-  accountFlowAction?: ReactNode;
 }) {
   return (
     <section aria-label="신규 진입 준비도" className="shrink-0 border-b border-[var(--border)]">
@@ -192,10 +187,10 @@ export function ReadinessGate({
         model={model}
         accountFlow={accountFlow}
         balanceMasked={balanceMasked}
-        accountFlowAction={accountFlowAction}
         orderControlAvailable={orderControlAvailable}
         unresolvedOrderCount={unresolvedOrderCount}
         recoveryReason={recoveryReason}
+        sessionState={sessionState}
         buyRefusals={buyRefusals}
       />
       <dl className="min-h-[68px] grid grid-cols-6 divide-x divide-[var(--border)]">

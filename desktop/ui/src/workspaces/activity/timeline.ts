@@ -1,3 +1,4 @@
+import { kstFields } from '@/lib/decimal';
 import type {
   AutomationFillView,
   AutomationOrderView,
@@ -76,15 +77,10 @@ export function buildTimeline(
   return out;
 }
 
-const HM = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Seoul',
-  hour: '2-digit',
-  minute: '2-digit',
-  hourCycle: 'h23',
-});
-
 /** KST `hh:mm`; missing stays `—`. */
 export function formatHm(iso: string | null): string {
   const date = iso ? new Date(iso) : null;
-  return date && !Number.isNaN(date.getTime()) ? HM.format(date) : '—';
+  if (!date || Number.isNaN(date.getTime())) return '—';
+  const f = kstFields(date);
+  return `${f.hour}:${f.minute}`;
 }

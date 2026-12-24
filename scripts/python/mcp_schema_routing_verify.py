@@ -184,7 +184,7 @@ def main():
                     compared.append(name)
             # These calls read only the fresh, empty fixture; no session or strategy is started.
             automation = desktop_rpc("tools/call", {"name": "automation_session_query", "arguments": {
-                "action": "list", "offset": 0, "limit": 100}})
+                "action": "list", "cursor": 0, "limit": 100}})
             if automation.get("isError"):
                 raise RuntimeError("isolated MOCK desktop automation list failed")
             for action in ("runs", "jobs"):

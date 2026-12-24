@@ -182,8 +182,8 @@ impl TradingControlService {
     }
 
     /// Apply a control command under an operator approval, which only the
-    /// interface's verifier can issue after checking the desktop gate or an
-    /// OAuth `trading:control` grant (see [`OperatorApprovalIssuer`]). The
+    /// interface's verifier can issue after checking the desktop gate or a
+    /// local loopback trading `control` bearer role (see [`OperatorApprovalIssuer`]). The
     /// approval replaces only the request approval token; the immutable live
     /// policy, CAS, durable emergency latch, and risk checks still run normally.
     ///
@@ -202,8 +202,8 @@ impl TradingControlService {
 
     /// Clear a latched emergency stop under an operator approval, which only
     /// the interface's verifier can issue (see [`OperatorApprovalIssuer`]).
-    /// The interface wires this on the desktop exposure only, never for an
-    /// OAuth grant.
+    /// The interface wires this on the desktop exposure only, never on the
+    /// local trading MCP exposure.
     ///
     /// [`OperatorApprovalIssuer`]: super::OperatorApprovalIssuer
     ///
@@ -561,7 +561,7 @@ fn validate_request(request: &TradingControlRequest) -> Result<(), LabError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
+    use backcraft_upbit::upbit::risk::RiskGuard;
 
     #[test]
     fn stale_status_snapshot_refreshes_after_newer_emergency_admission()
@@ -575,7 +575,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&root)?;
         let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-        let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+        let (risk, risk_control) = RiskGuard::new();
         let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::isolated_mock_enabled(
             owner.handle(),
@@ -632,7 +632,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&root)?;
         let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
-        let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+        let (risk, risk_control) = RiskGuard::new();
         let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::isolated_mock_enabled(
             owner.handle(),
@@ -703,7 +703,7 @@ mod tests {
         std::fs::create_dir_all(&root)?;
         let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.clone())?;
         let database = owner.handle();
-        let (risk, risk_control) = RiskGuard::new(RiskConfig::default());
+        let (risk, risk_control) = RiskGuard::new();
         let risk_control = std::sync::Arc::new(risk_control);
         let service = TradingControlService::production(
             database.clone(),
@@ -812,7 +812,7 @@ mod tests {
         let database = owner.handle();
         let before_restart = TradingControlService::production_with_policy(
             database.clone(),
-            std::sync::Arc::new(RiskGuard::new(RiskConfig::default()).1),
+            std::sync::Arc::new(RiskGuard::new().1),
             ExchangeReadMode::LiveRead,
             LiveExecutionPolicy::OperatorEnabled,
         );
@@ -836,7 +836,7 @@ mod tests {
 
             let after_restart = TradingControlService::production_with_policy(
                 database.clone(),
-                std::sync::Arc::new(RiskGuard::new(RiskConfig::default()).1),
+                std::sync::Arc::new(RiskGuard::new().1),
                 ExchangeReadMode::LiveRead,
                 LiveExecutionPolicy::OperatorEnabled,
             );

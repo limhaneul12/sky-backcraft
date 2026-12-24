@@ -258,7 +258,7 @@ def main():
         call("trading_control", {"action": "status"})
         deadline = time.monotonic() + 90
         while True:
-            mock_ledger = call("automation_session_query", {"action": "ledger", "session_id": session_id, "after_sequence": None, "limit": 100})
+            mock_ledger = call("automation_session_query", {"action": "ledger", "session_id": session_id, "cursor": None, "limit": 100})
             if mock_ledger["fills"]:
                 break
             if time.monotonic() >= deadline:
@@ -271,10 +271,10 @@ def main():
             response = call("automation_session_write", command)
             verify(action + " exact identity", response["session"]["session_id"] == session_id and response["receipt"]["request_id"] == command["request_id"])
         verify("stopped state", response["session"]["state"] == "STOPPED")
-        ledger_before = call("automation_session_query", {"action": "ledger", "session_id": session_id, "after_sequence": None, "limit": 100})
+        ledger_before = call("automation_session_query", {"action": "ledger", "session_id": session_id, "cursor": None, "limit": 100})
         review_before = None
         if args.verify_review:
-            page = call("automation_session_query", {"action": "decisions", "session_id": session_id, "offset": 0, "limit": 100})
+            page = call("automation_session_query", {"action": "decisions", "session_id": session_id, "cursor": 0, "limit": 100})
             owned_intent = ledger_before["orders"][0]["intent_id"]
             verify("actual MOCK fill intent present in review", any(d["intent_id"] == owned_intent for d in page["items"]))
             detail = call("automation_session_query", {"action": "decision", "session_id": session_id, "intent_id": owned_intent})
@@ -295,14 +295,14 @@ def main():
         start_server("restarted-process")
         restored = call("automation_session_query", {"action": "get", "session_id": session_id})
         verify("restart preserves stopped", restored["state"] == "STOPPED" and restored["mode"] == "MOCK")
-        ledger_after = call("automation_session_query", {"action": "ledger", "session_id": session_id, "after_sequence": None, "limit": 100})
+        ledger_after = call("automation_session_query", {"action": "ledger", "session_id": session_id, "cursor": None, "limit": 100})
         verify("restart preserves order/fill identity", ledger_before["orders"] == ledger_after["orders"] and ledger_before["fills"] == ledger_after["fills"])
         if args.verify_review:
             verify("restart preserves actual evaluator review", call("automation_session_query", {"action": "decision", "session_id": session_id, "intent_id": owned_intent}) == review_before["detail"])
             verify("restart preserves actual review export snapshot", call("automation_session_query", {"action": "export_manifest", "session_id": session_id}) == review_before["manifest"])
         baseline_after = call("automation_session_query", {"action": "baseline", "session_id": session_id, "day_utc": today_utc})
         verify("restart preserves verified day baseline", baseline_before["baseline"] == baseline_after["baseline"])
-        events = call("automation_session_query", {"action": "events", "session_id": session_id, "after_sequence": None, "limit": 100})
+        events = call("automation_session_query", {"action": "events", "session_id": session_id, "cursor": None, "limit": 100})
         verify("durable lifecycle events", len(events["items"]) >= 4)
         stop_server()
 

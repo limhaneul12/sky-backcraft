@@ -5,7 +5,6 @@ import { makeRequestId } from '@/lib/decimal';
 import { LIVE_OPS_BUNDLE_QUERY_PREFIX, SESSION_LIST_QUERY_PREFIX } from '@/lib/liveops/queries';
 import type { EvidenceRecord } from '@/state/workbench';
 
-/** Copied from workspaces/liveops/liveWorkspaceHelpers.ts so this screen survives that file's removal. */
 export interface OperatorActionFeedback {
   client: McpDesktopClient;
   queryClient: QueryClient;

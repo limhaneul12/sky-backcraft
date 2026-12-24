@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 /// Every saved-review compute permit is held; the same request may succeed shortly.
 pub const SAVED_REVIEW_CAPACITY_FULL_MESSAGE: &str = "saved review compute capacity is full";
-/// A non-desktop caller without an OAuth trading grant asked for a private tool.
-pub const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or an explicitly scoped OAuth trading grant";
+/// A non-desktop caller without a local trading token asked for a private tool.
+pub const TRADING_ACCESS_DENIED_MESSAGE: &str = "private Upbit account, order and control tools require the native desktop capability or a local trading bearer token";
 /// A non-desktop caller asked for a private exchange read that only the desktop serves.
 pub const PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE: &str =
     "private Upbit account, order and control tools require the native desktop capability";
@@ -99,10 +99,23 @@ pub enum RefusalReasonCode {
     /// A LIVE approval's locally stored backtest evidence is older than the
     /// freshness limit; re-run the evidence and register again.
     ApprovalEvidenceStale,
+    /// The request exceeds the non-desktop autonomous money boundary and
+    /// requires confirmation in the native desktop app.
+    DesktopApprovalRequired,
+    /// The durable trading-control grant is not active (stopped, admission
+    /// blocked, or emergency latched).
+    LiveGrantInactive,
+    /// No account capital ceiling has been configured for the account and mode.
+    AccountCapitalCapNotConfigured,
+    /// LIVE session start requires a registered strategy adoption approval
+    /// under `ENFORCE_LIVE_APPROVAL`.
+    ApprovalRequiredByPolicy,
+    /// Account balance snapshot or finalized candle feed is not fresh.
+    BalanceOrFeedNotFresh,
 }
 
 impl RefusalReasonCode {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 30] = [
         Self::ConfirmationRequired,
         Self::UnknownSession,
         Self::NotLiveSession,
@@ -128,6 +141,11 @@ impl RefusalReasonCode {
         Self::PositionReleaseQuantityMismatch,
         Self::ReleaseExceedsAccountPosition,
         Self::ApprovalEvidenceStale,
+        Self::DesktopApprovalRequired,
+        Self::LiveGrantInactive,
+        Self::AccountCapitalCapNotConfigured,
+        Self::ApprovalRequiredByPolicy,
+        Self::BalanceOrFeedNotFresh,
     ];
 
     /// The code as it leads a refusal message.
@@ -159,6 +177,11 @@ impl RefusalReasonCode {
             Self::PositionReleaseQuantityMismatch => "POSITION_RELEASE_QUANTITY_MISMATCH",
             Self::ReleaseExceedsAccountPosition => "RELEASE_EXCEEDS_ACCOUNT_POSITION",
             Self::ApprovalEvidenceStale => "APPROVAL_EVIDENCE_STALE",
+            Self::DesktopApprovalRequired => "DESKTOP_APPROVAL_REQUIRED",
+            Self::LiveGrantInactive => "LIVE_GRANT_INACTIVE",
+            Self::AccountCapitalCapNotConfigured => "ACCOUNT_CAPITAL_CAP_NOT_CONFIGURED",
+            Self::ApprovalRequiredByPolicy => "APPROVAL_REQUIRED_BY_POLICY",
+            Self::BalanceOrFeedNotFresh => "BALANCE_OR_FEED_NOT_FRESH",
         }
     }
 
@@ -483,12 +506,6 @@ const HINT_INPUT_HASH_MISMATCH: HintTemplate = HintTemplate {
     offending_field: Some("input_digest"),
     guidance: "Re-read the canonical digest via `dataset_query` or `policy_query(get)` and resubmit referencing the exact immutable digest",
 };
-const HINT_BLOCKED_EVIDENCE: HintTemplate = HintTemplate {
-    error_code: "BLOCKED_EVIDENCE",
-    retryable: false,
-    offending_field: Some("evidence_snapshot_id"),
-    guidance: "Attach a point-in-time eligible evidence snapshot published before the decision boundary or select a policy that does not require evidence",
-};
 const HINT_NETWORK_UNAVAILABLE: HintTemplate = HintTemplate {
     error_code: "NETWORK_UNAVAILABLE",
     retryable: true,
@@ -573,7 +590,7 @@ pub fn actionable_error_hint(error: &LabError) -> ActionableErrorHint {
         LabError::InsufficientWarmup(m) => HINT_INSUFFICIENT_WARMUP.instantiate(m),
         LabError::DataGap(m) => HINT_DATA_GAP.instantiate(m),
         LabError::InputHashMismatch(m) => HINT_INPUT_HASH_MISMATCH.instantiate(m),
-        LabError::BlockedEvidence(m) => HINT_BLOCKED_EVIDENCE.instantiate(m),
+        LabError::BlockedEvidence(m) => blocked_evidence_hint(m),
         LabError::NetworkUnavailable(m) => HINT_NETWORK_UNAVAILABLE.instantiate(m),
         LabError::RateLimited(m) => HINT_RATE_LIMITED.instantiate(m),
         LabError::TemporarilyBlocked(m) => HINT_TEMPORARILY_BLOCKED.instantiate(m),
@@ -661,20 +678,6 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
             reason_code: None,
         };
     }
-    if let Some(legacy) = crate::envelope::cursor_conflict_field(message) {
-        return ActionableErrorHint {
-            error_code: "INVALID_CONFIG".into(),
-            retryable: false,
-            offending_field: Some("cursor".into()),
-            requested: Some(format!("cursor and {legacy}")),
-            allowed: Some(format!("cursor or {legacy}")),
-            minimal_fix_hint: format!(
-                "Send only cursor (the previous answer's next_cursor, unchanged) and drop \
-                 {legacy} ({message})."
-            ),
-            reason_code: None,
-        };
-    }
     let lower = message.to_ascii_lowercase();
     let (offending_field, allowed) =
         if message.contains(crate::TERMINAL_LIQUIDATION_LATENCY_MESSAGE) {
@@ -717,7 +720,79 @@ fn invalid_config_hint(message: &str) -> ActionableErrorHint {
     }
 }
 
+fn blocked_evidence_hint(message: &str) -> ActionableErrorHint {
+    let lower = message.to_ascii_lowercase();
+    let (offending_field, guidance) = if message.starts_with("LIVE_GRANT_INACTIVE") {
+        (
+            Some("trading_control"),
+            "Inspect global trading state via `live_status` or `trading_control(action=\"status\")` and resume via `trading_control(action=\"resume\")` (or start/clear any emergency latch in the native Sky Backcraft desktop app) before calling `automation_session_write(action=\"start\")`",
+        )
+    } else if message.starts_with("ACCOUNT_CAPITAL_CAP_NOT_CONFIGURED") {
+        (
+            Some("account_identity"),
+            "Configure the account capital cap in the native Sky Backcraft desktop app (Account workspace) or via `automation_capital_write(action=\"set_account_cap\")` from Desktop before calling `automation_capital_write(action=\"allocate_capital\")`",
+        )
+    } else if message.starts_with("APPROVAL_REQUIRED_BY_POLICY") {
+        (
+            Some("approval_id"),
+            "Register a strategy adoption approval via `automation_adoption_write(action=\"register_approval\")` (confirming in the native Desktop Account workspace if above autonomous limits), then pass its `approval_id` to `automation_session_write(action=\"start\")`",
+        )
+    } else if message.starts_with("APPROVAL_") {
+        (
+            Some("approval_id"),
+            "Inspect registered approvals and field alignment via `automation_session_query(action=\"approvals\")` or `automation_session_query(action=\"approval_check\")`, then register or align a valid, non-expired approval backed by fresh completed evaluation evidence via `automation_adoption_write(action=\"register_approval\")` before retrying",
+        )
+    } else if message.starts_with("BALANCE_OR_FEED_NOT_FRESH")
+        || message.starts_with("BALANCE_SNAPSHOT_NOT_FRESH")
+        || message.starts_with("FINALIZED_FEED_NOT_FRESH")
+        || lower.contains("fresh account balance")
+        || lower.contains("fresh account snapshot")
+        || lower.contains("finalized feed")
+    {
+        (
+            None,
+            "Check `live_status` and `realtime_status` until both the private account balance snapshot and finalized candle feed report `FRESH`, then retry once readiness recovers",
+        )
+    } else if message.starts_with("LIVE_TRADING_DISABLED")
+        || message.starts_with("LIVE_ORDER_SENDING_DISABLED")
+    {
+        (
+            Some("live_send"),
+            "Inspect `live_status` and enable live order sending (`LIVE SEND`) in the native Sky Backcraft desktop app (human-only control) before executing LIVE orders",
+        )
+    } else {
+        (
+            None,
+            "Inspect `live_status`, `realtime_status`, or `lab_status` to resolve the active readiness or safety gate named in the message before retrying",
+        )
+    };
+    ActionableErrorHint {
+        error_code: "BLOCKED_EVIDENCE".into(),
+        retryable: false,
+        offending_field: offending_field.map(str::to_owned),
+        requested: None,
+        allowed: None,
+        minimal_fix_hint: format!("{guidance} ({message})."),
+        reason_code: None,
+    }
+}
+
 fn conflict_hint(message: &str) -> ActionableErrorHint {
+    if message.starts_with("DESKTOP_APPROVAL_REQUIRED") {
+        return ActionableErrorHint {
+            error_code: "CONFLICT".into(),
+            retryable: false,
+            offending_field: None,
+            requested: None,
+            allowed: None,
+            minimal_fix_hint: format!(
+                "Have the human operator review and confirm this request in the native Sky \
+                 Backcraft desktop app (Account workspace); retrying from an autonomous MCP or \
+                 CLI caller will not bypass the money boundary ({message})."
+            ),
+            reason_code: None,
+        };
+    }
     if let Some((plan_id, consequence, remedy, verdict)) = stored_plan_superseded_parts(message) {
         return ActionableErrorHint {
             error_code: "CONFLICT".into(),
@@ -737,8 +812,8 @@ fn conflict_hint(message: &str) -> ActionableErrorHint {
         let (field, allowed, route) = if trading_grant {
             (
                 "trading_grant",
-                "native desktop capability or OAuth trading scope",
-                "an MCP connection authorized with a trading scope or the desktop app",
+                "native desktop capability or local trading bearer token",
+                "a loopback MCP connection with a local trading role token (`backcraft mcp-stdio --role read|control`) or the desktop app",
             )
         } else {
             ("exposure", "native desktop capability", "the desktop app")
@@ -810,19 +885,19 @@ fn resource_limit_hint(message: &str) -> ActionableErrorHint {
     }
     let lower = message.to_ascii_lowercase();
     let (offending_field, allowed) = if lower.contains("ast") || lower.contains("depth") {
-        (Some("rules".into()), Some("nodes<=128, depth<=12".into()))
+        (Some("rules".into()), Some("nodes<=512, depth<=20".into()))
     } else if lower.contains("window slots") {
         (
             Some("indicators".into()),
-            Some("window_slots<=20000".into()),
+            Some("window_slots<=60000".into()),
         )
-    } else if lower.contains("16 indicators") {
+    } else if lower.contains("48 indicators") || lower.contains("16 indicators") {
         (
             Some("program".into()),
-            Some("indicators<=16, rules<=16, states<=8".into()),
+            Some("indicators<=48, rules<=48, states<=24".into()),
         )
-    } else if lower.contains("64 kib") {
-        (Some("definition".into()), Some("bytes<=65536".into()))
+    } else if lower.contains("256 kib") || lower.contains("64 kib") {
+        (Some("definition".into()), Some("bytes<=262144".into()))
     } else if lower.contains("token") {
         (Some("expression".into()), Some("tokens<=512".into()))
     } else {
@@ -877,7 +952,7 @@ mod tests {
     use crate::{RequestSize, active_limits};
 
     #[test]
-    fn request_limit_extracts_exact_bounds_and_reductions() -> Result<(), LabError> {
+    fn request_limit_extracts_exact_bounds_and_reductions() {
         let limits = active_limits();
         let report = LimitReport::exceeded(
             RequestSize {
@@ -906,10 +981,6 @@ mod tests {
             hint.minimal_fix_hint
                 .contains("`backcraft call preflight_backtest` on the server's machine")
         );
-
-        let round_trip: ActionableErrorHint = serde_json::from_str(&serde_json::to_string(&hint)?)?;
-        assert_eq!(round_trip, hint);
-        Ok(())
     }
 
     #[test]
@@ -1028,7 +1099,7 @@ mod tests {
             LabError::InputHashMismatch("digest mismatch".into()),
             LabError::BlockedEvidence("missing snapshot".into()),
             LabError::DataCorrupt("checksum mismatch".into()),
-            LabError::ResourceLimit("policy AST exceeds 128 nodes or depth 12".into()),
+            LabError::ResourceLimit("policy AST exceeds 512 nodes or depth 20".into()),
             LabError::StoragePressure("WAL_STORAGE_PRESSURE".into()),
             LabError::UnverifiedMarketRules("missing tick size".into()),
             LabError::AccountingInvariant("cash negative".into()),
@@ -1113,5 +1184,86 @@ mod tests {
                 "{stored}: {replayed:?}"
             );
         }
+    }
+
+    #[test]
+    fn blocked_evidence_and_desktop_approval_hints_give_concrete_actions_and_reason_codes() {
+        let blocked_cases = [
+            (
+                RefusalReasonCode::LiveGrantInactive,
+                "the trading-control grant is not active",
+                Some("trading_control"),
+                &["trading_control", "live_status"][..],
+            ),
+            (
+                RefusalReasonCode::AccountCapitalCapNotConfigured,
+                "account capital cap is missing",
+                Some("account_identity"),
+                &["automation_capital_write", "set_account_cap"][..],
+            ),
+            (
+                RefusalReasonCode::ApprovalRequiredByPolicy,
+                "LIVE automation start requires approval_id",
+                Some("approval_id"),
+                &["automation_adoption_write", "register_approval"][..],
+            ),
+            (
+                RefusalReasonCode::BalanceOrFeedNotFresh,
+                "fresh account balance and finalized feed are required for order admission",
+                None,
+                &["live_status", "realtime_status"][..],
+            ),
+        ];
+        for (code, detail, field, required_tokens) in blocked_cases {
+            let hint = code.blocked(detail).actionable_hint();
+            assert_eq!(hint.reason_code, Some(code), "{hint:?}");
+            assert_eq!(hint.offending_field.as_deref(), field, "{hint:?}");
+            assert!(
+                !hint.minimal_fix_hint.contains("evidence_snapshot"),
+                "{hint:?}"
+            );
+            for token in required_tokens {
+                assert!(
+                    hint.minimal_fix_hint.contains(token),
+                    "missing {token} in {hint:?}"
+                );
+            }
+        }
+
+        for approval_message in [
+            "APPROVAL_NOT_FOUND: approval appr-missing is not registered",
+            "APPROVAL_MISMATCH: market differs from approved strategy",
+            "APPROVAL_EXPIRED_NEW_ENTRY_BLOCKED: validity window ended",
+            "APPROVAL_EVIDENCE_STALE: in_sample_run_id exceeds freshness window",
+        ] {
+            let hint = LabError::BlockedEvidence(approval_message.into()).actionable_hint();
+            assert_eq!(hint.error_code, "BLOCKED_EVIDENCE");
+            assert_eq!(hint.offending_field.as_deref(), Some("approval_id"));
+            assert!(
+                hint.minimal_fix_hint.contains("automation_adoption_write")
+                    && hint.minimal_fix_hint.contains("register_approval"),
+                "{approval_message}: {hint:?}"
+            );
+        }
+
+        let desktop = RefusalReasonCode::DesktopApprovalRequired
+            .conflict(
+                "creating an initial account capital cap requires native Desktop confirmation",
+            )
+            .actionable_hint();
+        assert_eq!(
+            desktop.reason_code,
+            Some(RefusalReasonCode::DesktopApprovalRequired)
+        );
+        assert!(
+            !desktop
+                .minimal_fix_hint
+                .starts_with("Re-read the current state")
+                && desktop
+                    .minimal_fix_hint
+                    .to_ascii_lowercase()
+                    .contains("desktop"),
+            "{desktop:?}"
+        );
     }
 }

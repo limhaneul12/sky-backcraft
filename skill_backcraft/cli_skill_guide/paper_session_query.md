@@ -10,7 +10,7 @@ processing. `start_options`, `review_events` and `request` only read saved facts
 
 | action | Fields | Purpose |
 |---|---|---|
-| `start_options` | none | startable intervals, limits and the builtin policy list (`policy_options[].supported`, `unavailable_reason`) |
+| `start_options` | none | startable intervals, limits and policy options (`policy_options[].supported`, `unavailable_reason`) |
 | `list` | `limit`, `cursor` | sessions |
 | `get` | `session_id` | state, `sequence`, per-market cash, quantity, freshness and verification |
 | `events` | `session_id`, `limit`, `cursor` | raw events |
@@ -40,6 +40,5 @@ processing. `start_options`, `review_events` and `request` only read saved facts
 - `start_options` limits: 8 active sessions, 20 markets per session, 199 recovery bars per market
   interval.
 - After a lost `paper_session_write` reply, read its receipt with `request`.
-- Older paging names (`after_session_id`, `after_sequence`) still work but not with `cursor`.
 
 Schema: [`schema/tools/paper_session_query.json`](schema/tools/paper_session_query.json).

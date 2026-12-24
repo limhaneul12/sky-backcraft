@@ -1,3 +1,4 @@
+import { refreshedAgo } from '@/components/ui/RelativeTime';
 import type { LiveOpsGlyph } from './labels';
 
 export const CONTROL_STALE_MS = 20_000;
@@ -16,16 +17,12 @@ export interface ControlFreshnessInput {
   hasData: boolean;
   observedAtMs: number | null;
   nowMs: number;
-  /**
-   * True when revalidating due to window focus return (or background refetch while data exists).
-   * While revalidating on window focus return, do NOT promote to STALE ('미갱신').
-   */
-  isWindowFocusRevalidating?: boolean;
 }
 
 export interface ControlFreshnessView {
   kind: ControlFreshnessKind;
-  label: '로딩' | '실패' | '확인됨' | '재검증 중' | '미갱신';
+  /** A stale read is labelled with its age ("갱신 59초 전"), never with a bare state word. */
+  label: string;
   glyph: LiveOpsGlyph;
   isStale: boolean;
   ageMs: number | null;
@@ -33,8 +30,9 @@ export interface ControlFreshnessView {
 
 /**
  * Classifies control query state into 5 deterministic categories:
- * 로딩 / 실패 / 확인됨 / 재검증 중 / 미갱신.
- * Window-focus revalidation never promotes an existing snapshot to 미갱신.
+ * LOADING / FAILED / CONFIRMED / REVALIDATING / STALE.
+ * A read in flight never promotes an existing snapshot to STALE; callers pass `isFetching` false
+ * once the read has been in flight past CONTROL_STALE_MS since the last answer.
  */
 export function classifyControl(input: ControlFreshnessInput): ControlFreshnessView {
   const ageMs =
@@ -71,7 +69,7 @@ export function classifyControl(input: ControlFreshnessInput): ControlFreshnessV
     };
   }
 
-  if (input.isWindowFocusRevalidating || input.isFetching) {
+  if (input.isFetching) {
     return {
       kind: 'REVALIDATING',
       label: '재검증 중',
@@ -84,7 +82,7 @@ export function classifyControl(input: ControlFreshnessInput): ControlFreshnessV
   if (ageMs === null || ageMs > CONTROL_STALE_MS) {
     return {
       kind: 'STALE',
-      label: '미갱신',
+      label: refreshedAgo(ageMs),
       glyph: 'unknown',
       isStale: true,
       ageMs,

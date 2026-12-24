@@ -72,8 +72,6 @@ pub(super) fn eval_numeric(
         | NumericExpr::MoveSinceLastFillBps => eval_execution_operand(expr, context, path)?,
         NumericExpr::UtcHour => context.utc_hour,
         NumericExpr::UtcMinute => context.utc_minute,
-        NumericExpr::EvidenceMultiplier => context.evidence_multiplier,
-        NumericExpr::EvidenceCoverage => context.evidence_coverage,
         NumericExpr::Add { .. }
         | NumericExpr::Sub { .. }
         | NumericExpr::Mul { .. }

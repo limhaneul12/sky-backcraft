@@ -129,7 +129,6 @@ async fn latest_state_coalesces_without_exposing_private_health() {
     status.private.state = RealtimeConnectionState::Error;
     status.private.failure_code = Some(crate::contracts::RealtimeFeedFailureCode::Authentication);
     let (sender, receiver) = watch::channel(status);
-    let budget = Arc::new(Semaphore::new(1));
     let state = Subscriber {
         latest: receiver,
         authorization: RealtimeEventAuthorization::PublicMarket,
@@ -160,7 +159,6 @@ async fn latest_state_coalesces_without_exposing_private_health() {
     assert_eq!(latest["private"]["connection_count"], 0);
     state.cancellation.cancel();
     assert!(next_event(state).await.is_none());
-    assert_eq!(budget.available_permits(), 1);
 }
 
 #[tokio::test]

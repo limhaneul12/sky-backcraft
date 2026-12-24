@@ -164,7 +164,7 @@ export const CleanupSection = memo(function CleanupSection({ onError }: { onErro
         }
         if (scope.current !== client) return;
         await Promise.all(
-          ['paper-sessions', 'paper-sessions-summary', 'storage-usage'].map((key) =>
+          ['paper-sessions', 'storage-usage'].map((key) =>
             queryClient.invalidateQueries({ queryKey: [key] }),
           ),
         );
@@ -255,7 +255,7 @@ export const CleanupSection = memo(function CleanupSection({ onError }: { onErro
 
       <Group
         title="전략"
-        note="내가 만든 전략만 표시합니다. 기본 내장 전략은 지울 수 없습니다."
+        note="사용 중이지 않은 전략만 지울 수 있습니다."
         actions={
           <button
             type="button"

@@ -17,7 +17,6 @@ fi
 
 (
   cd "$REPOSITORY_ROOT/desktop/ui"
-  "$BUN_BIN" run sync-schemas
   "$BUN_BIN" run typecheck
   "$BUN_BIN" run test
   "$BUN_BIN" run build

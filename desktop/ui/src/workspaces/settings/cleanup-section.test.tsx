@@ -18,7 +18,13 @@ describe('정리: 모의 전체 정지', () => {
         const url = String(input);
         if (init?.method === 'POST') posts.push(url);
         if (url.endsWith('/desktop/ui/paper-overview')) {
-          return json({ sessions: [], active_count: 2, stopped_count: 0, ws_banner: { headline_ko: '대기', tone: 'muted' } });
+          return json({
+            sessions: [],
+            active_count: 2,
+            stopped_count: 0,
+            recent_reconnects: [],
+            ws_banner: { state: 'IDLE', is_recovering: false, events_last_60s: 0, last_received_at_utc: null, recovery_pages_scanned: null, recovery_page_limit: null },
+          });
         }
         if (url.endsWith('/desktop/ui/paper-stop-all')) return json({ stopped_count: 2 });
         return new Response('{}', { status: 500 });

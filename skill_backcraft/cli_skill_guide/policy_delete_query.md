@@ -14,7 +14,7 @@ Side effect: read.
 ## Notes
 
 - Request states: `PENDING`, `COMPLETE`, `PARTIAL`, `INTERRUPTED`. Item statuses: `PENDING`, `DELETED`,
-  `BLOCKED`, `STALE`, `FAILED`, `INTERRUPTED_NOT_APPLIED`, with reason codes such as `BUILTIN_POLICY`,
+  `BLOCKED`, `STALE`, `FAILED`, `INTERRUPTED_NOT_APPLIED`, with reason codes such as
   `REFERENCED_PAPER`, `REFERENCED_AUTOMATION`, `ACTIVE_JOB`, `PREVIEW_EXPIRED`, `SCOPE_CHANGED`.
 - Use it after a lost [`policy_delete_write`](policy_delete_write.md) reply instead of resending.
 

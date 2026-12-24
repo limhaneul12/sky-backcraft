@@ -1,9 +1,7 @@
 //! Argument parsing and the mapping of lab outcomes onto MCP tool results and
 //! protocol errors, shared by every tool group.
 
-use crate::contracts::{
-    LabError, McpDiagnosticError, argument_parse_hint, conflicting_legacy_input, cursor_conflict,
-};
+use crate::contracts::{LabError, McpDiagnosticError, argument_parse_hint};
 use rmcp::{
     ErrorData as McpError,
     model::{CallToolResult, ContentBlock, JsonObject, MetaObject},
@@ -12,8 +10,6 @@ use serde::{Serialize, de::DeserializeOwned};
 
 /// Deserialize `tool`'s arguments. A failure carries the `CONTRACT_PARSE` hint:
 /// the field the parser names and the schema command for the request's action.
-/// A request that sends `cursor` together with its legacy paging input is refused
-/// here, before any handler or database call, as `invalid_params` like a bad limit.
 pub(super) fn parse_arguments<T: DeserializeOwned>(
     tool: &str,
     arguments: JsonObject,
@@ -28,8 +24,7 @@ pub(super) fn parse_arguments<T: DeserializeOwned>(
         let value = arguments.get(key)?.as_str()?;
         Some((key, value.to_owned()))
     });
-    let conflict = conflicting_legacy_input(&arguments);
-    let parsed = serde_json::from_value(serde_json::Value::Object(arguments)).map_err(|error| {
+    serde_json::from_value(serde_json::Value::Object(arguments)).map_err(|error| {
         let message = error.to_string();
         // A mistyped action has no schema of its own: point at the tool and the tag.
         let unknown_action = action
@@ -47,11 +42,7 @@ pub(super) fn parse_arguments<T: DeserializeOwned>(
             hint.offending_field = Some((*key).to_owned());
         }
         McpError::invalid_params(message, serde_json::to_value(hint).ok())
-    })?;
-    match conflict {
-        Some(legacy) => Err(invalid_params(&cursor_conflict(legacy))),
-        None => Ok(parsed),
-    }
+    })
 }
 
 /// Protocol `invalid_params` error. Its data is the actionable hint; a request

@@ -16,10 +16,9 @@ use backcraft_interface::realtime_events::RealtimeEventTasks;
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
 use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
-use config::{McpServeConfig, ServerAuth};
+use config::McpServeConfig;
 use routers::{
-    build_cli_router, build_desktop_router, build_public_mcp_and_oauth_routers,
-    build_public_realtime_router,
+    build_cli_router, build_desktop_router, build_mcp_router, build_public_realtime_router,
 };
 use std::future::IntoFuture;
 
@@ -28,20 +27,9 @@ use std::future::IntoFuture;
 pub(super) fn run(args: &[String]) -> Result<(), LabError> {
     validate_args(
         args,
-        &[
-            "--bind",
-            "--port",
-            "--desktop-port",
-            "--data-root",
-            "--public-url",
-        ],
-        &[
-            "--allow-network-bind",
-            "--oauth",
-            "--trading-mcp",
-            "--live-order-control",
-        ],
-        &["--allow-host"],
+        &["--bind", "--port", "--desktop-port", "--data-root"],
+        &["--trading-mcp", "--live-order-control"],
+        &[],
     )?;
     let mut config = McpServeConfig::parse(args)?;
     let private_exchange = config.private_exchange()?;
@@ -79,23 +67,12 @@ async fn run_mcp_serve(
         port,
         desktop_port,
         data_root,
-        allow_hosts,
         auth: server_auth,
         desktop_access_token,
         trading_mcp,
-        live_order_control,
+        live_order_control: _,
         live_policy: _,
     } = server;
-    let server_auth = match server_auth {
-        ServerAuth::OAuth(oauth) => {
-            ServerAuth::OAuth(oauth.with_persistent_clients(database.clone()).await?)
-        }
-        ServerAuth::None => ServerAuth::None,
-    };
-    let oauth_state_for_desktop = match &server_auth {
-        ServerAuth::OAuth(oauth) => Some(oauth.clone()),
-        ServerAuth::None => None,
-    };
     let exposure = server_auth.exposure();
     let cancellation = tokio_util::sync::CancellationToken::new();
     // `--port 0` takes a port the system assigns; every origin, host and log
@@ -119,10 +96,6 @@ async fn run_mcp_serve(
         format!("http://localhost:{port}"),
         format!("http://[::1]:{port}"),
     ];
-    config
-        .allowed_origins
-        .extend(allow_hosts.iter().map(|host| format!("https://{host}")));
-    config.allowed_hosts.extend(allow_hosts.iter().cloned());
     let allowed_origins: std::sync::Arc<[String]> = config.allowed_origins.clone().into();
     let listener = backcraft_interface::transport::BoundedListener::new(
         listener,
@@ -130,8 +103,15 @@ async fn run_mcp_serve(
     );
     let state = listener.state();
     // Published before the job runtime starts so no concurrent storage scan can
-    // observe the descriptor's temporary file; removed after every lane joins.
+    // observe either descriptor's temporary file; removed after every lane joins.
     let (cli_tcp, cli_port, cli_endpoint_file) = bind_cli_endpoint(&data_root).await?;
+    let (mcp_endpoint_file, trading_tokens) = if trading_mcp {
+        let (published, tokens) =
+            backcraft_cli::mcp_endpoint::PublishedMcpEndpoint::publish(&data_root, port)?;
+        (Some(published), Some(tokens))
+    } else {
+        (None, None)
+    };
     // Claimed before any listener serves a request; only the MCP services'
     // verifier issues approvals with it.
     let approval_issuer =
@@ -155,26 +135,6 @@ async fn run_mcp_serve(
     } else {
         None
     };
-    if trading_mcp && live_order_control {
-        let ServerAuth::OAuth(oauth) = &server_auth else {
-            return Err(LabError::InvalidConfig(
-                "managed trading consent requires OAuth authentication".into(),
-            ));
-        };
-        let (controlled, controllers) = desktop_upbit_exchange.as_ref().ok_or_else(|| {
-            LabError::InvalidConfig(
-                "managed OAuth trading requires the credential-backed exchange service".into(),
-            )
-        })?;
-        if controllers.send().is_none() {
-            return Err(LabError::InvalidConfig(
-                "managed OAuth trading requires the shared live-order send gate".into(),
-            ));
-        }
-        oauth
-            .bind_managed_live_order_control(controlled.controls.live_order().clone())
-            .map_err(LabError::InvalidConfig)?;
-    }
     let automation_private_venue = desktop_upbit_exchange.as_ref().map_or_else(
         backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock,
         |(controlled, _)| controlled.exchange.client().clone(),
@@ -195,11 +155,14 @@ async fn run_mcp_serve(
     .await?;
     let job_service = jobs.service();
     let realtime_tasks = RealtimeEventTasks::default();
-    let realtime_router =
-        build_public_realtime_router(&server_auth, &job_service, &cancellation, &realtime_tasks);
-    let (mcp_router, oauth_routes) = build_public_mcp_and_oauth_routers(
-        &server_auth,
-        trading_mcp,
+    let realtime_router = build_public_realtime_router(
+        trading_tokens.as_ref(),
+        &job_service,
+        &cancellation,
+        &realtime_tasks,
+    );
+    let mcp_router = build_mcp_router(
+        trading_tokens.as_ref(),
         &database,
         &upbit,
         &job_service,
@@ -241,7 +204,6 @@ async fn run_mcp_serve(
                     &upbit,
                     &job_service,
                     &desktop_exchange,
-                    oauth_state_for_desktop,
                     &cancellation,
                     &realtime_tasks,
                 );
@@ -271,7 +233,6 @@ async fn run_mcp_serve(
                     &upbit,
                     &job_service,
                     &desktop_exchange,
-                    oauth_state_for_desktop,
                     &cancellation,
                     &realtime_tasks,
                 );
@@ -286,12 +247,8 @@ async fn run_mcp_serve(
         format!("localhost:{port}"),
         format!("[::1]:{port}"),
     ]
-    .into_iter()
-    .chain(allow_hosts)
-    .collect::<Vec<_>>()
     .into();
-    let app = oauth_routes
-        .merge(mcp_router)
+    let app = mcp_router
         .merge(merged_desktop_router)
         .merge(realtime_router);
     let app = apply_public_host_origin_and_desktop_gate(
@@ -404,12 +361,16 @@ async fn run_mcp_serve(
     // Every lane and the job runtime have joined; nothing can still scan the root.
     let cli_endpoint_removed =
         backcraft_cli::cli_endpoint::PublishedEndpoint::remove(cli_endpoint_file);
+    let mcp_endpoint_removed = mcp_endpoint_file
+        .map(backcraft_cli::mcp_endpoint::PublishedMcpEndpoint::remove)
+        .transpose();
     server_result?;
     desktop_result?;
     cli_result?;
     jobs_result?;
     realtime_result?;
     cli_endpoint_removed?;
+    mcp_endpoint_removed?;
     if job_runtime_stopped {
         return Err(LabError::Internal(
             "job runtime stopped unexpectedly".into(),

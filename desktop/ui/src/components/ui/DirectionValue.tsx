@@ -12,14 +12,12 @@ export function DirectionValue({
   amount,
   ratio,
   masked = false,
-  decimals = 0,
   className = '',
 }: {
   amount?: DecimalInput;
   /** A ratio such as "0.0123", shown as +1.23%. */
   ratio?: DecimalInput;
   masked?: boolean;
-  decimals?: number;
   className?: string;
 }) {
   const amountSign = decimalSign(amount ?? null);
@@ -35,7 +33,7 @@ export function DirectionValue({
     sign === 'positive' ? 'text-[var(--dir-up)]' : sign === 'negative' ? 'text-[var(--dir-down)]' : 'text-[var(--muted-foreground)]';
   const arrow = sign === 'positive' ? '↑' : sign === 'negative' ? '↓' : '';
   const parts: string[] = [];
-  if (amountSign !== 'unknown') parts.push(formatKrw(amount, { signed: true, masked, decimals }));
+  if (amountSign !== 'unknown') parts.push(formatKrw(amount, { signed: true, masked, decimals: 0 }));
   if (decimalSign(ratio ?? null) !== 'unknown') {
     const percent = formatPercentFromRatio(ratio, { signed: true });
     parts.push(amountSign !== 'unknown' ? `(${percent})` : percent);

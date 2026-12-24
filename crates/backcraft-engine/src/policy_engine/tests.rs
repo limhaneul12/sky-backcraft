@@ -5,19 +5,18 @@ use backcraft_contracts::policy::{
     RulesProgram,
 };
 use backcraft_contracts::{
-    AssetQuantity, CandleRecord, ContentHash, FrozenPolicyRevision, ObservationId,
-    PolicyRevisionRef, PriceKrw, ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef,
-    ProviderAbsenceSpan, QuoteAmount, RawObjectId, observation_digest,
+    AssetQuantity, CandleRecord, ContentHash, ObservationId, PriceKrw, ProviderAbsenceAnchor,
+    ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, QuoteAmount, RawObjectId, observation_digest,
 };
 use chrono::{Duration, TimeZone, Utc};
+use rust_decimal::Decimal;
 
 #[test]
 fn legacy_policy_trace_and_empty_role_metadata_roundtrip_without_new_fields() {
     let old_trace = serde_json::json!({
         "matched_rule_id": null,
         "state_before": [],
-        "state_after": [],
-        "evidence": null
+        "state_after": []
     });
     let decoded_trace: backcraft_contracts::PolicyTrace =
         serde_json::from_value(old_trace.clone()).expect("legacy policy trace JSON");
@@ -158,7 +157,10 @@ fn verified_decision_gap_uses_only_actual_bars_and_preserves_dense_defaults() ->
     let definition = definition(RulesProgram {
         indicators: vec![PolicyIndicator {
             id: "close_sma".into(),
-            indicator: PolicyIndicatorKind::Sma { window: 2 },
+            indicator: PolicyIndicatorKind::Sma {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: None,
             source_market: None,
         }],
@@ -173,11 +175,11 @@ fn verified_decision_gap_uses_only_actual_bars_and_preserves_dense_defaults() ->
         PolicyEvaluator::compile_frozen_revision(&revision, market(), CandleInterval::H1)?;
     let previous = canonical_observation(17, 100);
     let next = canonical_observation(22, 110);
-    assert!(evaluator.observe(&previous, cash(), None)?.is_none());
+    assert!(evaluator.observe(&previous, cash())?.is_none());
     let before_gap = serde_json::to_value(&evaluator)?;
 
     assert!(matches!(
-        evaluator.observe(&next, cash(), None),
+        evaluator.observe(&next, cash()),
         Err(LabError::DataGap(_))
     ));
     assert_eq!(serde_json::to_value(&evaluator)?, before_gap);
@@ -190,7 +192,7 @@ fn verified_decision_gap_uses_only_actual_bars_and_preserves_dense_defaults() ->
         "one-uncovered-h1-slot",
     );
     assert!(matches!(
-        evaluator.observe_with_provider_coverage(&next, cash(), None, &one_slot_short),
+        evaluator.observe_with_provider_coverage(&next, cash(), &one_slot_short),
         Err(LabError::DataGap(_))
     ));
     assert_eq!(serde_json::to_value(&evaluator)?, before_gap);
@@ -203,7 +205,7 @@ fn verified_decision_gap_uses_only_actual_bars_and_preserves_dense_defaults() ->
         "wrong-market-gap",
     );
     assert!(matches!(
-        evaluator.observe_with_provider_coverage(&next, cash(), None, &wrong_market_coverage),
+        evaluator.observe_with_provider_coverage(&next, cash(), &wrong_market_coverage),
         Err(LabError::DataGap(_))
     ));
     assert_eq!(serde_json::to_value(&evaluator)?, before_gap);
@@ -216,7 +218,7 @@ fn verified_decision_gap_uses_only_actual_bars_and_preserves_dense_defaults() ->
         "verified-h1-gap",
     );
     let result = evaluator
-        .observe_with_provider_coverage(&next, cash(), None, &coverage)?
+        .observe_with_provider_coverage(&next, cash(), &coverage)?
         .expect("second actual bar meets SMA warmup");
     assert_eq!(result.indicators.completed_bars_seen, 2);
     assert_eq!(evaluator.completed_bars_seen(), 2);
@@ -230,14 +232,6 @@ fn verified_decision_gap_uses_only_actual_bars_and_preserves_dense_defaults() ->
     Ok(())
 }
 
-fn parse_ts(rfc3339: &str) -> UtcTimestamp {
-    UtcTimestamp(
-        chrono::DateTime::parse_from_rfc3339(rfc3339)
-            .expect("valid rfc3339 timestamp")
-            .with_timezone(&chrono::Utc),
-    )
-}
-
 #[test]
 fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collision() {
     let def = definition(RulesProgram {
@@ -248,22 +242,11 @@ fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collisi
         signal_expiry: PolicySignalExpiry::DecisionBars { bars: 1 },
         condition_roles: Vec::new(),
     });
-    let rev = FrozenPolicyRevision {
-        reference: PolicyRevisionRef {
-            policy_id: backcraft_contracts::PolicyId::new("policy-scalp").expect("id"),
-            revision_id: backcraft_contracts::PolicyRevisionId::new("rev-scalp").expect("rev"),
-            definition_digest: backcraft_contracts::ContentHash::of_value(&def).expect("digest"),
-        },
-        revision_number: 1,
-        parent_revision_id: None,
-        family: backcraft_contracts::StrategyKind::Other,
-        origin: backcraft_contracts::PolicyOrigin::User,
-        definition: def,
-    };
+    let rev = frozen_revision(def, "scalp");
     let evaluator =
         PolicyEvaluator::compile_frozen_revision(&rev, market(), CandleInterval::M1).expect("eval");
-    let t0 = parse_ts("2026-10-31T01:10:00Z");
-    let range_end = parse_ts("2026-10-31T02:00:00Z");
+    let t0 = time("2026-10-31T01:10:00Z");
+    let range_end = time("2026-10-31T02:00:00Z");
 
     // 1. latency_ms == 0: order_signal_expiry is byte-for-byte identical to signal_expiry
     let sig_exp = evaluator
@@ -273,13 +256,13 @@ fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collisi
         .order_signal_expiry(t0, t0, CandleInterval::M1, CandleInterval::M1, range_end)
         .expect("ord_exp_zero");
     assert_eq!(sig_exp, ord_exp_zero);
-    assert_eq!(ord_exp_zero, parse_ts("2026-10-31T01:11:00Z"));
+    assert_eq!(ord_exp_zero, time("2026-10-31T01:11:00Z"));
 
     // 2. M1/M1 with latency_ms == 250 (reproducing XRP M1 Scalp PAPER v1):
     let effective_250ms = UtcTimestamp(t0.0 + chrono::Duration::milliseconds(250));
     let first_open_m1 =
         first_eligible_execution_open(t0, effective_250ms, CandleInterval::M1).expect("first_open");
-    assert_eq!(first_open_m1, parse_ts("2026-10-31T01:11:00Z"));
+    assert_eq!(first_open_m1, time("2026-10-31T01:11:00Z"));
     let ord_exp_250ms = evaluator
         .order_signal_expiry(
             t0,
@@ -289,7 +272,7 @@ fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collisi
             range_end,
         )
         .expect("ord_exp_250ms");
-    assert_eq!(ord_exp_250ms, parse_ts("2026-10-31T01:12:00Z"));
+    assert_eq!(ord_exp_250ms, time("2026-10-31T01:12:00Z"));
     assert!(first_open_m1 >= effective_250ms && first_open_m1 < ord_exp_250ms);
 
     // 3. M5/M5 vs M5/M1 with latency_ms == 60_000 (1 minute):
@@ -303,7 +286,7 @@ fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collisi
             range_end,
         )
         .expect("m5/m5");
-    assert_eq!(ord_exp_m5_m5, parse_ts("2026-10-31T01:20:00Z"));
+    assert_eq!(ord_exp_m5_m5, time("2026-10-31T01:20:00Z"));
     let ord_exp_m5_m1 = evaluator
         .order_signal_expiry(
             t0,
@@ -313,5 +296,5 @@ fn first_eligible_execution_open_and_order_signal_expiry_resolve_latency_collisi
             range_end,
         )
         .expect("m5/m1");
-    assert_eq!(ord_exp_m5_m1, parse_ts("2026-10-31T01:16:00Z"));
+    assert_eq!(ord_exp_m5_m1, time("2026-10-31T01:16:00Z"));
 }

@@ -160,9 +160,9 @@ impl JobService {
             }
         }
         let identifier = client_identifier.clone();
-        let detail = venue
-            .order_by_identifier(&identifier)
-            .await
+        let detail = self
+            .look_up_order(venue, &identifier)
+            .await?
             .map_err(client_error)?;
         let Some(detail) = detail else {
             return Err(LabError::OutcomeUnknown(format!(
@@ -243,7 +243,7 @@ impl JobService {
                 "cancel recovery adapter identity differs from the durable session account".into(),
             ));
         }
-        let detail = venue.order_by_identifier(client_identifier).await;
+        let detail = self.look_up_order(venue, client_identifier).await?;
         match detail {
             Ok(Some(detail)) if pending.claimed => {
                 let detail: UpbitOrderDetail = detail.into();

@@ -1,6 +1,8 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { makeRequestId } from '@/lib/decimal';
-import { classifyCommandFailure } from '@/lib/liveops/operatorCommands';
+import { CONTROL_STALE_MS } from '@/lib/liveops/controlFreshness';
+import { classifyCommandFailure, type CommandFailure } from '@/lib/liveops/operatorCommands';
+import { useWorkbench } from '@/state/workbench';
 import { ConfirmDialog } from './ui/ConfirmDialog';
 import { ModalShell } from './ui/Primitives';
 import { StatusGlyph } from './ui/StatusGlyph';
@@ -15,11 +17,12 @@ type Notice =
   | { kind: 'not_sent'; text: string };
 
 /**
- * A desktop-only operator command behind a reason and a confirmation. The reason is required. The
+ * An operator command behind a confirmation, and a required reason when the command records one. The
  * request is built once, at the first send, from a read taken then (`prepare`); a retry of an
  * unknown outcome sends that same request under the same id, so the server's idempotency answers
  * it. A refusal changes nothing here: the dialog stays open and the next try gets a new id and a
- * new read.
+ * new read. A send with no answer after `CONTROL_STALE_MS` reads as unknown, so the dialog can be
+ * closed; the request is not aborted and its late answer still counts while the dialog is open.
  */
 export function OperatorCommandDialog<B extends object, R>({
   title,
@@ -27,7 +30,10 @@ export function OperatorCommandDialog<B extends object, R>({
   irreversible,
   confirmLabel,
   idPrefix,
-  refusals,
+  refusals = {},
+  askReason = true,
+  confirmDisabled = false,
+  classify = (error) => classifyCommandFailure(error, refusals),
   facts,
   prepare,
   send,
@@ -40,14 +46,20 @@ export function OperatorCommandDialog<B extends object, R>({
   irreversible: string;
   confirmLabel: string;
   idPrefix: string;
-  refusals: Readonly<Record<string, string>>;
+  refusals?: Readonly<Record<string, string>>;
+  /** False for a command whose request has no reason field; `send` then gets an empty one. */
+  askReason?: boolean;
+  /** Additional gate preventing confirmation (for example, manual input verification). */
+  confirmDisabled?: boolean;
+  /** Sorts a thrown error; the default reads the operator routes' `reason_code` through `refusals`. */
+  classify?: (error: unknown) => CommandFailure;
   /** What the operator is confirming, shown above the reason field. */
   facts: ReactNode;
   /** Reads what the request must carry right now; `ok: false` stops the command before sending. */
   prepare: () => Promise<Prepared<B>>;
   send: (body: B & { request_id: string; reason: string }) => Promise<R>;
   onDone: (response: R) => void;
-  /** When given, a success stays on screen as this content until the operator closes it. `onDone` runs at once. */
+  /** A success stays on screen as this content until the operator closes it; `null` holds nothing. `onDone` runs at once. */
   renderDone?: (response: R) => ReactNode;
   onClose: () => void;
 }) {
@@ -58,12 +70,34 @@ export function OperatorCommandDialog<B extends object, R>({
   const [notice, setNotice] = useState<Notice | null>(null);
   const frozen = useRef<(B & { request_id: string; reason: string }) | null>(null);
   const sending = useRef(false);
+  const attempts = useRef(0);
+  const pending = useRef(0);
+  const settled = useRef(false);
+  const closed = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
   const trimmed = reason.trim();
+  const { pushToast } = useWorkbench();
+  const unknown = notice?.kind === 'unknown';
+  // Closing drops the request id, so an unconfirmed outcome leaves a notice behind.
+  const close = () => {
+    if (unknown) pushToast(`${title} · 결과를 확인하지 못한 채 닫았습니다. 서버가 받았을 수 있으니 현재 상태를 확인하십시오`, 'warn');
+    closed.current = true;
+    clearTimeout(timer.current);
+    onClose();
+  };
 
   const submit = async () => {
-    if (trimmed === '' || sending.current) return;
+    if (confirmDisabled || (askReason && trimmed === '') || sending.current) return;
     sending.current = true;
     setBusy(true);
+    const attempt = ++attempts.current;
+    // A timed-out attempt that ends later must not unlock the retry that replaced it.
+    const release = () => {
+      if (attempt !== attempts.current) return;
+      sending.current = false;
+      setBusy(false);
+    };
     try {
       if (frozen.current === null) {
         const prepared = await prepare();
@@ -73,27 +107,42 @@ export function OperatorCommandDialog<B extends object, R>({
         }
         frozen.current = { ...prepared.body, request_id: requestId, reason: trimmed };
       }
+      pending.current += 1;
+      const waiting = setTimeout(() => {
+        setNotice({ kind: 'unknown', code: null });
+        release();
+      }, CONTROL_STALE_MS);
+      timer.current = waiting;
       try {
         const response = await send(frozen.current);
+        if (closed.current || settled.current) return;
+        settled.current = true;
+        clearTimeout(timer.current);
         // The side effects run now; a success view, if any, only waits to be read and closed.
         onDone(response);
-        if (renderDone) setDone({ response });
+        if (renderDone?.(response)) setDone({ response });
       } catch (error) {
-        const failure = classifyCommandFailure(error, refusals);
-        if (failure.kind === 'refused') {
+        if (closed.current || settled.current) return;
+        const failure = classify(error);
+        if (failure.kind === 'unknown') {
+          setNotice(failure);
+        } else if (pending.current > 1) {
+          // Another send of this request is still out: keep its id and body until it answers.
+          setNotice({ kind: 'unknown', code: failure.code });
+        } else {
           frozen.current = null;
           setRequestId(makeRequestId(idPrefix));
           setNotice(failure);
-        } else {
-          setNotice(failure);
         }
+      } finally {
+        pending.current -= 1;
+        clearTimeout(waiting);
       }
     } catch {
       // `prepare` failed before anything was sent.
       setNotice({ kind: 'not_sent', text: '서버 상태를 읽지 못해 보내지 않았습니다. 서버에는 아무것도 보내지 않았습니다' });
     } finally {
-      sending.current = false;
-      setBusy(false);
+      release();
     }
   };
 
@@ -122,25 +171,28 @@ export function OperatorCommandDialog<B extends object, R>({
       title={title}
       description={description}
       irreversible={irreversible}
-      confirmLabel={notice?.kind === 'unknown' ? `같은 요청으로 다시 시도 · ${confirmLabel}` : confirmLabel}
+      confirmLabel={unknown ? `같은 요청으로 다시 시도 · ${confirmLabel}` : confirmLabel}
+      cancelLabel={unknown ? '닫기 (결과 미확인)' : '취소'}
       busy={busy}
-      confirmDisabled={trimmed === ''}
+      confirmDisabled={confirmDisabled || (askReason && trimmed === '')}
       onConfirm={() => void submit()}
-      onClose={onClose}
+      onClose={close}
     >
       {facts}
-      <label className="block space-y-1">
-        <span className="font-semibold">사유 (필수 · 기록에 남습니다)</span>
-        <textarea
-          value={reason}
-          maxLength={512}
-          rows={2}
-          readOnly={frozen.current !== null}
-          disabled={busy}
-          onChange={(event) => setReason(event.target.value)}
-          className="control-field w-full px-2 py-1"
-        />
-      </label>
+      {askReason ? (
+        <label className="block space-y-1">
+          <span className="font-semibold">사유 (필수 · 기록에 남습니다)</span>
+          <textarea
+            value={reason}
+            maxLength={512}
+            rows={2}
+            readOnly={frozen.current !== null}
+            disabled={busy}
+            onChange={(event) => setReason(event.target.value)}
+            className="control-field w-full px-2 py-1"
+          />
+        </label>
+      ) : null}
       {notice ? (
         <div role="alert" data-testid="operator-command-notice" data-kind={notice.kind} className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2 space-y-1">
           {notice.kind === 'refused' ? (

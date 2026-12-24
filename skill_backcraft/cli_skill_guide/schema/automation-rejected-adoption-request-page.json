@@ -1,0 +1,662 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AutomationRejectedAdoptionRequestPage",
+  "description": "Paginated list of rejected `register_approval` requests (newest first).",
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/AutomationRejectedAdoptionRequestItem"
+      }
+    },
+    "next_cursor": {
+      "description": "Send back unchanged as `cursor` for the next page; null at the last page.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "next_offset": {
+      "description": "Deprecated: the same value as `next_cursor`.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint32",
+      "minimum": 0
+    },
+    "returned_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
+    "total_count": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "items",
+    "returned_count",
+    "total_count"
+  ],
+  "$defs": {
+    "AutomationAdoptionApprovalInput": {
+      "description": "Frozen strategy research specification and review approval input submitted for registration.",
+      "type": "object",
+      "properties": {
+        "acceptance_criteria_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "account_identity": {
+          "type": "string"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "approved_active_from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved_active_until": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UtcTimestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "approved_capital_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "approved_risk": {
+          "$ref": "#/$defs/AutomationRiskPolicy"
+        },
+        "cost_assumptions_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "criteria_frozen_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "dataset_id": {
+          "type": "string"
+        },
+        "dataset_semantic_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "decision_interval": {
+          "$ref": "#/$defs/CandleInterval"
+        },
+        "evaluation_completed_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "fee_bps": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "in_sample_run_id": {
+          "type": "string"
+        },
+        "market": {
+          "type": "string"
+        },
+        "mode": {
+          "$ref": "#/$defs/AutomationSessionMode"
+        },
+        "out_of_sample_run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "paper_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_ref": {
+          "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "reentry_cooldown_bars": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "research_suite_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "review_note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slippage_bps": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "valid_from_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "valid_until_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "warmup_bars": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "approval_id",
+        "account_identity",
+        "mode",
+        "policy_ref",
+        "dataset_id",
+        "dataset_semantic_digest",
+        "market",
+        "decision_interval",
+        "cost_assumptions_digest",
+        "fee_bps",
+        "slippage_bps",
+        "approved_capital_krw",
+        "warmup_bars",
+        "approved_risk",
+        "acceptance_criteria_digest",
+        "criteria_frozen_at_utc",
+        "evaluation_completed_at_utc",
+        "in_sample_run_id",
+        "valid_from_utc",
+        "valid_until_utc"
+      ]
+    },
+    "AutomationApprovalEvidenceStatus": {
+      "description": "Honest provenance of a local SQLite check performed at approval registration.",
+      "oneOf": [
+        {
+          "description": "Referenced artifact existed in the local SQLite store and matched its frozen identity.",
+          "type": "string",
+          "const": "VERIFIED_LOCAL"
+        },
+        {
+          "description": "Referenced artifact was not stored in this local SQLite database; retained as an\nunverified external reference rather than falsely promoted to verified.",
+          "type": "string",
+          "const": "EXTERNAL_REFERENCE"
+        },
+        {
+          "description": "Optional reference was omitted from the approval record.",
+          "type": "string",
+          "const": "NOT_PROVIDED"
+        }
+      ]
+    },
+    "AutomationApprovalId": {
+      "description": "Bounded opaque identity for a durable strategy adoption approval record.",
+      "type": "string"
+    },
+    "AutomationApprovalLocalEvidenceVerification": {
+      "description": "Verification summary of research and evaluation artifacts linked at registration time.",
+      "type": "object",
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "in_sample_run": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "out_of_sample_run": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "paper_session": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "policy_revision": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        },
+        "research_suite": {
+          "$ref": "#/$defs/AutomationApprovalEvidenceStatus"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_revision",
+        "dataset",
+        "in_sample_run",
+        "out_of_sample_run",
+        "research_suite",
+        "paper_session"
+      ]
+    },
+    "AutomationRejectedAdoptionRequestItem": {
+      "description": "One rejected `register_approval` request awaiting owner review in the\nnative desktop app, paired with live local-evidence inspection.",
+      "type": "object",
+      "properties": {
+        "account_identity": {
+          "type": "string"
+        },
+        "approval": {
+          "$ref": "#/$defs/AutomationAdoptionApprovalInput"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/AutomationApprovalId"
+        },
+        "created_at_utc": {
+          "$ref": "#/$defs/UtcTimestamp"
+        },
+        "local_evidence": {
+          "description": "Server-computed local SQLite evidence status for this request's linked artifacts.",
+          "$ref": "#/$defs/AutomationApprovalLocalEvidenceVerification"
+        },
+        "max_stop_loss_krw": {
+          "description": "Server-computed max KRW loss at the declared stop-loss\n(`approved_capital_krw * hard_stop_loss_bps / 10_000`), absent only when\n`hard_stop_loss_bps` is unset.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "reason_code": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefusalReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "require_local_evidence": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "request_id",
+        "approval_id",
+        "account_identity",
+        "created_at_utc",
+        "reason",
+        "require_local_evidence",
+        "approval",
+        "local_evidence"
+      ]
+    },
+    "AutomationRiskPolicy": {
+      "description": "Shared account risk bounds frozen into every automation session.",
+      "type": "object",
+      "properties": {
+        "activation_loss_limit_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "block_warning_market_entries": {
+          "type": "boolean"
+        },
+        "breakeven_offset_bps": {
+          "description": "Optional offset in basis points (`0..breakeven_trigger_bps`) above entry\nreference price for the armed breakeven floor (defaults to `0` when\nomitted and `breakeven_trigger_bps` is set). Requires `breakeven_trigger_bps`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "breakeven_trigger_bps": {
+          "description": "Optional profit threshold in basis points (`1..=5_000`) above entry\nreference price that arms a breakeven stop floor.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_asset_exposure_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_balance_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_daily_loss_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_daily_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_estimated_slippage_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_feed_age_seconds": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_open_orders": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_order_notional_krw": {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        "max_orderbook_age_seconds": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_orders_per_interval": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "max_spread_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A\nsession counts from the bar after its stop decision, one bar longer\nthan a backtest with the same count, and bars missed while paused or\nduring a feed outage do not count.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "trailing_stop_bps": {
+          "description": "Optional trailing stop distance in basis points (`1..=5_000`) below the\nhighest price observed since episode entry. Ratchets upward only.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "max_order_notional_krw",
+        "max_daily_notional_krw",
+        "max_asset_exposure_krw",
+        "max_daily_loss_krw",
+        "max_open_orders",
+        "max_orders_per_interval",
+        "max_balance_age_seconds",
+        "max_feed_age_seconds"
+      ]
+    },
+    "AutomationSessionMode": {
+      "type": "string",
+      "enum": [
+        "MOCK",
+        "LIVE"
+      ]
+    },
+    "CandleInterval": {
+      "description": "Candle width of raw observation data. Batch A probes `H1`; `M1`/`M5` stay\nopt-in for fine execution research, per the three-resolution contract.",
+      "type": "string",
+      "enum": [
+        "m1",
+        "m5",
+        "m15",
+        "h1",
+        "h4",
+        "d1"
+      ]
+    },
+    "ContentHash": {
+      "description": "Lowercase SHA-256, validated at every serialized input boundary.",
+      "type": "string"
+    },
+    "PolicyRevisionRef": {
+      "type": "object",
+      "properties": {
+        "definition_digest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "policy_id": {
+          "type": "string"
+        },
+        "revision_id": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "policy_id",
+        "revision_id",
+        "definition_digest"
+      ]
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    },
+    "RefusalReasonCode": {
+      "description": "Stable machine-readable cause of a refused command. A classified refusal's\nmessage starts with the code (`\"CODE: detail\"`, or just `\"CODE\"`), so the\nmessage text and `reason_code` cannot disagree.",
+      "oneOf": [
+        {
+          "description": "`confirmation` is not the literal the command requires.",
+          "type": "string",
+          "const": "CONFIRMATION_REQUIRED"
+        },
+        {
+          "description": "The named automation session does not exist.",
+          "type": "string",
+          "const": "UNKNOWN_SESSION"
+        },
+        {
+          "description": "The command applies only to LIVE sessions.",
+          "type": "string",
+          "const": "NOT_LIVE_SESSION"
+        },
+        {
+          "description": "LIVE trading is not enabled on this server.",
+          "type": "string",
+          "const": "LIVE_TRADING_DISABLED"
+        },
+        {
+          "description": "The selected venue adapter does not serve the session's mode.",
+          "type": "string",
+          "const": "VENUE_MODE_MISMATCH"
+        },
+        {
+          "description": "The account adapter is not the account the session is scoped to.",
+          "type": "string",
+          "const": "ACCOUNT_IDENTITY_MISMATCH"
+        },
+        {
+          "description": "`expected_sequence` is not the session's current sequence; re-read it.",
+          "type": "string",
+          "const": "SESSION_SEQUENCE_CONFLICT"
+        },
+        {
+          "description": "The trading emergency latch is set.",
+          "type": "string",
+          "const": "EMERGENCY_LATCHED"
+        },
+        {
+          "description": "The session's state does not accept the command.",
+          "type": "string",
+          "const": "SESSION_STATE_NOT_ACKNOWLEDGEABLE"
+        },
+        {
+          "description": "The account has open, unresolved or reserved orders.",
+          "type": "string",
+          "const": "OPEN_OR_RESERVED_ORDERS"
+        },
+        {
+          "description": "The account has no LIVE activation reference.",
+          "type": "string",
+          "const": "LIVE_ACTIVATION_REFERENCE_MISSING"
+        },
+        {
+          "description": "The account's LIVE activation reference is not VERIFIED yet.",
+          "type": "string",
+          "const": "LIVE_ACTIVATION_REFERENCE_MARKS_PENDING"
+        },
+        {
+          "description": "A currency other than KRW differs from the ledger and the request\nnames no asset difference.",
+          "type": "string",
+          "const": "NON_KRW_CURRENCY_DIFFERS"
+        },
+        {
+          "description": "The fresh account read reconciles; there is no flow to acknowledge.",
+          "type": "string",
+          "const": "NO_KRW_DIFFERENCE"
+        },
+        {
+          "description": "A named difference (`expected_delta_krw` or `expected_asset_deltas`)\ndiffers from the fresh read's difference.",
+          "type": "string",
+          "const": "ACCOUNT_FLOW_DELTA_MISMATCH"
+        },
+        {
+          "description": "A session on the account changed while the command was applied.",
+          "type": "string",
+          "const": "SESSION_CHANGED"
+        },
+        {
+          "description": "The exchange holds less of an asset than the sessions' ledger\npositions in it; stop the named sessions' positions first.",
+          "type": "string",
+          "const": "NON_KRW_POSITION_SHORTFALL"
+        },
+        {
+          "description": "No fresh finalized mark values an acknowledged asset.",
+          "type": "string",
+          "const": "ASSET_MARK_UNAVAILABLE"
+        },
+        {
+          "description": "The emergency latch is not set; there is nothing to clear.",
+          "type": "string",
+          "const": "EMERGENCY_NOT_LATCHED"
+        },
+        {
+          "description": "`expected_sequence` is not the trading control's current sequence.",
+          "type": "string",
+          "const": "TRADING_CONTROL_SEQUENCE_CONFLICT"
+        },
+        {
+          "description": "A position release needs a STOPPED session.",
+          "type": "string",
+          "const": "SESSION_NOT_STOPPED"
+        },
+        {
+          "description": "The session holds no position to release.",
+          "type": "string",
+          "const": "NO_POSITION_TO_RELEASE"
+        },
+        {
+          "description": "`expected_quantity` is not the session's remaining position.",
+          "type": "string",
+          "const": "POSITION_RELEASE_QUANTITY_MISMATCH"
+        },
+        {
+          "description": "Another session on the market already sold coins this session's\nfills bought, so the account's books no longer hold that much.",
+          "type": "string",
+          "const": "RELEASE_EXCEEDS_ACCOUNT_POSITION"
+        },
+        {
+          "description": "A LIVE approval's locally stored backtest evidence is older than the\nfreshness limit; re-run the evidence and register again.",
+          "type": "string",
+          "const": "APPROVAL_EVIDENCE_STALE"
+        },
+        {
+          "description": "The request exceeds the non-desktop autonomous money boundary and\nrequires confirmation in the native desktop app.",
+          "type": "string",
+          "const": "DESKTOP_APPROVAL_REQUIRED"
+        },
+        {
+          "description": "The durable trading-control grant is not active (stopped, admission\nblocked, or emergency latched).",
+          "type": "string",
+          "const": "LIVE_GRANT_INACTIVE"
+        },
+        {
+          "description": "No account capital ceiling has been configured for the account and mode.",
+          "type": "string",
+          "const": "ACCOUNT_CAPITAL_CAP_NOT_CONFIGURED"
+        },
+        {
+          "description": "LIVE session start requires a registered strategy adoption approval\nunder `ENFORCE_LIVE_APPROVAL`.",
+          "type": "string",
+          "const": "APPROVAL_REQUIRED_BY_POLICY"
+        },
+        {
+          "description": "Account balance snapshot or finalized candle feed is not fresh.",
+          "type": "string",
+          "const": "BALANCE_OR_FEED_NOT_FRESH"
+        }
+      ]
+    },
+    "UtcTimestamp": {
+      "description": "UTC instant, serialized as RFC 3339.",
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

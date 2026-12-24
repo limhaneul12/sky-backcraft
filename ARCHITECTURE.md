@@ -24,11 +24,12 @@ crates/
   backcraft-storage      the SQLite owner, migrations and every store
   backcraft-runtime      job runner, automation service, realtime feeds,
                          trading and live-order control services
-  backcraft-interface    MCP server and tools, OAuth, desktop API projections,
-                         realtime event stream, transports, log output
+  backcraft-interface    MCP server and tools, local loopback bearer auth,
+                         desktop API projections, realtime event stream,
+                         transports, log output
   backcraft-cli          the `backcraft` binary: command parsing and dispatch,
-                         listener wiring, the CLI endpoint and its client,
-                         build identity and receipt verification
+                         loopback listener wiring, CLI/MCP endpoints, `mcp-stdio`
+                         bridge, build identity and receipt verification
 xtask                    repository gates
 ```
 
@@ -63,9 +64,9 @@ stay `cfg(test)`. The binary's integration tests that spawn `backcraft` run a
 copy built without these features (`cargo xtask test` passes it in
 `BACKCRAFT_E2E_BINARY`).
 
-`backcraft-interface` (the MCP server and its tools, OAuth, the desktop API
-projections, the realtime event stream, the listener transport and the log
-subscriber) depends on runtime, storage and every crate below them, and on
+`backcraft-interface` (the MCP server and its tools, local loopback bearer auth,
+the desktop API projections, the realtime event stream, the listener transport and
+the log subscriber) depends on runtime, storage and every crate below them, and on
 nothing above it. It has no `test-support` feature: its test-only
 constructors stay `cfg(test)`, and it reaches the lower crates' fixtures only
 through dev-dependencies. The CLI endpoint (the `.cli-endpoint.json`
@@ -75,11 +76,19 @@ itself, and it uses the interface only as a client.
 
 ## Decisions
 
-**Storage stays one crate.** The stores are 41 `impl Store` blocks over one
-connection owner. Splitting them by domain would turn every block into an
-extension trait or free functions and widen the SQL helpers, for no change in
-what the program can do. The database owner module is merged into storage
-instead, which removes the mutual dependency between the two.
+**Storage stays one crate.** It is one connection owner with 71 `impl Store`
+blocks in 67 files and about 280 public methods; splitting it by domain would
+force about 96 non-public items and the connection itself to become public, cut
+through transactions the LIVE path needs atomic (emergency stop with rejection
+of unsent orders, admission reading the control tables in its own transaction),
+and buy a compile-time gain nobody has measured. Since 2026-12-22 the stores
+are grouped under `storage/` into domain modules (`market`, `research`,
+`paper_store`, `live`, `maintenance`) over a core (`owner`, `lifecycle`,
+`migrations`, `codec`, `fs_guard`), and cross-domain reach is limited to
+`pub(in crate::storage)`. The `backcraft_storage::storage::` path stutter stays:
+removing it changes every consumer and is a separate change. The database owner
+module is merged into storage, which removed the mutual dependency between the
+two.
 
 **Control services move to the runtime.** The trading-control and
 live-order-control services hold a database handle, which made the exchange
@@ -133,7 +142,7 @@ In the runtime, controllers enter through two constructors:
 live-order control services from an exchange service and its controllers)
 and the job runtime's start, which takes the risk controller. Start-up calls
 both, and builds the control services of each exchange service once; the MCP
-services, the desktop API and the OAuth consent all receive those services
+services and the desktop API all receive those services
 (cheaply cloned handles sharing one state), so production code above the
 runtime never names a controller type. Both constructors are public, and so
 are the upbit crate's controller accessors, so this is how start-up is
@@ -159,16 +168,10 @@ desktop's direct delete and the hard-delete batch) goes through the runtime's
 `DeletionService`. The direct storage writes that remain above the runtime
 carry no order effect, and each is named here:
 
-- policy registry writes and sweeps (`mcp.rs` and the CLI), and the CLI's
-  built-in policy reseed;
+- policy registry writes and sweeps (`mcp.rs`);
 - the desktop's stop-all for paper sessions;
-- the CLI's offline research-suite and collection-schedule create, pause and
-  resume; its local job cancellation request and evidence registration; and
-  its derived-dataset and debrief-receipt import commands;
-- storage maintenance from the desktop (prune) and the offline CLI (compact,
-  backup);
-- OAuth client and refresh-grant state, which the interface owns as its own
-  credential store.
+- the CLI's debrief-receipt import and offline `backup` / `restore` commands;
+- storage maintenance from the desktop (prune).
 
 **What storage takes on the caller's word.** Storage enforces request
 identity, sequences, the risk policy's arithmetic and the order state
@@ -188,8 +191,9 @@ services and jobs:
   approval only after checking the request itself: on the desktop exposure,
   the attestation the binary's desktop gate inserts after checking the Host
   header and the desktop bearer token of the loopback desktop listener; on the
-  OAuth exposure with remote trading enabled, the verified grant's
-  `trading:control` scope.
+  loopback Trading MCP exposure (`--trading-mcp`), the verified local
+  `LocalTradingRole::Control` bearer token from `.mcp-endpoint.json` (while
+  `live_order_control(enable)` remains strictly Desktop-only).
 - `LiveExecutionPolicy` on automation writes, admission and claims. Jobs read
   it from the private venue client, whose policy the exchange service
   constructor fixed.
@@ -267,8 +271,9 @@ under literal `backcraft::…` targets for the same reason, and
 reports the package, version, build identity and verification receipt in
 `lab_status` from a `ServerBuild` the binary installs once at start-up with
 `install_server_build`; without it `lab_status` fails closed (the interface's
-own tests fall back to a fixed test build). The MCP `serverInfo` is rmcp's
-own name and version, which no crate move changes.
+own tests fall back to a fixed test build). The MCP `serverInfo` is the name
+`sky-backcraft` and that installed build's version, so neither a crate move nor
+a library upgrade changes it.
 
 **The binary was renamed last.** The former package `spot-lab` and its
 folder `crates/backcraft-cli` became `backcraft-cli` with the binary `backcraft`, the

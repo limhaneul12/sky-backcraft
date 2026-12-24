@@ -11,7 +11,7 @@ import {
 import { realtimeChip } from '@/lib/connection';
 import { WORKSPACE_META, useWorkbench } from '@/state/workbench';
 import { StatusBadge } from './ui/Primitives';
-import { RelativeTime, formatAge, useNow } from './ui/RelativeTime';
+import { RelativeTime, refreshedAgo, useNow } from './ui/RelativeTime';
 import { StatusGlyph, type StatusGlyphKind } from './ui/StatusGlyph';
 import { useControlSnapshot, type ControlSnapshot } from './GlobalAuthorityBanner';
 
@@ -39,12 +39,12 @@ function transmissionChip(
   if (control.liveSendEnabled !== null && control.sendUnverified) {
     const age =
       control.sendConfirmedAtMs !== null
-        ? ` · 마지막 확인 ${formatAge(Math.max(0, Math.floor((nowMs - control.sendConfirmedAtMs) / 1000)))}`
+        ? ` · ${refreshedAgo(nowMs - control.sendConfirmedAtMs)}`
         : '';
-    const why = control.sendFreshness.kind === 'FAILED' ? '조회 실패' : '미갱신';
+    const why = control.sendFreshness.kind === 'FAILED' ? ' · 조회 실패' : '';
     return control.liveSendEnabled
-      ? { glyph: 'live', label: `실주문 전송 켜짐${age} · ${why}`, className: 'authority-chip-live' }
-      : { glyph: 'unknown', label: `전송 상태 미확인 · 마지막 확인 꺼짐${age.replace(' · 마지막 확인', '')} · ${why}`, className: NEUTRAL_CHIP };
+      ? { glyph: 'live', label: `실주문 전송 켜짐${age}${why}`, className: 'authority-chip-live' }
+      : { glyph: 'unknown', label: `전송 상태 미확인 · 마지막 확인 꺼짐${age}${why}`, className: NEUTRAL_CHIP };
   }
   if (control.sendFreshness.kind === 'FAILED') {
     return { glyph: 'unknown', label: '전송 상태 미확인 · 제어 조회 실패', className: NEUTRAL_CHIP };

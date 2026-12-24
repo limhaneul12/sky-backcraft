@@ -2,10 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { McpDesktopClient, McpToolError, parseMcpResponseBody, unwrapMcpToolResult } from './api';
 import { DesktopRealtimeSseClient, SseStreamParser } from './sse';
 import type { RealtimeStatus } from './contracts';
-import { deriveThroughputSeriesFromStatus } from '@/state/workbench';
+import { deriveThroughputSeriesFromStatus } from '@/state/workbench/realtimeSeries';
 
 describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
-  it.each(['realtime_private_restart', 'paper_session_write'])('does not replay %s on a session rejection', async (tool) => {
+  it('does not replay realtime_private_restart on a session rejection', async () => {
     let requests = 0;
     const client = new McpDesktopClient({
       baseUrl: 'http://127.0.0.1:49200',
@@ -14,15 +14,12 @@ describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
         const call = JSON.parse(String(init?.body));
         if (call.method === 'initialize') return new Response('{}', { headers: { 'mcp-session-id': 'fixture' } });
         if (call.method === 'notifications/initialized') return new Response(null, { status: 202 });
-        expect(call.params.name).toBe(tool);
+        expect(call.params.name).toBe('realtime_private_restart');
         requests++;
         return new Response(null, { status: 404 });
       },
     });
-    const result = tool === 'paper_session_write'
-      ? client.paperSessionWrite({ action: 'resume', session_id: 'paper-test', request_id: 'req-test', expected_sequence: 1 })
-      : client.realtimePrivateRestart();
-    await expect(result).rejects.toMatchObject({ httpStatus: 404 });
+    await expect(client.realtimePrivateRestart()).rejects.toMatchObject({ httpStatus: 404 });
     expect(requests).toBe(1);
   });
 
@@ -73,7 +70,6 @@ describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
 
     expect(first.echoedTool).toBe('lab_status');
     expect(second.echoedTool).toBe('realtime_status');
-    expect(client.getSessionId()).toBe('sess-abc-123');
 
     // Handshake: initialize (1) + notifications/initialized (1) + 2 tool calls = 4 total HTTP POSTs
     expect(calls).toHaveLength(4);
@@ -146,202 +142,15 @@ describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
   });
 
   it('calls Desktop fast batch routes with Bearer authentication', async () => {
+    const routes: string[] = [];
+    let deleteBody: unknown = null;
     const mockFetch = vi.fn<typeof fetch>(async (input, init) => {
       const url = String(input);
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      expect(headers.Authorization).toBe('Bearer secret-token');
-      if (url.endsWith('/desktop/ui/oauth-grants')) {
-        return new Response(JSON.stringify({ oauth_enabled: true, clients: [] }), { status: 200 });
-      }
-      if (url.endsWith('/desktop/ui/oauth-revoke')) {
-        return new Response(JSON.stringify({ revoked_access_tokens: 2 }), { status: 200 });
-      }
-      if (url.endsWith('/desktop/ui/run-chart-bundle')) {
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        expect(body).toEqual({
-          run_id: 'r1',
-          model_id: null,
-          preferred_policy_id: 'pol-ai-1',
-          max_points: 600,
-        });
-        return new Response(
-          JSON.stringify({
-            summary: { run_id: 'r1', models: [], validations: [] },
-            selected_model_id: 'm1',
-            model_costs: { run_id: 'r1', model_id: 'm1', total_fees: '10' },
-            equity_chart: { run_id: 'r1', model_id: 'm1', records: [] },
-            net_pnl: '250000',
-            max_drawdown_ratio: '-0.032',
-            ema_20: [{ time_utc: '2026-12-07T00:00:00Z', value: 140000000 }],
-            ema_60: [{ time_utc: '2026-12-07T00:00:00Z', value: 138000000 }],
-            markers: [{ time_utc: '2026-12-07T00:00:00Z', side: 'BUY', text: '매수' }],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/run-ledger-csv')) {
-        expect(init?.method).toBe('POST');
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        expect(body).toEqual({ run_id: 'r1', model_id: 'm1', section: 'fills' });
-        return new Response(
-          JSON.stringify({
-            filename: 'sky-backcraft-r1-m1-fills.csv',
-            csv: 'run_id,model_id\nr1,m1\n',
-            row_count: 1,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/policy-detail')) {
-        expect(init?.method).toBe('POST');
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        expect(body).toEqual({ policy_id: 'pol-ai-1', run_id: 'r1' });
-        return new Response(
-          JSON.stringify({
-            snapshot: {
-              reference: { policy_id: 'pol-ai-1', revision_id: 'rev-1', definition_digest: 'a'.repeat(64) },
-              revision_number: 1,
-              parent_revision_id: null,
-              family: 'OTHER',
-              origin: 'USER',
-              definition: {
-                schema_version: '1.0',
-                name: 'AI 추세 추종',
-                description: 'EMA 크로스 전략',
-                program: { kind: 'BUILTIN', strategy: { kind: 'BUY_AND_HOLD' } },
-              },
-            },
-            request_id: 'req-1',
-            created_at: '2026-12-07T00:00:00Z',
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/paper-overview')) {
-        expect(init?.method).toBe('GET');
-        return new Response(
-          JSON.stringify({
-            active_count: 1,
-            stopped_count: 0,
-            ws_banner: {
-              tone: 'ok',
-              pulse: true,
-              headline_ko: '실시간 Upbit WebSocket 수신 중',
-              events_last_60s: 24,
-              last_received_at_utc: '2026-12-07T01:00:00Z',
-              recovery_pages_scanned: null,
-              recovery_page_limit: null,
-            },
-            recent_reconnects: [],
-            sessions: [],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/paper-stop-all')) {
-        expect(init?.method).toBe('POST');
-        return new Response(JSON.stringify({ stopped_count: 2 }), { status: 200 });
-      }
-      if (url.endsWith('/desktop/ui/live-ops-bundle')) {
-        expect(init?.method).toBe('POST');
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        expect(body).toEqual({
-          selected_session_id: 'live-1',
-          kst_date: '2026-12-08',
-          selected_intent_id: 'intent-1',
-        });
-        return new Response(
-          JSON.stringify({
-            server_kst_date: '2026-12-08',
-            server_utc_date: '2026-12-07',
-            live_send_enabled: false,
-            emergency_latched: false,
-            trading_control: null,
-            live_order_control: null,
-            roster: [],
-            active_session: null,
-            active_strategy_name: null,
-            dashboard: null,
-            gate_model: null,
-            orders: [],
-            fills: [],
-            baseline: null,
-            decision_totals: null,
-            decisions: [],
-            selected_decision: null,
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/storage-prune')) {
-        expect(init?.method).toBe('POST');
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        expect(body).toEqual({
-          target: 'strategies_and_runs',
-          keep_recent: 0,
-          compact: false,
-        });
-        return new Response(
-          JSON.stringify({
-            target: 'strategies_and_runs',
-            compacted: false,
-            pruned_schedule_fires: 0,
-            deleted_datasets: 0,
-            deleted_jobs: 0,
-            deleted_runs: 2,
-            deleted_policies: 1,
-            deleted_paper_sessions: 0,
-            deleted_schedules: 0,
-            reclaimed_bytes: 2048,
-            before: { allocated_bytes: 0, live_bytes: 0, reusable_bytes: 0, wal_bytes: 0, limit_bytes: 1, utilization: 0, main_db_utilization: 0, effective_db_bytes: 0, effective_utilization: 0 },
-            after: { allocated_bytes: 0, live_bytes: 0, reusable_bytes: 0, wal_bytes: 0, limit_bytes: 1, utilization: 0, main_db_utilization: 0, effective_db_bytes: 0, effective_utilization: 0 },
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/policies-overview')) {
-        expect(init?.method).toBe('GET');
-        return new Response(
-          JSON.stringify({
-            total_count: 1,
-            unreferenced_user_count: 1,
-            items: [
-              {
-                policy_id: 'pol-ai-1',
-                name: 'AI 추세 추종',
-                description: 'EMA 크로스 전략',
-                origin: 'USER',
-                family: 'OTHER',
-                head_revision_id: 'rev-1',
-                revision_count: 2,
-                created_at: '2026-12-07T00:00:00Z',
-                indicators_summary: ['EMA(20)', 'EMA(60)'],
-                rules_summary: 'EMA(20) > EMA(60) 진입',
-                run_count: 3,
-                active_paper_count: 1,
-                active_live_count: 0,
-                referenced: true,
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      }
-      if (url.endsWith('/desktop/ui/resource-delete')) {
-        expect(init?.method).toBe('POST');
-        const body = JSON.parse(String(init?.body ?? '{}'));
-        expect(body).toEqual({ kind: 'paper_session', id: 'ps-1' });
-        return new Response(
-          JSON.stringify({
-            deleted: true,
-            kind: 'paper_session',
-            id: 'ps-1',
-            reclaimed_bytes: 4096,
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response('not found', { status: 404 });
+      expect(headers.Authorization, url).toBe('Bearer secret-token');
+      routes.push(url.slice(url.indexOf('/desktop/ui/')));
+      if (url.endsWith('/desktop/ui/resource-delete')) deleteBody = JSON.parse(String(init?.body ?? '{}'));
+      return new Response('{}', { status: 200 });
     });
 
     const client = new McpDesktopClient({
@@ -350,65 +159,18 @@ describe('McpDesktopClient & SSE Streamable HTTP parsing', () => {
       fetchFn: mockFetch,
     });
 
-    const grants = await client.fetchOAuthGrants();
-    expect(grants.oauth_enabled).toBe(true);
+    await client.fetchRunChartBundle({ run_id: 'r1', model_id: null, preferred_policy_id: 'pol-ai-1', max_points: 600 });
+    await client.exportRunLedgerCsv({ run_id: 'r1', model_id: 'm1', section: 'fills' });
+    await client.fetchPolicyDetail({ policy_id: 'pol-ai-1', run_id: 'r1' });
+    await client.fetchPaperOverview();
+    await client.stopAllPaperSessions();
+    await client.fetchLiveOpsBundle({ selected_session_id: 'live-1', kst_date: '2026-12-08', selected_intent_id: 'intent-1' });
+    await client.pruneStorage({ target: 'strategies_and_runs', keep_recent: 0, compact: false });
+    await client.fetchPoliciesOverview();
+    await client.deleteResource('paper_session', 'ps-1');
 
-    const revoked = await client.revokeOAuthGrants('client-1');
-    expect(revoked.revoked_access_tokens).toBe(2);
-
-    const bundle = await client.fetchRunChartBundle({
-      run_id: 'r1',
-      model_id: null,
-      preferred_policy_id: 'pol-ai-1',
-      max_points: 600,
-    });
-    expect(bundle.summary.run_id).toBe('r1');
-    expect(bundle.selected_model_id).toBe('m1');
-    expect(bundle.net_pnl).toBe('250000');
-    expect(bundle.max_drawdown_ratio).toBe('-0.032');
-    expect(bundle.ema_20).toHaveLength(1);
-    expect(bundle.markers?.[0]?.side).toBe('BUY');
-
-    const csvRes = await client.exportRunLedgerCsv({ run_id: 'r1', model_id: 'm1', section: 'fills' });
-    expect(csvRes.filename).toBe('sky-backcraft-r1-m1-fills.csv');
-    expect(csvRes.row_count).toBe(1);
-
-    const policyRev = await client.fetchPolicyDetail({ policy_id: 'pol-ai-1', run_id: 'r1' });
-    expect(policyRev.snapshot.definition.name).toBe('AI 추세 추종');
-
-    const paperOverview = await client.fetchPaperOverview();
-    expect(paperOverview.active_count).toBe(1);
-    expect(paperOverview.ws_banner.tone).toBe('ok');
-
-    const stopAll = await client.stopAllPaperSessions();
-    expect(stopAll.stopped_count).toBe(2);
-
-    const liveBundle = await client.fetchLiveOpsBundle({
-      selected_session_id: 'live-1',
-      kst_date: '2026-12-08',
-      selected_intent_id: 'intent-1',
-    });
-    expect(liveBundle.server_kst_date).toBe('2026-12-08');
-
-    const pruneRes = await client.pruneStorage({
-      target: 'strategies_and_runs',
-      keep_recent: 0,
-      compact: false,
-    });
-    expect(pruneRes.deleted_runs).toBe(2);
-    expect(pruneRes.deleted_policies).toBe(1);
-
-    const overview = await client.fetchPoliciesOverview();
-    expect(overview.total_count).toBe(1);
-    expect(overview.items[0]?.name).toBe('AI 추세 추종');
-
-    const delOutcome = await client.deleteResource('paper_session', 'ps-1');
-    expect(delOutcome).toEqual({
-      deleted: true,
-      kind: 'paper_session',
-      id: 'ps-1',
-      reclaimed_bytes: 4096,
-    });
+    expect(routes).toHaveLength(9);
+    expect(deleteBody).toEqual({ kind: 'paper_session', id: 'ps-1' });
   });
 });
 

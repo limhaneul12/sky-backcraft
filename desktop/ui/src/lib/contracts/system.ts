@@ -69,27 +69,3 @@ export interface StorageGrowthResult {
     raw?: { delta_bytes: number; bytes_per_second: number };
   } | null;
 }
-
-export interface OAuthGrantClientInfo {
-  client_id: string;
-  client_name?: string | null;
-  pinned?: boolean;
-  redirect_uris?: string[];
-  active_scopes?: string[];
-  scopes?: string[];
-  scope?: string;
-  active_access_tokens?: number;
-  active_refresh_tokens?: number;
-  persisted_refresh_grants?: number;
-  has_active_grant?: boolean;
-  latest_refresh_expires_at_utc?: UtcTimestamp | null;
-}
-
-export interface OAuthGrantsResponse {
-  oauth_enabled?: boolean;
-  issuer?: string | null;
-  clients: OAuthGrantClientInfo[];
-  total_active_access_tokens?: number;
-  total_active_refresh_tokens?: number;
-  total_persisted_refresh_grants?: number;
-}

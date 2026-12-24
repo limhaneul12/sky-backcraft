@@ -1,4 +1,4 @@
-"""Publish current build artifacts without retaining previous versions in dist."""
+"""Publish the current macOS app artifact without retaining previous versions in dist."""
 import argparse
 import filecmp
 import fcntl
@@ -10,9 +10,8 @@ import subprocess
 import tempfile
 
 APP_NAME = "Sky Backcraft.app"
-PLUGIN_NAME = "SkyBackcraft-plugin-marketplace.zip"
 CANONICAL_DIST = Path(__file__).resolve().parents[2] / "dist"
-LEGACY = re.compile(r"(?:goal-(?:delivery|plugin)(?:-v\d+)?|Sky Backcraft-backup-[\d-]+\.app|SkyBackcraft-macos\.zip|\.DS_Store)")
+LEGACY = re.compile(r"(?:goal-(?:delivery|plugin)(?:-v\d+)?|Sky Backcraft-backup-[\d-]+\.app|SkyBackcraft-macos\.zip|SkyBackcraft-plugin-marketplace\.zip|\.DS_Store)")
 
 
 def validate_output_directory(directory, canonical_dist=CANONICAL_DIST):
@@ -32,7 +31,7 @@ def check_destination(directory, replacements):
     directory = validate_output_directory(directory)
     entries = list(directory.iterdir()) if directory.exists() else []
     for entry in entries:
-        if entry.name not in {APP_NAME, PLUGIN_NAME} and not LEGACY.fullmatch(entry.name):
+        if entry.name != APP_NAME and not LEGACY.fullmatch(entry.name):
             raise ValueError(f"Unknown dist entry; move it outside dist before packaging: {entry.name}")
         if entry.is_symlink():
             raise ValueError(f"Distribution entry cannot be a symlink: {entry.name}")
@@ -79,13 +78,13 @@ def remove(path):
 
 def publish_outputs(directory, sources):
     directory = validate_output_directory(directory)
-    if not sources or not set(sources).issubset({APP_NAME, PLUGIN_NAME}):
-        raise ValueError("Publish only the current app and plugin ZIP")
+    if not sources or not set(sources).issubset({APP_NAME}):
+        raise ValueError("Publish only the current app bundle")
     for name, source in sources.items():
         source = Path(source)
         if source.is_symlink() or source.resolve().is_relative_to(directory):
             raise ValueError("Stage artifacts outside the output directory")
-        if not (source.is_dir() if name == APP_NAME else source.is_file()):
+        if not source.is_dir():
             raise ValueError(f"Missing staged artifact: {source}")
     directory.mkdir(parents=True, exist_ok=True)
     # Lock the directory itself: no lock artifact remains in dist, and all
@@ -143,21 +142,20 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("--check", action="store_true")
     parser.add_argument("--app", type=Path)
-    parser.add_argument("--plugin", type=Path)
     parser.add_argument("--verify-installed", type=Path)
     parser.add_argument("--launch-app", type=Path, action="append", default=[])
     args = parser.parse_args()
     if args.verify_installed:
-        if args.check or args.app or args.plugin:
+        if args.check or args.app:
             parser.error("Installed-app verification is read-only; do not combine it with publication")
         verify_launch_copies(args.verify_installed, [args.directory / APP_NAME, *args.launch_app])
         print(f"PASS installed app and remaining launch paths: {args.verify_installed}")
     elif args.launch_app:
         parser.error("--launch-app requires --verify-installed")
     elif args.check:
-        check_destination(args.directory, {APP_NAME, PLUGIN_NAME})
+        check_destination(args.directory, {APP_NAME})
     else:
-        sources = {name: path for name, path in [(APP_NAME, args.app), (PLUGIN_NAME, args.plugin)] if path}
+        sources = {APP_NAME: args.app} if args.app else {}
         publish_outputs(args.directory, sources)
 
 

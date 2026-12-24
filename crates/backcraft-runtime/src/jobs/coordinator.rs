@@ -272,7 +272,8 @@ impl JobService {
         }
         let now = UtcTimestamp::now();
         self.coordinate_once(now).await?;
-        self.poll_due_paper_markets(now).await;
+        // `coordinate_once` just reconciled paper sessions at this `now`.
+        self.poll_due_paper_markets(now, true).await;
         Ok(())
     }
 
@@ -455,6 +456,22 @@ impl JobService {
     }
 
     async fn coordinate_once(&self, now: UtcTimestamp) -> Result<(), LabError> {
+        let orderbook_paper_markets = self
+            .inner
+            .database
+            .call("active_orderbook_paper_markets", |store| {
+                store.active_orderbook_paper_markets()
+            })
+            .await?;
+        let mut live_paper_books = std::collections::BTreeMap::new();
+        for market in &orderbook_paper_markets {
+            if let Some(feed) = &self.inner.public_market_feed {
+                feed.watch_microstructure_market(market.clone());
+            }
+            if let Some((book, _)) = self.peek_realtime_orderbook(market) {
+                live_paper_books.insert(market.clone(), book);
+            }
+        }
         let (schedules, reconciled_recovery) = self
             .inner
             .database
@@ -467,7 +484,11 @@ impl JobService {
                 for id in recovery_ids {
                     store.reconcile_schedule_recovery(&id, now)?;
                 }
-                let _ = store.reconcile_running_paper_sessions(&[], now)?;
+                let _ = store.reconcile_running_paper_sessions_with_orderbooks(
+                    &[],
+                    &live_paper_books,
+                    now,
+                )?;
                 Ok((store.due_collection_schedules(now, 8)?, reconciled_recovery))
             })
             .await?;
@@ -1043,10 +1064,10 @@ mod backpressure_tests {
     use crate::contracts::{
         AssetQuantity, BasisPoints, CandleInterval, CausalExecutionPolicy,
         CollectionScheduleRequest, CollectionScheduleStatus, CostPolicy, CostSweep, DatasetId,
-        EvidenceUnavailablePolicy, ExecutionPolicy, LabError, MarketId, MarketRuleSnapshot,
-        PitPolicy, PriceKrw, QuoteAmount, ReportClock, RequestId, ResearchDesign,
-        ResearchSuiteRequest, RuleProvenance, RuleSnapshotId, ScheduleRetryPolicy, SuiteStatus,
-        TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
+        ExecutionPolicy, LabError, MarketId, MarketRuleSnapshot, PriceKrw, QuoteAmount,
+        ReportClock, RequestId, ResearchDesign, ResearchSuiteRequest, RuleProvenance,
+        RuleSnapshotId, ScheduleRetryPolicy, SuiteStatus, TerminalPolicy, TickBand, UtcRange,
+        UtcTimestamp, Weight,
     };
     use crate::jobs::JobRuntime;
     use backcraft_market::market_data::UpbitClient;
@@ -1137,14 +1158,21 @@ mod backpressure_tests {
                 UtcTimestamp::parse_rfc3339("2024-01-01T08:00:00Z")?,
             )?;
             let policy = database
-                .call("bp_builtin_policy", |store| {
-                    store
-                        .list_policies(None, 100)?
-                        .items
-                        .into_iter()
-                        .find(|policy| policy.policy_id.as_str() == "builtin-buy-and-hold")
-                        .map(|policy| policy.head)
-                        .ok_or_else(|| LabError::DataCorrupt("built-in policy missing".into()))
+                .call("bp_rules_policy", move |store| {
+                    Ok(store
+                        .write_policy(
+                            &crate::contracts::PolicyWrite::Create {
+                                request_id: RequestId::new("bp-rules-policy")?,
+                                definition:
+                                    backcraft_engine::engine::test_support::always_long_policy(
+                                        "bp-rules-policy",
+                                    )
+                                    .definition,
+                            },
+                            created_at,
+                        )?
+                        .snapshot
+                        .reference)
                 })
                 .await?;
             let policy_for_freeze = policy.clone();
@@ -1163,7 +1191,6 @@ mod backpressure_tests {
                     dataset_ids: vec![DatasetId::new("bp-dataset")?],
                     markets: vec![MarketId::parse_upbit("KRW-BTC")?],
                     range,
-                    strategies: Vec::new(),
                     policy_selections: vec![policy],
                     causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
                     capital_mode: None,
@@ -1204,9 +1231,6 @@ mod backpressure_tests {
                     },
                     market_rules_history: Vec::new(),
                     terminal_policy: TerminalPolicy::MarkToMarket,
-                    evidence_snapshot_id: None,
-                    pit_policy: PitPolicy::StrictPit,
-                    evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
                     report_clock: ReportClock {
                         timezone: "UTC".into(),
                         min_annualization_days: 1,

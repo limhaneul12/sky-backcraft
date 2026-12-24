@@ -7,8 +7,8 @@
 //! `deleted_at`/`archived` flags.
 
 use super::{
-    ArtifactId, BackupId, ContentHash, DatasetId, EvidenceSnapshotId, JobId, PaperSessionId,
-    PolicyId, RunId, ScheduleId, SuiteId, UtcTimestamp,
+    ArtifactId, BackupId, ContentHash, DatasetId, JobId, PaperSessionId, PolicyId, RunId,
+    ScheduleId, SuiteId, UtcTimestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,7 +26,6 @@ pub enum DeleteResource {
     Dataset { dataset_id: DatasetId },
     Job { job_id: JobId },
     Run { run_id: RunId },
-    EvidenceSnapshot { snapshot_id: EvidenceSnapshotId },
     Artifact { artifact_id: ArtifactId },
     Suite { suite_id: SuiteId },
     Schedule { schedule_id: ScheduleId },
@@ -43,9 +42,6 @@ impl DeleteResource {
             Self::Dataset { dataset_id } => format!("dataset:{}", dataset_id.as_str()),
             Self::Job { job_id } => format!("job:{}", job_id.as_str()),
             Self::Run { run_id } => format!("run:{}", run_id.as_str()),
-            Self::EvidenceSnapshot { snapshot_id } => {
-                format!("evidence_snapshot:{}", snapshot_id.as_str())
-            }
             Self::Artifact { artifact_id } => format!("artifact:{}", artifact_id.as_str()),
             Self::Suite { suite_id } => format!("suite:{}", suite_id.as_str()),
             Self::Schedule { schedule_id } => format!("schedule:{}", schedule_id.as_str()),
@@ -68,7 +64,6 @@ pub enum DeleteEntryKind {
     Attempt,
     Run,
     Dataset,
-    EvidenceSnapshot,
     Artifact,
     RawObject,
     Observation,
@@ -177,8 +172,4 @@ pub struct DeleteOutcome {
     pub deleted_files: u64,
     pub deleted_file_bytes: u64,
     pub retained_shared_raw_objects: u64,
-    /// Whether a post-delete WAL checkpoint ran. Physical compaction moved to
-    /// the explicit `storage_maintenance action=compact` operation, so this is
-    /// no longer a full VACUUM; the field stays for backward compatibility.
-    pub vacuumed: bool,
 }

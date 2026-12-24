@@ -58,8 +58,6 @@ struct UpbitClosedOrdersParams {
     #[serde(default)]
     pub start_time: Option<String>,
     #[serde(default)]
-    pub end_time: Option<String>,
-    #[serde(default)]
     pub limit: Option<u32>,
     #[serde(default)]
     pub page: Option<u32>,
@@ -69,7 +67,7 @@ struct UpbitClosedOrdersParams {
     /// Digest returned by the previous page; required when `page` is greater than one.
     #[serde(default)]
     pub expected_snapshot_digest: Option<crate::contracts::ContentHash>,
-    /// Legacy alias for the provider end-time bound. Prefer `snapshot_end_time_utc`.
+    /// Optional provider end-time alias. Prefer `snapshot_end_time_utc`.
     #[serde(default)]
     pub cursor: Option<String>,
 }
@@ -271,7 +269,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         match self.upbit_exchange.client().get_accounts().await {
             Ok(balances) => {
@@ -305,7 +303,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let params: UpbitOrderChanceParams = parse_arguments("upbit_order_chance", arguments)?;
         match self
@@ -336,7 +334,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let params: UpbitOrderGetParams = parse_arguments("upbit_order_get", arguments)?;
         match self
@@ -367,7 +365,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let params: UpbitOpenOrdersParams = parse_arguments("upbit_orders_open", arguments)?;
         let page = params.page.unwrap_or(1);
@@ -426,7 +424,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let params: UpbitClosedOrdersParams = parse_arguments("upbit_orders_closed", arguments)?;
         let page = params.page.unwrap_or(1);
@@ -451,15 +449,13 @@ impl LabMcpService {
             ));
         }
         let start_time = params.start_time.clone();
-        let legacy_end_time = params.end_time.clone().or_else(|| params.cursor.clone());
-        if let (Some(snapshot_end_time), Some(end_time)) =
-            (&params.snapshot_end_time_utc, &legacy_end_time)
-            && snapshot_end_time != end_time
+        let cursor_end_time = params.cursor.clone();
+        if let (Some(snapshot_end_time), Some(cursor_time)) =
+            (&params.snapshot_end_time_utc, &cursor_end_time)
+            && snapshot_end_time != cursor_time
         {
             return Err(McpError::invalid_params(
-                String::from(
-                    "snapshot_end_time_utc must match end_time/cursor when both are supplied",
-                ),
+                String::from("snapshot_end_time_utc must match cursor when both are supplied"),
                 None,
             ));
         }
@@ -467,7 +463,7 @@ impl LabMcpService {
         let snapshot_end_time_utc = params
             .snapshot_end_time_utc
             .clone()
-            .or(legacy_end_time)
+            .or(cursor_end_time)
             .unwrap_or_else(|| observed_at_utc.clone());
         match self
             .upbit_exchange
@@ -526,7 +522,7 @@ impl LabMcpService {
                     next_cursor,
                     truncated_reason: page_result.truncated_reason,
                     start_time,
-                    end_time: params.end_time.or(params.cursor),
+                    end_time: params.cursor,
                     snapshot_end_time_utc: Some(snapshot_end_time_utc),
                     snapshot_fence: Some("CREATED_AT_UPPER_BOUND_ONLY"),
                     snapshot_digest: Some(snapshot_digest),

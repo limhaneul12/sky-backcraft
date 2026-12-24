@@ -86,9 +86,9 @@ dialog-trading-start|ws=now&data=hard&control=standby&clicktext=시작
 dialog-trading-resume|ws=now&data=hard&control=paused&clicktext=재개
 dialog-position-release|ws=account&data=hard&clicktext=보유%20기록%20해제
 dialog-ack-outflow|ws=account&data=hard&clicktext=출금%20인정
+dialog-account-cap|ws=account&data=hard&clicktext=계좌%20자본%20상한%20설정
+dialog-approval-confirm|ws=account&data=hard&clicktext=승인%20검토
 dialog-palette|ws=now&data=hard&clicktext=전략%20%C2%B7
-dialog-oauth-revoke|ws=settings&data=hard&clicktext=토큰%20회수
-dialog-oauth-revoke-all|ws=settings&data=hard&clicktext=전체%20회수
 dialog-cleanup-sessions|ws=settings&data=hard&clicktext=종료된%20세션
 dialog-vacuum|ws=settings&data=hard&clicktext=SQLite%20일괄
 dialog-dataset-delete|ws=settings&data=hard&clicktext=삭제

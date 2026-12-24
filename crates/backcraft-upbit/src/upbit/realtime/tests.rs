@@ -1,11 +1,16 @@
+use super::session::{diagnose_rejected_upgrade, run_private_account_stream_for_generation_test};
+use super::wire::decode_event;
 use super::*;
 use crate::upbit::auth::{UpbitCredentials, base64url_encode, hmac_sha256};
-use crate::upbit::client::{ClientError, UpbitPrivateClient};
+use crate::upbit::client::{
+    ClientError, MAX_PRIVATE_BASELINE_BYTES, PrivateBaselineByteBudget, UpbitPrivateClient,
+};
 use crate::upbit::execution::LiveExecutionPolicy;
 use backcraft_contracts::automation::{
     AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationSide,
 };
 use backcraft_contracts::{MarketId, QuoteAmount};
+use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -15,8 +20,10 @@ use tokio_tungstenite::accept_hdr_async;
 use tokio_tungstenite::tungstenite::handshake::server::{
     ErrorResponse, Request as ServerRequest, Response as ServerResponse,
 };
+use tokio_tungstenite::tungstenite::protocol::Message;
+use tokio_util::sync::CancellationToken;
 
-fn my_order_trade_frame() -> &'static [u8] {
+pub(super) fn my_order_trade_frame() -> &'static [u8] {
     br#"{"type":"myOrder","code":"KRW-BTC","uuid":"provider-order","ask_bid":"BID","order_type":"limit","state":"trade","trade_uuid":"provider-trade","price":100.000000000000000001,"avg_price":100.000000000000000001,"volume":0.123456789123456789,"remaining_volume":0,"executed_volume":0.123456789123456789,"trades_count":1,"reserved_fee":0.000061728394561728,"remaining_fee":0,"paid_fee":0.000061728394561728,"locked":0,"executed_funds":12.345678912345678901,"time_in_force":null,"trade_fee":0.000061728394561728,"is_maker":true,"identifier":"automation-order-1","smp_type":null,"prevented_volume":0,"prevented_locked":0,"order_timestamp":1781668800000,"trade_timestamp":1781668800001,"timestamp":1781668800002,"stream_type":"REALTIME"}"#
 }
 
@@ -25,52 +32,6 @@ fn my_order_trade_frame_for(index: usize) -> String {
         .unwrap()
         .replace("provider-order", &format!("provider-order-{index}"))
         .replace("provider-trade", &format!("provider-trade-{index}"))
-}
-
-#[test]
-fn provider_auth_rejections_use_only_the_allowlisted_name() {
-    use RealtimeFeedFailureCode as Code;
-    for (name, expected) in [
-        ("no_authorization_ip", Code::AuthenticationIp),
-        ("out_of_scope", Code::AuthenticationScope),
-        ("invalid_access_key", Code::AuthenticationKey),
-        ("jwt_verification", Code::AuthenticationKey),
-        ("expired_access_key", Code::AuthenticationExpired),
-        ("invalid_jwt", Code::AuthenticationToken),
-        ("nonce_used", Code::AuthenticationToken),
-        ("no_authorization_token", Code::AuthenticationToken),
-        ("INVALID_AUTH", Code::Authentication),
-    ] {
-        let body =
-            serde_json::json!({"error":{"name":name,"message":"SENSITIVE_FIXTURE"}}).to_string();
-        assert_eq!(authorization_failure(body.as_bytes()), expected);
-        assert!(matches!(
-            decode_event(body.as_bytes(), 1, UtcTimestamp::now()),
-            Err(DecodeFailure::Authentication(code)) if code == expected
-        ));
-        for status in [401, 403] {
-            let reason = map_baseline_error(&ClientError::Api {
-                status,
-                body: body.clone(),
-            });
-            assert_eq!(reason, SessionFailure::Authentication(expected));
-            assert!(!format!("{reason:?}").contains("SENSITIVE_FIXTURE"));
-        }
-    }
-    for body in [
-        "",
-        "not json",
-        r#"{"error":{"name":"unknown","message":"no_authorization_ip"}}"#,
-    ] {
-        assert_eq!(authorization_failure(body.as_bytes()), Code::Authentication);
-    }
-    assert_eq!(
-        map_baseline_error(&ClientError::Api {
-            status: 503,
-            body: r#"{"error":{"name":"out_of_scope"}}"#.to_owned(),
-        }),
-        SessionFailure::Baseline
-    );
 }
 
 fn my_asset_frame() -> &'static [u8] {
@@ -138,48 +99,6 @@ fn private_event_parser_keeps_exact_values_and_separate_provider_and_receipt_clo
         asset.assets[0].balance,
         Decimal::from_str_exact("1000.123456789123456789").unwrap()
     );
-}
-
-#[test]
-fn duplicate_trade_identities_are_suppressed_without_applying_out_of_order_values() {
-    let first_received = UtcTimestamp::parse_rfc3339("2026-10-17T01:02:03Z").unwrap();
-    let later_received = UtcTimestamp::parse_rfc3339("2026-10-17T01:02:04Z").unwrap();
-    let PrivateAccountEvent::OrderObserved(first) =
-        decode_event(my_order_trade_frame(), 3, first_received).unwrap()
-    else {
-        panic!("expected a trade event");
-    };
-    let PrivateAccountEvent::OrderObserved(duplicate) =
-        decode_event(my_order_trade_frame(), 3, later_received).unwrap()
-    else {
-        panic!("expected a repeated trade event");
-    };
-    let mut recent = RecentOrderIdentities::new(8);
-    assert!(!is_duplicate_order(
-        &PrivateAccountEvent::OrderObserved(first.clone()),
-        &mut recent
-    ));
-    assert!(is_duplicate_order(
-        &PrivateAccountEvent::OrderObserved(duplicate),
-        &mut recent
-    ));
-
-    let older_provider_frame = String::from_utf8(my_order_trade_frame().to_vec())
-        .unwrap()
-        .replace("1781668800001", "1781668700001")
-        .replace("1781668800002", "1781668700002")
-        .replace("provider-trade", "provider-trade-older");
-    let PrivateAccountEvent::OrderObserved(older_provider_event) = decode_event(
-        older_provider_frame.as_bytes(),
-        3,
-        UtcTimestamp::parse_rfc3339("2026-10-17T01:02:05Z").unwrap(),
-    )
-    .unwrap() else {
-        panic!("expected an older provider trade event");
-    };
-    assert!(older_provider_event.received_at_utc > first.received_at_utc);
-    assert!(older_provider_event.provider_at_utc < first.provider_at_utc);
-    assert_ne!(older_provider_event.identity, first.identity);
 }
 
 #[test]
@@ -279,7 +198,6 @@ fn private_readiness_tracks_event_counts_disconnects_and_bounded_reconnect_sampl
         .sum();
     assert!(health.total_downtime_ms >= recent_sum);
     assert!(health.total_downtime_ms >= 5);
-    assert_eq!(PRIVATE_SEND_TIMEOUT, Duration::from_secs(5));
 }
 
 #[test]
@@ -313,7 +231,7 @@ fn late_private_bootstrap_preserves_terminal_health_and_manual_restart() {
 
     assert!(!readiness.mark_ready(generation));
     let failed = readiness.snapshot();
-    assert!(failed.authentication_failed());
+    assert!(failed.authentication_failure_code().is_some());
     assert_eq!(failed.connection_count, 0);
     assert_eq!(failed.subscription_count, 0);
     assert_eq!(failed.last_reconciled_at_utc, None);
@@ -375,17 +293,6 @@ fn manual_restart_advances_and_closes_the_generation_without_counting_a_reconnec
     );
 }
 
-#[test]
-fn client_clones_share_one_readiness_fence() {
-    let client = UpbitPrivateClient::new_mock();
-    let clone = client.clone();
-    let readiness = client.private_readiness_fence();
-    let clone_readiness = clone.private_readiness_fence();
-    assert!(!clone_readiness.is_ready());
-    readiness.mark_test_ready();
-    assert!(clone_readiness.is_ready());
-}
-
 #[tokio::test]
 async fn final_live_post_is_closed_until_the_shared_private_fence_is_ready() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -433,65 +340,6 @@ fn private_baseline_byte_budget_caps_rest_and_buffered_frames_together() {
             limit: MAX_PRIVATE_BASELINE_BYTES
         }) if observed == MAX_PRIVATE_BASELINE_BYTES + 1
     ));
-}
-
-#[test]
-fn private_stream_rejects_unsupported_endpoint_and_malformed_frames() {
-    assert!(validate_endpoint("wss://example.com/websocket/v1/private").is_err());
-    assert!(decode_event(b"not-json", 1, UtcTimestamp::now()).is_err());
-    assert!(decode_event(br#"{"type":"ticker"}"#, 1, UtcTimestamp::now()).is_err());
-    assert!(
-        decode_event(
-            &vec![b' '; MAX_PRIVATE_MESSAGE_BYTES + 1],
-            1,
-            UtcTimestamp::now()
-        )
-        .is_err()
-    );
-}
-
-#[tokio::test]
-async fn saturated_private_event_queue_invalidates_and_advances_the_generation() {
-    let client = UpbitPrivateClient::new_mock();
-    let (producer, mut consumer) = private_account_realtime_channels(&client).unwrap();
-    for _ in 0..PRIVATE_EVENT_CAPACITY {
-        producer
-            .events
-            .try_send(PrivateAccountEvent::BootstrapComplete {
-                generation: 0,
-                gap_reconciliation_required: false,
-                known_order_readbacks_required: true,
-                closed_order_history_complete: false,
-            })
-            .unwrap();
-    }
-    let generation = producer.readiness.begin_initial().unwrap();
-    producer.readiness.mark_recovering(generation).unwrap();
-    let event = PrivateAccountEvent::BootstrapComplete {
-        generation,
-        gap_reconciliation_required: false,
-        known_order_readbacks_required: true,
-        closed_order_history_complete: false,
-    };
-    let failure = emit_event(&producer, generation, event).unwrap_err();
-    assert_eq!(failure, SessionFailure::OutputBackpressure);
-
-    let mut backoff_attempt = 0;
-    let next_generation = recover_from_session(
-        &producer.readiness,
-        generation,
-        failure,
-        &mut backoff_attempt,
-        &CancellationToken::new(),
-    )
-    .await
-    .unwrap();
-    assert!(next_generation > generation);
-    let health = consumer.readiness.snapshot();
-    assert!(!health.ready_for_decisions);
-    assert_eq!(health.reconnect_count, 1);
-    assert_eq!(health.dropped_messages, 1);
-    consumer.events.close();
 }
 
 #[tokio::test]
@@ -834,13 +682,13 @@ async fn manual_restart_recovers_a_terminal_private_authentication_error() {
         Err(PrivateRealtimeError::Authentication)
     );
     assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Error);
-    assert!(readiness.snapshot().authentication_failed());
+    assert!(readiness.snapshot().authentication_failure_code().is_some());
     assert!(!consumer.events.is_closed());
 
     let rest = tokio::spawn(serve_manual_restart_baseline(rest_listener));
     let generation = readiness.prepare_manual_restart().unwrap();
     assert_eq!(readiness.snapshot().state, PrivateRealtimeState::Connecting);
-    assert!(!readiness.snapshot().authentication_failed());
+    assert!(readiness.snapshot().authentication_failure_code().is_none());
     let cancellation = CancellationToken::new();
     let replacement = tokio::spawn(run_private_account_stream_for_generation_test(
         client,

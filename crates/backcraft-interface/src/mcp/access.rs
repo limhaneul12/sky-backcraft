@@ -1,5 +1,5 @@
-//! Capability boundary of one adapter: which tools each exposure serves, the
-//! OAuth scopes a route declares, and the grant a private trading call needs.
+//! Capability boundary of one adapter: which tools each exposure serves and
+//! the local trading role a private trading call needs.
 
 use super::tool_result::tool_error;
 use super::{
@@ -9,7 +9,7 @@ use super::{
 use crate::contracts::{
     LabError, McpDiagnosticError, McpDiagnosticErrorCode, PRIVATE_EXCHANGE_DESKTOP_ONLY_MESSAGE,
 };
-use crate::oauth::OAuthPermissions;
+use crate::local_auth::LocalTradingRole;
 use rmcp::{
     ErrorData as McpError, RoleServer,
     handler::server::router::tool::ToolRouter,
@@ -22,7 +22,8 @@ use rmcp::{
 pub enum McpExposure {
     Local,
     Desktop,
-    OAuth,
+    /// Loopback-only local trading MCP lane authenticated by `.mcp-endpoint.json` tokens.
+    Trading,
     /// Loopback-only listener for the local `backcraft call` thin client.
     Cli,
 }
@@ -34,14 +35,14 @@ impl McpExposure {
         match self {
             Self::Local => "none",
             Self::Desktop => "desktop_bearer",
-            Self::OAuth => "oauth",
+            Self::Trading => "local_bearer",
             Self::Cli => "cli_bearer",
         }
     }
 }
 
-/// Local and OAuth exposures leave the authoring and maintenance tools to the
-/// desktop and the CLI endpoint.
+/// Local and Trading MCP exposures leave the authoring and maintenance tools to
+/// the desktop and the CLI endpoint.
 pub(super) const fn removes_cli_only_tools(exposure: McpExposure) -> bool {
     !matches!(exposure, McpExposure::Desktop | McpExposure::Cli)
 }
@@ -51,16 +52,16 @@ fn needs_trading_grant(name: &str) -> bool {
 }
 
 /// Whether `exposure` serves the tool `name`. One function lives on one endpoint:
-/// the MCP lanes of a server that publishes the CLI endpoint (OAuth, Local) serve
-/// only what needs the verified trading grant or shows the private feed, and the
-/// CLI lane serves every other tool but the desktop-only ones. The grant tools are
-/// listed only on OAuth with `remote_trading`; everywhere else but the desktop they
-/// always refuse.
-pub(super) fn serves(exposure: McpExposure, remote_trading: bool, name: &str) -> bool {
+/// the MCP lanes of a server that publishes the CLI endpoint (`Trading`, `Local`)
+/// serve only what needs a local trading role or shows the private feed, and the
+/// CLI lane serves every other tool except the desktop-only ones. The trading
+/// tools are listed only on `Trading` with `trading_enabled`; everywhere else
+/// except the desktop they always refuse.
+pub(super) fn serves(exposure: McpExposure, trading_enabled: bool, name: &str) -> bool {
     let feed = name == PRIVATE_FEED_TOOL_NAME;
     match exposure {
         McpExposure::Desktop => DESKTOP_TOOL_NAMES.contains(&name),
-        McpExposure::OAuth => feed || (remote_trading && needs_trading_grant(name)),
+        McpExposure::Trading => feed || (trading_enabled && needs_trading_grant(name)),
         McpExposure::Local => feed,
         McpExposure::Cli => {
             !feed && !needs_trading_grant(name) && !DESKTOP_ONLY_TOOL_NAMES.contains(&name)
@@ -89,17 +90,12 @@ pub(super) fn cli_only_tool_names(exposure: McpExposure) -> Vec<String> {
 
 pub(super) fn apply_tool_exposure_policy(
     exposure: McpExposure,
-    remote_trading: bool,
+    trading_enabled: bool,
     tool_router: &mut ToolRouter<LabMcpService>,
 ) {
     tool_router
         .map
-        .retain(|name, _route| serves(exposure, remote_trading, name));
-    if matches!(exposure, McpExposure::OAuth) {
-        for route in tool_router.map.values_mut() {
-            declare_oauth_tool_scopes(route, &["mcp"]);
-        }
-    }
+        .retain(|name, _route| serves(exposure, trading_enabled, name));
 }
 
 /// Append the CLI pointer for the tools this exposure leaves to the CLI lane.
@@ -109,73 +105,31 @@ pub(super) fn server_instructions(exposure: McpExposure, base: &str) -> String {
         return base.to_owned();
     }
     format!(
-        "{base} This MCP endpoint serves only the tools that need the verified trading grant or show the private feed. The other {count} tools, lab_status included, are CLI-only: on the machine that runs this server, list them with `backcraft tools`, show a tool's actions with `backcraft tool-schema <tool> --actions` and run one with `backcraft call <tool> --request <file>`."
+        "{base} This MCP endpoint serves only the tools that need the local trading role or show the private feed. The other {count} tools, lab_status included, are CLI-only: on the machine that runs this server, list them with `backcraft tools`, show a tool's actions with `backcraft tool-schema <tool> --actions` and run one with `backcraft call <tool> --request <file>`."
     )
-}
-
-pub(super) fn declare_oauth_tool_scopes<S>(
-    route: &mut rmcp::handler::server::router::tool::ToolRoute<S>,
-    scopes: &[&str],
-) {
-    let meta = route.attr.meta.get_or_insert_with(MetaObject::new);
-    meta.0.insert(
-        "securitySchemes".to_owned(),
-        serde_json::json!([{ "type": "oauth2", "scopes": scopes }]),
-    );
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum TradingScope {
-    Read,
-    Control,
-}
-
-impl TradingScope {
-    const fn required(self) -> &'static str {
-        match self {
-            Self::Read => "mcp trading:read",
-            Self::Control => "mcp trading:read trading:control",
-        }
-    }
-
-    const fn description(self) -> &'static str {
-        match self {
-            Self::Read => "This operation requires trading:read.",
-            Self::Control => "This operation requires trading:control.",
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum TradingPermissionError {
     Unavailable,
-    InsufficientScope(TradingScope),
+    InsufficientRole(LocalTradingRole),
 }
 
-fn insufficient_scope_tool_error(
-    resource_metadata_url: &str,
-    scope: TradingScope,
-) -> CallToolResult {
+fn insufficient_role_tool_error(role: LocalTradingRole) -> CallToolResult {
     let diagnostic = McpDiagnosticError {
         error_code: McpDiagnosticErrorCode::InsufficientPermissions,
         rfc_error: "insufficient_scope".into(),
-        error_description: format!("INSUFFICIENT_SCOPE: {}", scope.description()),
-        remediation: format!("Re-authorize with scope '{}' via OAuth.", scope.required()),
+        error_description: format!("INSUFFICIENT_ROLE: {}", role.description()),
+        remediation: format!(
+            "Reconnect with `backcraft mcp-stdio --role {}` (or the matching loopback token from .mcp-endpoint.json).",
+            role.cli_name()
+        ),
         retry_after_secs: None,
-        required_scope: Some(scope.required().into()),
+        required_scope: Some(role.cli_name().into()),
     };
-    let challenge = format!(
-        "Bearer resource_metadata=\"{resource_metadata_url}\", error=\"insufficient_scope\", error_description=\"{}\", scope=\"{}\"",
-        scope.description(),
-        scope.required(),
-    );
     let json_text = serde_json::to_string_pretty(&diagnostic)
-        .unwrap_or_else(|_| format!("INSUFFICIENT_SCOPE: {TRADING_ACCESS_DENIED_MESSAGE}"));
+        .unwrap_or_else(|_| format!("INSUFFICIENT_ROLE: {TRADING_ACCESS_DENIED_MESSAGE}"));
     let mut meta = MetaObject::new();
-    meta.0.insert(
-        "mcp/www_authenticate".to_owned(),
-        serde_json::json!([challenge]),
-    );
     meta.0.insert(
         "diagnostic".to_owned(),
         serde_json::to_value(&diagnostic).unwrap_or_default(),
@@ -199,13 +153,13 @@ impl LabMcpService {
         if matches!(self.exposure, McpExposure::Desktop) {
             return Ok(());
         }
-        let permissions = context
+        let role = context
             .extensions
             .get::<axum::http::request::Parts>()
-            .and_then(|parts| parts.extensions.get::<OAuthPermissions>())
+            .and_then(|parts| parts.extensions.get::<LocalTradingRole>())
             .copied();
-        if self.remote_trading_enabled && matches!(self.exposure, McpExposure::OAuth) {
-            if permissions.is_some_and(|grant| {
+        if self.trading_enabled && matches!(self.exposure, McpExposure::Trading) {
+            if role.is_some_and(|grant| {
                 if control {
                     grant.can_control_trading()
                 } else {
@@ -214,29 +168,24 @@ impl LabMcpService {
             }) {
                 return Ok(());
             }
-            return Err(TradingPermissionError::InsufficientScope(if control {
-                TradingScope::Control
+            return Err(TradingPermissionError::InsufficientRole(if control {
+                LocalTradingRole::Control
             } else {
-                TradingScope::Read
+                LocalTradingRole::Read
             }));
         }
         Err(TradingPermissionError::Unavailable)
     }
 
     pub(super) fn trading_permission_error(
-        &self,
         error: TradingPermissionError,
     ) -> Result<CallToolResult, McpError> {
         match error {
             TradingPermissionError::Unavailable => {
                 tool_error(&LabError::Conflict(TRADING_ACCESS_DENIED_MESSAGE.into()))
             }
-            TradingPermissionError::InsufficientScope(scope) => {
-                let Some(resource_metadata_url) = self.oauth_resource_metadata_url.as_deref()
-                else {
-                    return tool_error(&LabError::Conflict(TRADING_ACCESS_DENIED_MESSAGE.into()));
-                };
-                Ok(insufficient_scope_tool_error(resource_metadata_url, scope))
+            TradingPermissionError::InsufficientRole(role) => {
+                Ok(insufficient_role_tool_error(role))
             }
         }
     }

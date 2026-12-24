@@ -1,22 +1,24 @@
-//! `mcp-serve` configuration: flags, authentication mode, desktop bootstrap secrets and
-//! private exchange credentials, all resolved synchronously before storage opens.
+//! `mcp-serve` configuration: flags, local loopback authentication mode, desktop
+//! bootstrap secrets and private exchange credentials, all resolved synchronously
+//! before storage opens.
 
-use crate::args::{data_root, flag_flag, flag_value, read_config};
+use crate::args::{data_root, flag_flag, flag_value};
 use backcraft_cli::contracts::LabError;
 use backcraft_interface::mcp;
 use backcraft_upbit::upbit::{ExchangeControllers, UpbitExchangeService};
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ServerAuth {
     None,
-    OAuth(backcraft_interface::oauth::OAuthState),
+    LocalTrading,
 }
 
 impl ServerAuth {
-    pub(super) const fn exposure(&self) -> mcp::McpExposure {
+    pub(super) const fn exposure(self) -> mcp::McpExposure {
         match self {
             Self::None => mcp::McpExposure::Local,
-            Self::OAuth(_) => mcp::McpExposure::OAuth,
+            Self::LocalTrading => mcp::McpExposure::Trading,
         }
     }
 }
@@ -26,7 +28,6 @@ pub(super) struct McpServeConfig {
     pub(super) port: u16,
     pub(super) desktop_port: Option<u16>,
     pub(super) data_root: PathBuf,
-    pub(super) allow_hosts: Vec<String>,
     pub(super) auth: ServerAuth,
     pub(super) desktop_access_token: Option<String>,
     pub(super) trading_mcp: bool,
@@ -54,23 +55,18 @@ impl McpServeConfig {
         let root = Some(self.data_root.as_path());
         let exchange = match source.as_deref() {
             Some(mode) if mode == "stdin" => {
-                let (ServerAuth::OAuth(oauth), Some(_)) = (&mut self.auth, self.desktop_port)
-                else {
+                if self.desktop_port.is_none() {
                     return Err(LabError::InvalidConfig(
-                        "desktop Upbit credentials require OAuth and a dedicated desktop port"
-                            .into(),
+                        "desktop Upbit credentials require a dedicated desktop port".into(),
                     ));
-                };
-                let (service, controllers, binding) = UpbitExchangeService::init_from_desktop_pipe(
+                }
+                let (service, controllers) = UpbitExchangeService::init_from_desktop_pipe(
                     desktop_credential_pipe()?,
                     self.live_order_control.then_some(self.live_policy),
                 )
                 .map_err(|error| {
                     LabError::InvalidConfig(format!("initialize private Upbit service: {error}"))
                 })?;
-                oauth
-                    .bind_desktop_credentials(binding)
-                    .map_err(LabError::InvalidConfig)?;
                 return Ok(Some((service, controllers)));
             }
             Some(mode) if mode == "disabled" => {
@@ -116,9 +112,9 @@ impl McpServeConfig {
             .unwrap_or_else(|| "127.0.0.1".into())
             .parse()
             .map_err(|_| LabError::InvalidConfig("--bind must be an IP address".into()))?;
-        if !bind_address.is_loopback() && !flag_flag(args, "--allow-network-bind") {
+        if !bind_address.is_loopback() {
             return Err(LabError::InvalidConfig(
-                "non-loopback bind requires explicit --allow-network-bind; publish container ports on loopback unless public exposure is intended".into(),
+                "mcp-serve binds loopback addresses only (127.0.0.1 or ::1)".into(),
             ));
         }
         let port = flag_value(args, "--port")
@@ -139,37 +135,28 @@ impl McpServeConfig {
                 "--desktop-port must differ from --port".into(),
             ));
         }
-        let allow_hosts = parse_allow_hosts(args)?;
         let trading_mcp = flag_flag(args, "--trading-mcp");
         let live_order_control = flag_flag(args, "--live-order-control");
-        if trading_mcp && !flag_flag(args, "--oauth") {
-            return Err(LabError::InvalidConfig(
-                "--trading-mcp requires OAuth; anonymous transports cannot gain trading access"
-                    .into(),
-            ));
-        }
         let live_policy = if live_order_control {
             backcraft_upbit::upbit::execution::LiveExecutionPolicy::OperatorEnabled
         } else {
             backcraft_upbit::upbit::execution::LiveExecutionPolicy::Disabled
         };
-        let (auth, desktop_access_token) = startup_auth(args, bind_address, desktop_port)?;
+        let auth = if trading_mcp {
+            ServerAuth::LocalTrading
+        } else {
+            ServerAuth::None
+        };
+        let desktop_access_token = startup_desktop_token(bind_address, desktop_port)?;
         if desktop_port.is_some() && desktop_access_token.is_none() {
             return Err(LabError::InvalidConfig(
                 "--desktop-port requires SERVICE_DESKTOP_ACCESS_TOKEN in the environment".into(),
             ));
         }
         if live_order_control && !trading_mcp && desktop_access_token.is_none() {
-            return Err(LabError::InvalidConfig("--live-order-control requires scoped OAuth trading configuration or a trusted local desktop capability".into()));
-        }
-        if !bind_address.is_loopback() && matches!(auth, ServerAuth::None) {
             return Err(LabError::InvalidConfig(
-                "non-loopback bind requires --oauth".into(),
-            ));
-        }
-        if !allow_hosts.is_empty() && !matches!(auth, ServerAuth::OAuth(_)) {
-            return Err(LabError::InvalidConfig(
-                "additional hosts require explicit --oauth".into(),
+                "--live-order-control requires --trading-mcp or a trusted local desktop capability"
+                    .into(),
             ));
         }
         Ok(Self {
@@ -177,7 +164,6 @@ impl McpServeConfig {
             port,
             desktop_port,
             data_root: data_root(args),
-            allow_hosts,
             auth,
             desktop_access_token,
             trading_mcp,
@@ -185,30 +171,6 @@ impl McpServeConfig {
             live_policy,
         })
     }
-}
-
-fn parse_allow_hosts(args: &[String]) -> Result<Vec<String>, LabError> {
-    args.windows(2)
-        .filter(|window| window[0] == "--allow-host")
-        .map(|window| {
-            let authority = window[1]
-                .parse::<axum::http::uri::Authority>()
-                .map_err(|_| {
-                    LabError::InvalidConfig("--allow-host must be an HTTP authority".into())
-                })?;
-            if authority.as_str().contains('@')
-                || authority.host().is_empty()
-                || authority
-                    .port()
-                    .is_some_and(|_| authority.port_u16().is_none_or(|port| port == 0))
-            {
-                return Err(LabError::InvalidConfig(
-                    "invalid --allow-host authority".into(),
-                ));
-            }
-            Ok(window[1].clone())
-        })
-        .collect()
 }
 
 /// Read the shared pipe directly. `StdinLock` would retain a copy in the
@@ -250,37 +212,26 @@ fn read_bootstrap_secret(pipe: &mut std::fs::File) -> Result<String, LabError> {
         .map_err(|_| LabError::InvalidConfig("invalid desktop bootstrap encoding".into()))
 }
 
-fn startup_auth(
-    args: &[String],
+fn startup_desktop_token(
     bind: std::net::IpAddr,
     desktop_port: Option<u16>,
-) -> Result<(ServerAuth, Option<String>), LabError> {
+) -> Result<Option<String>, LabError> {
     use std::io::Read as _;
 
     let Some(marker) = std::env::var_os("SKY_BACKCRAFT_DESKTOP_BOOTSTRAP") else {
-        let owner_code = if flag_flag(args, "--oauth") {
-            std::env::var("BACKCRAFT_OAUTH_OWNER_CODE").ok()
-        } else {
-            None
-        };
-        return Ok((
-            server_auth_config(args, owner_code)?,
-            desktop_access_token_from_env()?,
-        ));
+        return desktop_access_token_from_env();
     };
     if marker != "stdin-v1"
         || !bind.is_loopback()
         || desktop_port.is_none()
         || std::env::var_os("SERVICE_DESKTOP_ACCESS_TOKEN").is_some()
-        || std::env::var_os("BACKCRAFT_OAUTH_OWNER_CODE").is_some()
     {
         return Err(LabError::InvalidConfig(
             "invalid desktop bootstrap configuration".into(),
         ));
     }
-    let oauth = flag_flag(args, "--oauth");
     let has_keys = match std::env::var("SKY_BACKCRAFT_UPBIT_SOURCE").as_deref() {
-        Ok("stdin") if oauth => true,
+        Ok("stdin") => true,
         Ok("disabled") => false,
         _ => {
             return Err(LabError::InvalidConfig(
@@ -290,15 +241,12 @@ fn startup_auth(
     };
     let mut pipe = desktop_credential_pipe()?;
     let desktop_token = read_bootstrap_secret(&mut pipe)?;
-    let owner_code = oauth
-        .then(|| read_bootstrap_secret(&mut pipe))
-        .transpose()?;
     if !has_keys && !matches!(pipe.read(&mut [0]), Ok(0)) {
         return Err(LabError::InvalidConfig(
             "unexpected desktop bootstrap data".into(),
         ));
     }
-    Ok((server_auth_config(args, owner_code)?, Some(desktop_token)))
+    Ok(Some(desktop_token))
 }
 
 fn desktop_access_token_from_env() -> Result<Option<String>, LabError> {
@@ -319,77 +267,6 @@ fn validate_desktop_access_token(token: &str) -> Result<(), LabError> {
         ));
     }
     Ok(())
-}
-
-fn server_auth_config(args: &[String], owner_code: Option<String>) -> Result<ServerAuth, LabError> {
-    let oauth = flag_flag(args, "--oauth");
-    let public_url = flag_value(args, "--public-url");
-    if !oauth && public_url.is_some() {
-        return Err(LabError::InvalidConfig(
-            "--public-url requires --oauth".into(),
-        ));
-    }
-    if !oauth {
-        return Ok(ServerAuth::None);
-    }
-    let public_url = public_url.ok_or_else(|| {
-        LabError::InvalidConfig("--oauth requires --public-url https://HOST".into())
-    })?;
-    let owner_code = owner_code.ok_or_else(|| {
-        LabError::InvalidConfig(
-            "--oauth requires BACKCRAFT_OAUTH_OWNER_CODE in the environment".into(),
-        )
-    })?;
-    let mut oauth = if flag_flag(args, "--trading-mcp") {
-        backcraft_interface::oauth::OAuthState::new_with_full_trading_on_consent(
-            &public_url,
-            owner_code,
-        )
-    } else {
-        backcraft_interface::oauth::OAuthState::new(&public_url, owner_code)
-    }
-    .map_err(LabError::InvalidConfig)?;
-    if !args
-        .windows(2)
-        .any(|window| window[0] == "--allow-host" && window[1] == oauth.public_host())
-    {
-        return Err(LabError::InvalidConfig(
-            "--oauth requires --allow-host matching the --public-url host".into(),
-        ));
-    }
-    if let Some(registry) = read_oauth_client_registry(&data_root(args))? {
-        oauth = oauth
-            .with_pre_registered_clients(registry)
-            .map_err(LabError::InvalidConfig)?;
-    }
-    Ok(ServerAuth::OAuth(oauth))
-}
-
-/// Load only operator-owned public client IDs and callback allowlists.
-/// Dynamic clients are restored from the issuer-scoped SQLite registry; invalid or unreadable
-/// operator config still fails startup.
-fn read_oauth_client_registry(
-    data_root: &std::path::Path,
-) -> Result<Option<backcraft_interface::oauth::OAuthClientRegistryConfig>, LabError> {
-    let path = data_root.join("oauth-clients.json");
-    match std::fs::symlink_metadata(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            return Err(LabError::InvalidConfig(format!(
-                "inspect OAuth client registry: {error}"
-            )));
-        }
-        Ok(metadata) if !metadata.file_type().is_file() => {
-            return Err(LabError::InvalidConfig(
-                "oauth-clients.json must be a regular file".into(),
-            ));
-        }
-        Ok(_) => {}
-    }
-    let path = path.to_str().ok_or_else(|| {
-        LabError::InvalidConfig("oauth-clients.json path must be valid UTF-8".into())
-    })?;
-    read_config(path).map(Some)
 }
 
 #[cfg(test)]

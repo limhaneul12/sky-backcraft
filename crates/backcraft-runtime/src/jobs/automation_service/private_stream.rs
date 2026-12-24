@@ -472,13 +472,13 @@ impl JobService {
     ) -> Result<(), LabError> {
         let client = &self.inner.automation_live_venue;
         ensure_private_stream_generation(client, generation)?;
-        let result = client.automation_order_by_identifier(identifier).await;
+        let result = self.look_up_order(client, identifier).await?;
         ensure_private_stream_generation(client, generation)?;
         match result {
             Ok(Some(detail)) => {
                 self.reconcile_private_venue_detail(
                     identifier,
-                    detail,
+                    detail.into(),
                     expected_account_identity,
                     generation,
                     refresh_account_after_terminal,
@@ -486,11 +486,9 @@ impl JobService {
                 .await
             }
             Ok(None) => {
-                self.mark_order_needs_reconciliation(
-                    identifier,
-                    "VENUE_IDENTIFIER_NOT_FOUND_OUTCOME_REMAINS_UNKNOWN",
-                )
-                .await?;
+                if self.resolve_order_not_found(identifier).await? {
+                    return Ok(());
+                }
                 Err(LabError::BlockedEvidence(
                     "known LIVE order is not yet exactly readable; private readiness remains closed".into(),
                 ))

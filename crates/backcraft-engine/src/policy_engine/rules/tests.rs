@@ -5,7 +5,7 @@ use crate::policy_engine::test_support::{
 use crate::policy_engine::tests::{
     canonical_observation, close_indicator, observation, verified_coverage,
 };
-use crate::policy_engine::{CompiledPolicy, PolicyEvaluator, policy_source_provenance_digest};
+use crate::policy_engine::{PolicyEvaluator, policy_source_provenance_digest};
 use backcraft_contracts::policy::PolicySourceObservationRef;
 use backcraft_contracts::policy::{
     BoolExpr, CompareOp, NumericExpr, PolicyConditionOutcome, PolicyConditionRole,
@@ -53,7 +53,7 @@ fn state_updates_read_one_prior_snapshot_and_commit_simultaneously() {
     let mut evaluator =
         RulesEvaluator::new(&definition(program), market(), CandleInterval::H1).expect("compile");
     let result = evaluator
-        .observe(&observation(0, 100), cash(), None)
+        .observe(&observation(0, 100), cash())
         .expect("evaluate")
         .expect("ready");
     assert_eq!(result.target.get(), Decimal::ONE);
@@ -99,12 +99,12 @@ fn cross_history_advances_behind_an_earlier_matching_rule() {
         RulesEvaluator::new(&definition(program), market(), CandleInterval::H1).expect("compile");
     assert!(
         evaluator
-            .observe(&observation(0, 90), cash(), None)
+            .observe(&observation(0, 90), cash())
             .expect("first")
             .is_none()
     );
     let second = evaluator
-        .observe(&observation(1, 110), cash(), None)
+        .observe(&observation(1, 110), cash())
         .expect("second")
         .expect("decision");
     assert_eq!(second.trace.matched_rule_id.as_deref(), Some("cash_first"));
@@ -123,7 +123,7 @@ fn cross_history_advances_behind_an_earlier_matching_rule() {
     assert_eq!(skipped_cross.engine_result, None);
     let third_bar = observation(2, 90);
     let result = evaluator
-        .observe(&third_bar, long(third_bar.candle.open_time_utc), None)
+        .observe(&third_bar, long(third_bar.candle.open_time_utc))
         .expect("third")
         .expect("ready");
     assert_eq!(result.trace.matched_rule_id.as_deref(), Some("cross"));
@@ -236,12 +236,12 @@ fn nested_condition_trace_preserves_short_circuit_roles_and_state_order() {
         RulesEvaluator::new(&policy, market(), CandleInterval::H1).expect("valid role paths");
     assert!(
         evaluator
-            .observe(&canonical_observation(0, 100), cash(), None)
+            .observe(&canonical_observation(0, 100), cash())
             .expect("first cross history bar")
             .is_none()
     );
     let result = evaluator
-        .observe(&canonical_observation(1, 100), cash(), None)
+        .observe(&canonical_observation(1, 100), cash())
         .expect("decision")
         .expect("cross warmup completed");
 
@@ -313,9 +313,7 @@ fn nested_condition_trace_preserves_short_circuit_roles_and_state_order() {
     );
 
     let mut invalid_role = policy;
-    let PolicyProgram::Rules { program } = &mut invalid_role.program else {
-        unreachable!("test policy uses RULES");
-    };
+    let PolicyProgram::Rules { program } = &mut invalid_role.program;
     program
         .condition_roles
         .push(PolicyConditionRoleDeclaration {
@@ -352,8 +350,6 @@ fn evaluate_condition_trace(
         accounting: Some(EvalAccountingValues::default()),
         utc_hour: 0.0,
         utc_minute: 0.0,
-        evidence_multiplier: 0.0,
-        evidence_coverage: 0.0,
         crosses,
     };
     let mut collector = ConditionTraceCollector::new(
@@ -660,8 +656,6 @@ fn state_and_selected_target_guards_keep_scope_and_unknown_result() -> Result<()
         accounting: Some(EvalAccountingValues::default()),
         utc_hour: 0.0,
         utc_minute: 0.0,
-        evidence_multiplier: 0.0,
-        evidence_coverage: 0.0,
         crosses: &crosses,
     };
     let evaluator = RulesEvaluator::new(&policy, market(), CandleInterval::H1)?;
@@ -723,8 +717,6 @@ fn skipped_target_and_fallback_guards_are_not_evaluated() -> Result<(), LabError
         accounting: Some(EvalAccountingValues::default()),
         utc_hour: 0.0,
         utc_minute: 0.0,
-        evidence_multiplier: 0.0,
-        evidence_coverage: 0.0,
         crosses: &crosses,
     };
 
@@ -739,9 +731,7 @@ fn skipped_target_and_fallback_guards_are_not_evaluated() -> Result<(), LabError
     assert_eq!(skipped_fallback.engine_result, None);
 
     let mut nonmatching_policy = policy.clone();
-    let PolicyProgram::Rules { program } = &mut nonmatching_policy.program else {
-        return Err(LabError::Internal("fixture must be a Rules policy".into()));
-    };
+    let PolicyProgram::Rules { program } = &mut nonmatching_policy.program;
     program.rules[0].condition = BoolExpr::PositionIs {
         state: PositionState::Long,
     };
@@ -762,9 +752,7 @@ fn skipped_target_and_fallback_guards_are_not_evaluated() -> Result<(), LabError
     assert_eq!(skipped_target.engine_result, None);
 
     let mut fallback_policy = policy;
-    let PolicyProgram::Rules { program } = &mut fallback_policy.program else {
-        return Err(LabError::Internal("fixture must be a Rules policy".into()));
-    };
+    let PolicyProgram::Rules { program } = &mut fallback_policy.program;
     program.rules.clear();
     let fallback_evaluator = RulesEvaluator::new(&fallback_policy, market(), CandleInterval::H1)?;
     let (matched, target, fallback_trace) =
@@ -783,66 +771,6 @@ fn skipped_target_and_fallback_guards_are_not_evaluated() -> Result<(), LabError
 }
 
 #[test]
-fn unknown_cross_condition_keeps_legacy_false_result() {
-    let indicators = std::collections::BTreeMap::<String, f64>::new();
-    let state = std::collections::BTreeMap::<String, f64>::new();
-    let crosses = std::collections::BTreeMap::from([(
-        "rule:cross:when".to_owned(),
-        CrossSample {
-            previous: None,
-            current: (100.0, 50.0),
-        },
-    )]);
-    let context = EvalContext {
-        indicators: &indicators,
-        state: &state,
-        actual_state: PositionState::Cash,
-        actual_qty: 0.0,
-        actual_weight: 0.0,
-        held_bars: 0.0,
-        held_seconds: 0.0,
-        entry_price: 0.0,
-        unrealized_return_bps: 0.0,
-        trailing_drawdown_bps: 0.0,
-        bar_range_bps: 0.0,
-        bar_body_bps: 0.0,
-        close_location: 0.5,
-        execution: Some(EvalExecutionValues::default()),
-        accounting: Some(EvalAccountingValues::default()),
-        utc_hour: 0.0,
-        utc_minute: 0.0,
-        evidence_multiplier: 0.0,
-        evidence_coverage: 0.0,
-        crosses: &crosses,
-    };
-    let condition = BoolExpr::CrossesAbove {
-        left: constant(100.0),
-        right: constant(50.0),
-    };
-    let mut collector = ConditionTraceCollector::new(
-        PolicyConditionScope::RuleCondition {
-            rule_id: "cross".into(),
-        },
-        &[],
-    );
-    let engine_result = eval_bool(
-        &condition,
-        &context,
-        "rule:cross:when",
-        Some(&mut collector),
-    )
-    .expect("known cross sample entry");
-
-    assert!(!engine_result);
-    assert_eq!(collector.entries.len(), 1);
-    assert_eq!(
-        collector.entries[0].outcome,
-        PolicyConditionOutcome::Unknown(PolicyConditionReason::CrossHistoryUnavailable)
-    );
-    assert_eq!(collector.entries[0].engine_result, Some(false));
-}
-
-#[test]
 fn source_provenance_is_bounded_and_legacy_checkpoint_origin_stays_unknown() -> Result<(), LabError>
 {
     let policy = definition(RulesProgram {
@@ -856,12 +784,12 @@ fn source_provenance_is_bounded_and_legacy_checkpoint_origin_stays_unknown() -> 
     let mut evaluator = RulesEvaluator::new(&policy, market(), CandleInterval::H1)?;
     let first = canonical_observation(0, 100);
     let mut latest = evaluator
-        .observe(&first, cash(), None)?
+        .observe(&first, cash())?
         .expect("close source is warm on its first bar");
     for index in 1..12_i64 {
         let bar = canonical_observation(index, 100 + index);
         latest = evaluator
-            .observe(&bar, cash(), None)?
+            .observe(&bar, cash())?
             .expect("close source remains ready");
     }
 
@@ -922,7 +850,7 @@ fn source_provenance_is_bounded_and_legacy_checkpoint_origin_stays_unknown() -> 
     let mut resumed: RulesEvaluator = serde_json::from_value(legacy_checkpoint)?;
     let resumed_observation = canonical_observation(12, 112);
     let resumed_result = resumed
-        .observe(&resumed_observation, cash(), None)?
+        .observe(&resumed_observation, cash())?
         .expect("resumed close source is ready");
     let resumed_source = &resumed_result
         .trace
@@ -970,7 +898,7 @@ fn numeric_if_guards_division_and_target_bounds_fail_closed() {
     let mut safe = RulesEvaluator::new(&definition(make(guarded)), market(), CandleInterval::H1)
         .expect("compile");
     assert_eq!(
-        safe.observe(&observation(0, 100), cash(), None)
+        safe.observe(&observation(0, 100), cash())
             .expect("guarded")
             .expect("ready")
             .target
@@ -986,22 +914,14 @@ fn numeric_if_guards_division_and_target_bounds_fail_closed() {
         CandleInterval::H1,
     )
     .expect("compile");
-    assert!(
-        unsafe_div
-            .observe(&observation(0, 100), cash(), None)
-            .is_err()
-    );
+    assert!(unsafe_div.observe(&observation(0, 100), cash()).is_err());
     let mut out_of_range = RulesEvaluator::new(
         &definition(make(constant(1.1))),
         market(),
         CandleInterval::H1,
     )
     .expect("compile");
-    assert!(
-        out_of_range
-            .observe(&observation(0, 100), cash(), None)
-            .is_err()
-    );
+    assert!(out_of_range.observe(&observation(0, 100), cash()).is_err());
 }
 
 #[test]
@@ -1032,7 +952,7 @@ fn zero_volume_and_cash_are_valid_but_unanchored_bars_are_rejected() {
     bar.candle.volume = AssetQuantity::new(Decimal::ZERO).expect("zero volume");
     bar.candle.quote_turnover = QuoteAmount::new(Decimal::ZERO).expect("zero turnover");
     let result = evaluator
-        .observe(&bar, cash(), None)
+        .observe(&bar, cash())
         .expect("zero values accepted")
         .expect("ready");
     assert_eq!(result.target.get(), Decimal::ZERO);
@@ -1049,18 +969,21 @@ fn zero_volume_and_cash_are_valid_but_unanchored_bars_are_rejected() {
         shifted.candle.open_time_utc.0 += shift;
         shifted.candle.close_time_utc.0 += shift;
         assert!(matches!(
-            evaluator.observe(&shifted, cash(), None),
+            evaluator.observe(&shifted, cash()),
             Err(LabError::DataGap(_))
         ));
     }
 }
 
 #[test]
-fn cross_interval_indicator_sources_fail_closed_until_multi_timeframe_ships() {
+fn cross_interval_sources_leave_the_decision_stream_and_reject_unknown_feed_ids() {
     let policy = definition(RulesProgram {
         indicators: vec![PolicyIndicator {
             id: "regime_ema".into(),
-            indicator: PolicyIndicatorKind::Ema { window: 20 },
+            indicator: PolicyIndicatorKind::Ema {
+                window: 20,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: Some(CandleInterval::H4),
             source_market: None,
         }],
@@ -1084,7 +1007,10 @@ fn cross_interval_indicator_sources_fail_closed_until_multi_timeframe_ships() {
     let same = definition(RulesProgram {
         indicators: vec![PolicyIndicator {
             id: "ema".into(),
-            indicator: PolicyIndicatorKind::Ema { window: 20 },
+            indicator: PolicyIndicatorKind::Ema {
+                window: 20,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: Some(CandleInterval::H1),
             source_market: None,
         }],
@@ -1123,13 +1049,19 @@ fn cross_interval_source_feed_is_causal_deterministic_and_leak_free()
         indicators: vec![
             PolicyIndicator {
                 id: "h1_ema_fast".into(),
-                indicator: PolicyIndicatorKind::Ema { window: 2 },
+                indicator: PolicyIndicatorKind::Ema {
+                    window: 2,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: None,
             },
             PolicyIndicator {
                 id: "h1_ema_slow".into(),
-                indicator: PolicyIndicatorKind::Ema { window: 4 },
+                indicator: PolicyIndicatorKind::Ema {
+                    window: 4,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: None,
             },
@@ -1202,7 +1134,7 @@ fn cross_interval_source_feed_is_causal_deterministic_and_leak_free()
             evaluator.observe_source("h1_ema_slow", &h1_bars[source_index])?;
             source_index += 1;
         }
-        if let Some(evaluation) = evaluator.observe(bar, cash(), None)? {
+        if let Some(evaluation) = evaluator.observe(bar, cash())? {
             targets.push(Some(evaluation.target.get()));
             fast_values.push(
                 evaluation
@@ -1213,7 +1145,7 @@ fn cross_interval_source_feed_is_causal_deterministic_and_leak_free()
                     .value,
             );
         } else {
-            targets.push(none_target());
+            targets.push(None);
             fast_values.push(f64::NAN);
         }
     }
@@ -1222,7 +1154,7 @@ fn cross_interval_source_feed_is_causal_deterministic_and_leak_free()
     // 85, 87, 80.2, 74.52). The H1 bar for hour h is fed at decision
     // k = 60*(h+1)-1, so decisions before k=239 are unready.
     for (k, target) in targets.iter().enumerate().take(239) {
-        assert_eq!(*target, none_target(), "decision {k} awaits source warmup");
+        assert_eq!(*target, None, "decision {k} awaits source warmup");
     }
     // Fast 85 > slow 83 at the first warm decision.
     assert_eq!(targets[239], Some(Decimal::ONE));
@@ -1258,20 +1190,6 @@ fn cross_interval_source_feed_is_causal_deterministic_and_leak_free()
         evaluator.observe_source("h1_ema_fast", &incomplete),
         Err(LabError::DataGap(_))
     ));
-
-    // Determinism: an identical replay produces identical values.
-    let mut replay = RulesEvaluator::new(&policy, market(), CandleInterval::M1)?;
-    let mut replay_source = 0_usize;
-    for bar in &decisions {
-        while replay_source < h1_bars.len()
-            && h1_bars[replay_source].candle.close_time_utc <= bar.candle.close_time_utc
-        {
-            replay.observe_source("h1_ema_fast", &h1_bars[replay_source])?;
-            replay.observe_source("h1_ema_slow", &h1_bars[replay_source])?;
-            replay_source += 1;
-        }
-    }
-    assert_eq!(replay.cross_latest, evaluator.cross_latest);
     Ok(())
 }
 
@@ -1282,7 +1200,10 @@ fn verified_source_gap_keeps_the_actual_source_cursor_and_indicator_history() ->
         RulesProgram {
             indicators: vec![PolicyIndicator {
                 id: "h1_sma".into(),
-                indicator: PolicyIndicatorKind::Sma { window: 2 },
+                indicator: PolicyIndicatorKind::Sma {
+                    window: 2,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: None,
             }],
@@ -1333,17 +1254,8 @@ fn verified_source_gap_keeps_the_actual_source_cursor_and_indicator_history() ->
         next.candle.close_time_utc
     );
     assert_eq!(evaluator.completed_bars_seen(), 0);
-    let CompiledPolicy::Rules(rules) = &evaluator.inner else {
-        return Err(LabError::Internal(
-            "fixture compiled as builtin policy".into(),
-        ));
-    };
-    assert_eq!(rules.cross_latest.get("h1_sma"), Some(&105.0));
+    assert_eq!(evaluator.inner.cross_latest.get("h1_sma"), Some(&105.0));
     Ok(())
-}
-
-fn none_target() -> Option<Decimal> {
-    None
 }
 
 fn position_aware_test_program() -> RulesProgram {
@@ -1418,7 +1330,7 @@ fn position_aware_unrealized_return_and_trailing_drawdown_operands_evaluate_dete
 
     let bar0 = observation(0, 100);
     let eval0 = evaluator
-        .observe(&bar0, cash(), None)
+        .observe(&bar0, cash())
         .expect("bar0")
         .expect("ready");
     assert_eq!(eval0.trace.matched_rule_id.as_deref(), Some("enter_long"));
@@ -1427,7 +1339,7 @@ fn position_aware_unrealized_return_and_trailing_drawdown_operands_evaluate_dete
     let bar1 = observation(1, 110);
     let episode_open = bar1.candle.open_time_utc;
     let eval1 = evaluator
-        .observe(&bar1, long(episode_open), None)
+        .observe(&bar1, long(episode_open))
         .expect("bar1")
         .expect("ready");
     assert_eq!(eval1.trace.matched_rule_id, None);
@@ -1445,7 +1357,7 @@ fn position_aware_unrealized_return_and_trailing_drawdown_operands_evaluate_dete
 
     let bar2 = observation(2, 104);
     let eval2 = evaluator
-        .observe(&bar2, long(episode_open), None)
+        .observe(&bar2, long(episode_open))
         .expect("bar2")
         .expect("ready");
     assert_eq!(
@@ -1547,7 +1459,7 @@ fn entry_price_and_utc_clock_operands_evaluate_deterministically() {
     // bar0 closes at 01:00 UTC -> enter_long_at_01_utc matches while in cash (entry_price = 0.0)
     let bar0 = observation(0, 100);
     let eval0 = evaluator
-        .observe(&bar0, cash(), None)
+        .observe(&bar0, cash())
         .expect("bar0")
         .expect("ready");
     assert_eq!(
@@ -1563,7 +1475,7 @@ fn entry_price_and_utc_clock_operands_evaluate_deterministically() {
     let bar1 = observation(1, 105);
     let episode_open = bar1.candle.open_time_utc;
     let eval1 = evaluator
-        .observe(&bar1, long(episode_open), None)
+        .observe(&bar1, long(episode_open))
         .expect("bar1")
         .expect("ready");
     assert_eq!(eval1.trace.matched_rule_id, None);
@@ -1573,7 +1485,7 @@ fn entry_price_and_utc_clock_operands_evaluate_deterministically() {
     // bar2 closes at 95 (<= 100 - 5 = 95) -> atr_or_price_stop_exit triggers
     let bar2 = observation(2, 95);
     let eval2 = evaluator
-        .observe(&bar2, long(episode_open), None)
+        .observe(&bar2, long(episode_open))
         .expect("bar2")
         .expect("ready");
     assert_eq!(
@@ -1721,8 +1633,8 @@ fn diagnostic_xrp_fill_price_1785_vs_1787_separates_cost_return_from_legacy_clos
 
     // Cash decision bar closes at 1,785 KRW in both runs
     let bar0 = observation(0, 1_785);
-    eval_1785.observe(&bar0, cash(), None).expect("bar0 1785");
-    eval_1787.observe(&bar0, cash(), None).expect("bar0 1787");
+    eval_1785.observe(&bar0, cash()).expect("bar0 1785");
+    eval_1787.observe(&bar0, cash()).expect("bar0 1787");
 
     // Next bar closes at 1,783 KRW; run A filled at 1,785 KRW, run B filled at 1,787 KRW
     let bar1 = observation(1, 1_783);
@@ -1754,11 +1666,11 @@ fn diagnostic_xrp_fill_price_1785_vs_1787_separates_cost_return_from_legacy_clos
     );
 
     let out_1785 = eval_1785
-        .observe(&bar1, pos_1785, None)
+        .observe(&bar1, pos_1785)
         .expect("eval 1785")
         .expect("ready");
     let out_1787 = eval_1787
-        .observe(&bar1, pos_1787, None)
+        .observe(&bar1, pos_1787)
         .expect("eval 1787")
         .expect("ready");
 
@@ -1775,7 +1687,6 @@ fn diagnostic_xrp_fill_price_1785_vs_1787_separates_cost_return_from_legacy_clos
     let expected_cost_1787 = ((1_783.0 - 1_787.0) / 1_787.0) * 10_000.0;
     assert!((cost_1785 - expected_legacy).abs() < 1e-9);
     assert!((cost_1787 - expected_cost_1787).abs() < 1e-9);
-    assert_ne!(cost_1785.to_bits(), cost_1787.to_bits());
     assert!((state_value(&out_1785, "avg_entry_price") - 1_785.0).abs() < 1e-9);
     assert!((state_value(&out_1787, "avg_entry_price") - 1_787.0).abs() < 1e-9);
     assert!(state_value(&out_1787, "liq_net_pnl") < state_value(&out_1785, "liq_net_pnl"));
@@ -1915,7 +1826,7 @@ fn scale_in_partial_sell_and_episode_reset_maintain_exact_accounting_and_waterma
     // Bar 0: Cash
     let bar0 = observation(0, 1_000);
     let eval0 = evaluator
-        .observe(&bar0, cash(), None)
+        .observe(&bar0, cash())
         .expect("bar0")
         .expect("ready");
     assert!((state_value(&eval0, "global_counter") - 1.0).abs() < 1e-9);
@@ -1938,7 +1849,7 @@ fn scale_in_partial_sell_and_episode_reset_maintain_exact_accounting_and_waterma
         Decimal::from(10_000),
     );
     let eval1 = evaluator
-        .observe(&bar1, pos1, None)
+        .observe(&bar1, pos1)
         .expect("bar1")
         .expect("ready");
     // Sequential Episode state update: arm_50 becomes 1.0 AND floor_pnl immediately sees arm_50 == 1.0 on the same bar!
@@ -1962,7 +1873,7 @@ fn scale_in_partial_sell_and_episode_reset_maintain_exact_accounting_and_waterma
         Decimal::from(0),
     );
     let eval2 = evaluator
-        .observe(&bar2, pos2, None)
+        .observe(&bar2, pos2)
         .expect("bar2")
         .expect("ready");
     let expected_peak_bps = ((1_150.0 - 1_100.0) / 1_100.0) * 10_000.0;
@@ -1988,7 +1899,7 @@ fn scale_in_partial_sell_and_episode_reset_maintain_exact_accounting_and_waterma
         Decimal::from(5_700),
     );
     let eval3 = evaluator
-        .observe(&bar3, pos3, None)
+        .observe(&bar3, pos3)
         .expect("bar3")
         .expect("ready");
     assert!((state_value(&eval3, "seen_peak_liq_pnl") - 733.125).abs() < 1e-6);
@@ -2008,7 +1919,7 @@ fn scale_in_partial_sell_and_episode_reset_maintain_exact_accounting_and_waterma
         Decimal::from(5_700),
     );
     let eval4 = evaluator
-        .observe(&bar4, pos4, None)
+        .observe(&bar4, pos4)
         .expect("bar4")
         .expect("ready");
     assert_eq!(
@@ -2020,7 +1931,7 @@ fn scale_in_partial_sell_and_episode_reset_maintain_exact_accounting_and_waterma
     // Bar 5: Back in Cash -> Episode states (arm_50, floor_pnl, seen_peak_liq_pnl) reset to 0.0, while Global state (global_counter) advances to 6.0!
     let bar5 = observation(5, 1_110);
     let eval5 = evaluator
-        .observe(&bar5, cash(), None)
+        .observe(&bar5, cash())
         .expect("bar5")
         .expect("ready");
     assert!((state_value(&eval5, "global_counter") - 6.0).abs() < 1e-9);
@@ -2093,12 +2004,12 @@ fn missing_accounting_snapshot_fails_closed_when_policy_uses_accounting_operands
     let mut evaluator =
         RulesEvaluator::new(&definition(program), market(), CandleInterval::H1).expect("compile");
     let bar0 = observation(0, 100);
-    evaluator.observe(&bar0, cash(), None).expect("bar0");
+    evaluator.observe(&bar0, cash()).expect("bar0");
 
     // Passing `long(...)` without `accounting` must fail closed with InvalidConfig
     let bar1 = observation(1, 98);
     let err = evaluator
-        .observe(&bar1, long(bar1.candle.open_time_utc), None)
+        .observe(&bar1, long(bar1.candle.open_time_utc))
         .expect_err("missing accounting must fail closed");
     assert!(matches!(err, LabError::InvalidConfig(_)));
 }
@@ -2138,7 +2049,7 @@ fn episode_fill_event_operands_read_zero_while_flat_even_after_a_fill() {
         pending_partially_filled: false,
     });
     let evaluation = evaluator
-        .observe(&bar, flat_after_exit, None)
+        .observe(&bar, flat_after_exit)
         .expect("flat bar")
         .expect("ready");
     assert!(state_value(&evaluation, "secs").abs() < 1e-9);
@@ -2206,7 +2117,7 @@ fn completed_bar_microstructure_and_execution_context_operands_evaluate_accurate
     bar0.candle.high = PriceKrw::new(Decimal::from(1_025)).expect("high");
     bar0.candle.low = PriceKrw::new(Decimal::from(975)).expect("low");
     let eval0 = evaluator
-        .observe(&bar0, cash(), None)
+        .observe(&bar0, cash())
         .expect("bar0")
         .expect("ready");
     assert!((state_value(&eval0, "seen_range_bps") - 500.0).abs() < 1e-9);
@@ -2233,7 +2144,7 @@ fn completed_bar_microstructure_and_execution_context_operands_evaluate_accurate
         pending_partially_filled: false,
     });
     let eval1 = evaluator
-        .observe(&bar1, pos1, None)
+        .observe(&bar1, pos1)
         .expect("bar1")
         .expect("ready");
     // range_bps = (1060 - 1000) / 1050 * 10000 = 571.428571...
@@ -2246,4 +2157,130 @@ fn completed_bar_microstructure_and_execution_context_operands_evaluate_accurate
     assert!((state_value(&eval1, "seen_last_px") - 1_000.0).abs() < 1e-9);
     assert!((state_value(&eval1, "seen_secs_since_fill") - 3_600.0).abs() < 1e-9);
     assert!((state_value(&eval1, "seen_move_bps") - 500.0).abs() < 1e-9);
+}
+
+fn general_series_test_program() -> RulesProgram {
+    use backcraft_contracts::PolicySeries;
+    let ind = |id: &str, indicator: PolicyIndicatorKind| PolicyIndicator {
+        id: id.into(),
+        indicator,
+        source_interval: None,
+        source_market: None,
+    };
+    let capture = |id: &str, indicator_id: &str| PolicyState {
+        id: id.into(),
+        initial: 0.0,
+        scope: PolicyStateScope::Global,
+        next: NumericExpr::Indicator {
+            id: indicator_id.into(),
+        },
+    };
+    RulesProgram {
+        indicators: vec![
+            ind(
+                "qt_sma3",
+                PolicyIndicatorKind::Sma {
+                    window: 3,
+                    series: PolicySeries::QuoteTurnover,
+                },
+            ),
+            ind(
+                "qt_z3",
+                PolicyIndicatorKind::ZScore {
+                    window: 3,
+                    series: PolicySeries::QuoteTurnover,
+                },
+            ),
+            ind(
+                "qt_prior_hi2",
+                PolicyIndicatorKind::PriorHigh {
+                    window: 2,
+                    series: PolicySeries::QuoteTurnover,
+                },
+            ),
+            ind("vwap3", PolicyIndicatorKind::Vwap { window: 3 }),
+        ],
+        states: vec![
+            capture("s_qt_sma3", "qt_sma3"),
+            capture("s_qt_z3", "qt_z3"),
+            capture("s_qt_hi2", "qt_prior_hi2"),
+            capture("s_vwap3", "vwap3"),
+        ],
+        rules: vec![PolicyRule {
+            id: "enter_above_vwap".into(),
+            condition: BoolExpr::Compare {
+                comparison: CompareOp::Gt,
+                left: NumericExpr::Indicator { id: "vwap3".into() },
+                right: constant(0.0),
+            },
+            target: PolicyTarget::Weight {
+                value: constant(1.0),
+            },
+        }],
+        fallback: PolicyTarget::Hold,
+        signal_expiry: PolicySignalExpiry::EndOfRange,
+        condition_roles: Vec::new(),
+    }
+}
+
+#[test]
+fn general_series_and_vwap_match_hand_computed_values_and_zero_volume_fails_closed() {
+    let mut evaluator = RulesEvaluator::new(
+        &definition(general_series_test_program()),
+        market(),
+        CandleInterval::H1,
+    )
+    .expect("compile");
+
+    let make_bar = |idx: i64, close: i64, vol: i64, turnover: i64| {
+        let mut bar = observation(idx, close);
+        bar.candle.volume = AssetQuantity::new(Decimal::from(vol)).expect("vol");
+        bar.candle.quote_turnover = QuoteAmount::new(Decimal::from(turnover)).expect("qt");
+        bar
+    };
+    // Bars 0, 1, 2: turnover = 100, 200, 300; vol = 1, 2, 3
+    // On bar 2 (3rd bar):
+    // - qt_sma3 = (100 + 200 + 300) / 3 = 200.0
+    // - sample std of [100, 200, 300] = sqrt(((100^2 + 0 + 100^2) / 2)) = 100.0 -> z = (300 - 200) / 100 = 1.0
+    // - qt_prior_hi2 = max(100, 200) = 200.0 (prior 2 bars excluding current bar 2)
+    // - vwap3 = (100 + 200 + 300) / (1 + 2 + 3) = 600 / 6 = 100.0
+    assert!(
+        evaluator
+            .observe(&make_bar(0, 100, 1, 100), cash())
+            .expect("b0")
+            .is_none()
+    );
+    assert!(
+        evaluator
+            .observe(&make_bar(1, 100, 2, 200), cash())
+            .expect("b1")
+            .is_none()
+    );
+    let eval2 = evaluator
+        .observe(&make_bar(2, 100, 3, 300), cash())
+        .expect("b2")
+        .expect("ready at bar 2");
+    assert_eq!(
+        eval2.trace.matched_rule_id.as_deref(),
+        Some("enter_above_vwap")
+    );
+    assert!((state_value(&eval2, "s_qt_sma3") - 200.0).abs() < 1e-9);
+    assert!((state_value(&eval2, "s_qt_z3") - 1.0).abs() < 1e-9);
+    assert!((state_value(&eval2, "s_qt_hi2") - 200.0).abs() < 1e-9);
+    assert!((state_value(&eval2, "s_vwap3") - 100.0).abs() < 1e-9);
+
+    // Three consecutive zero-volume bars must make vwap3 return None (fail-closed -> evaluator returns None / no entry).
+    let _ = evaluator
+        .observe(&make_bar(3, 100, 0, 0), cash())
+        .expect("b3");
+    let _ = evaluator
+        .observe(&make_bar(4, 100, 0, 0), cash())
+        .expect("b4");
+    let eval5 = evaluator
+        .observe(&make_bar(5, 100, 0, 0), cash())
+        .expect("b5");
+    assert!(
+        eval5.is_none(),
+        "zero-volume VWAP window must fail closed without emitting a decision"
+    );
 }

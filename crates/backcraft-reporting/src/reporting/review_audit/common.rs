@@ -171,10 +171,6 @@ impl AuditFindings {
     }
 }
 
-pub(super) fn digest_value(value: &impl Serialize) -> Result<ContentHash, LabError> {
-    ContentHash::of_value(value)
-}
-
 pub(super) fn decimal_to_f64(value: Decimal, path: &str) -> Result<f64, LabError> {
     let converted = value
         .to_f64()

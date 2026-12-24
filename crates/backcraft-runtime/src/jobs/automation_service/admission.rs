@@ -16,6 +16,9 @@ use backcraft_engine::automation::{
     AutomationAccountPosition, AutomationOrderAdmission, AutomationPendingIntent,
     AutomationRuntimeRecord, VerifiedMarketRules,
 };
+use backcraft_storage::storage::{
+    ACCOUNT_SNAPSHOT_PREDATES_FEE_REASON, ACCOUNT_SNAPSHOT_PREDATES_FILL_REASON,
+};
 use rust_decimal::Decimal;
 use serde_json::Value;
 
@@ -25,6 +28,17 @@ pub(super) struct PlannedOrder {
     pub(super) order: AutomationOrderKind,
     pub(super) requested_notional: QuoteAmount,
     pub(super) asset_reserve: AssetQuantity,
+}
+
+/// Whether the last account read was refused only because a fill or its fee was
+/// booked after it; a newer read settles that.
+pub(super) fn account_read_predates_booking(error: &LabError) -> bool {
+    matches!(
+        error,
+        LabError::BlockedEvidence(reason)
+            if reason == ACCOUNT_SNAPSHOT_PREDATES_FILL_REASON
+                || reason == ACCOUNT_SNAPSHOT_PREDATES_FEE_REASON
+    )
 }
 
 impl JobService {
@@ -53,7 +67,16 @@ impl JobService {
         }
         let stale = age_seconds(now, intent.decision_time)?
             > i64::from(record.view.risk.max_feed_age_seconds);
-        let current = record.view.last_finalized_candle_at == Some(intent.decision_time);
+        let is_intrabar_or_tactical =
+            backcraft_storage::storage::is_intrabar_or_tactical_evaluation(&intent.evaluation_json);
+        let current = if is_intrabar_or_tactical {
+            record
+                .view
+                .last_finalized_candle_at
+                .is_none_or(|last| intent.decision_time > last)
+        } else {
+            record.view.last_finalized_candle_at == Some(intent.decision_time)
+        };
         if stale || !current {
             self.reject_intent(
                 &intent.intent_id,
@@ -132,8 +155,11 @@ impl JobService {
             .await?;
             return Ok(());
         }
+        let is_intrabar_or_tactical =
+            backcraft_storage::storage::is_intrabar_or_tactical_evaluation(&intent.evaluation_json);
         // Keep the restored source-checkpoint future out of the order-admission frame.
-        if !Box::pin(self.pending_intent_sources_ready(record)).await? {
+        // Intrabar stops and tactical orders never block on cross-interval indicator warmup.
+        if !is_intrabar_or_tactical && !Box::pin(self.pending_intent_sources_ready(record)).await? {
             return Ok(());
         }
         let admission_gate = (mode == AutomationSessionMode::Live)
@@ -249,13 +275,7 @@ impl JobService {
         let position = match position {
             Ok(position) => position,
             Err(error) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        &bounded_reason(&error.to_string()),
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+                return self.reject_or_await_account_read(intent, &error).await;
             }
         };
         if let Err(error) = validate_account_position_freshness(
@@ -263,33 +283,43 @@ impl JobService {
             UtcTimestamp::now(),
             record.view.risk.max_balance_age_seconds,
         ) {
-            return self
-                .reject_intent(
-                    &intent.intent_id,
-                    &bounded_reason(&error.to_string()),
-                    UtcTimestamp::now(),
-                )
-                .await;
+            return self.reject_intent_for(&intent.intent_id, &error).await;
         }
-        let plan = match plan_order(target_weight, &position, intent.decision_mark) {
-            Ok(Some(plan)) => plan,
-            Ok(None) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        "POSITION_ALREADY_AT_FROZEN_TARGET",
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+        let plan = if let Some(tactical) = intent
+            .evaluation_json
+            .get(backcraft_storage::storage::TACTICAL_ORDER_MARKER)
+            .filter(|value| value.is_object())
+        {
+            match plan_tactical_order(tactical, &position, intent.decision_mark) {
+                Ok(Some(plan)) => plan,
+                Ok(None) => {
+                    return self
+                        .reject_intent(
+                            &intent.intent_id,
+                            "TACTICAL_ORDER_COMPUTED_ZERO_SIZE",
+                            UtcTimestamp::now(),
+                        )
+                        .await;
+                }
+                Err(error) => {
+                    return self.reject_intent_for(&intent.intent_id, &error).await;
+                }
             }
-            Err(error) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        &bounded_reason(&error.to_string()),
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+        } else {
+            match plan_order(target_weight, &position, intent.decision_mark) {
+                Ok(Some(plan)) => plan,
+                Ok(None) => {
+                    return self
+                        .reject_intent(
+                            &intent.intent_id,
+                            "POSITION_ALREADY_AT_FROZEN_TARGET",
+                            UtcTimestamp::now(),
+                        )
+                        .await;
+                }
+                Err(error) => {
+                    return self.reject_intent_for(&intent.intent_id, &error).await;
+                }
             }
         };
         if (intent.action == "BUY" && plan.side != AutomationSide::Bid)
@@ -320,13 +350,7 @@ impl JobService {
                         .await;
                 }
                 Err(error) => {
-                    return self
-                        .reject_intent(
-                            &intent.intent_id,
-                            &bounded_reason(&error.to_string()),
-                            UtcTimestamp::now(),
-                        )
-                        .await;
+                    return self.reject_intent_for(&intent.intent_id, &error).await;
                 }
             }
         } else {
@@ -334,24 +358,12 @@ impl JobService {
         };
         let venue = self.automation_venue(mode);
         if let Err(error) = verify_venue_mode(venue, mode) {
-            return self
-                .reject_intent(
-                    &intent.intent_id,
-                    &bounded_reason(&error.to_string()),
-                    UtcTimestamp::now(),
-                )
-                .await;
+            return self.reject_intent_for(&intent.intent_id, &error).await;
         }
         let chance = match venue.order_chance(&record.view.market).await {
             Ok(chance) => chance,
             Err(error) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        &bounded_reason(&error.to_string()),
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+                return self.reject_intent_for(&intent.intent_id, &error).await;
             }
         };
         let rules = match self.verify_and_cache_market_rules(
@@ -362,25 +374,13 @@ impl JobService {
         ) {
             Ok(rules) => rules,
             Err(error) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        &bounded_reason(&error.to_string()),
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+                return self.reject_intent_for(&intent.intent_id, &error).await;
             }
         };
         let plan = match fit_buy_to_unreserved_cash(plan, position.unreserved_krw, rules.bid_fee) {
             Ok(plan) => plan,
             Err(error) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        &bounded_reason(&error.to_string()),
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+                return self.reject_intent_for(&intent.intent_id, &error).await;
             }
         };
         if mode == AutomationSessionMode::Live
@@ -412,13 +412,7 @@ impl JobService {
         ) {
             Ok(admission) => admission,
             Err(error) => {
-                return self
-                    .reject_intent(
-                        &intent.intent_id,
-                        &bounded_reason(&error.to_string()),
-                        UtcTimestamp::now(),
-                    )
-                    .await;
+                return self.reject_intent_for(&intent.intent_id, &error).await;
             }
         };
         let identifier = admission.request.client_identifier.clone();
@@ -475,12 +469,7 @@ impl JobService {
                 if matches!(error, LabError::OutcomeUnknown(_)) {
                     return Err(error);
                 }
-                self.reject_intent(
-                    &intent.intent_id,
-                    &bounded_reason(&error.to_string()),
-                    UtcTimestamp::now(),
-                )
-                .await
+                self.reject_or_await_account_read(intent, &error).await
             }
         }
     }
@@ -547,7 +536,7 @@ impl JobService {
             Err(error @ LabError::Cancelled(_)) if self.inner.stop.is_cancelled() => {
                 return Err(error);
             }
-            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+            Err(error) => return reject(error.to_string()).await,
         }
         let current = self
             .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
@@ -560,7 +549,7 @@ impl JobService {
             .await
         {
             Ok(facts) => facts,
-            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+            Err(error) => return reject(error.to_string()).await,
         };
         let volume = facts.sellable_quantity;
         if volume.get() <= Decimal::ZERO {
@@ -568,11 +557,11 @@ impl JobService {
         }
         let venue = self.automation_venue(mode);
         if let Err(error) = verify_venue_mode(venue, mode) {
-            return reject(bounded_reason(&error.to_string())).await;
+            return reject(error.to_string()).await;
         }
         let chance = match venue.order_chance(&record.view.market).await {
             Ok(chance) => chance,
-            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+            Err(error) => return reject(error.to_string()).await,
         };
         let rules = match self.verify_and_cache_market_rules(
             &record.account_identity,
@@ -581,7 +570,7 @@ impl JobService {
             mode,
         ) {
             Ok(rules) => rules,
-            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+            Err(error) => return reject(error.to_string()).await,
         };
         let admission = volume
             .get()
@@ -613,7 +602,7 @@ impl JobService {
             });
         let admission = match admission {
             Ok(admission) => admission,
-            Err(error) => return reject(bounded_reason(&error.to_string())).await,
+            Err(error) => return reject(error.to_string()).await,
         };
         let identifier = admission.request.client_identifier.clone();
         let now = UtcTimestamp::now();
@@ -649,7 +638,7 @@ impl JobService {
                 Some(order) if order.state == AutomationOrderState::Reserved => {}
                 Some(_) => return Ok(()),
                 None if matches!(error, LabError::OutcomeUnknown(_)) => return Err(error),
-                None => return reject(bounded_reason(&error.to_string())).await,
+                None => return reject(error.to_string()).await,
             }
         }
         self.dispatch_reserved_by_identifier(
@@ -700,6 +689,37 @@ impl JobService {
                 store.automation_reject_intent(&id, &reason, now)
             })
             .await
+    }
+
+    /// `reject_intent` now, with the failed step's error as the reason.
+    async fn reject_intent_for(
+        &self,
+        intent_id: &AutomationIntentId,
+        error: &(impl std::fmt::Display + Sync),
+    ) -> Result<(), LabError> {
+        self.reject_intent(intent_id, &error.to_string(), UtcTimestamp::now())
+            .await
+    }
+
+    /// `reject_intent_for`, but a SELL stays PENDING while the account read
+    /// predates a booking: the next pass reads the account before it admits.
+    /// The decision's age still bounds the wait (`FEED_STALE`).
+    async fn reject_or_await_account_read(
+        &self,
+        intent: &AutomationPendingIntent,
+        error: &LabError,
+    ) -> Result<(), LabError> {
+        if intent.action == "SELL" && account_read_predates_booking(error) {
+            tracing::info!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_exit_admission_awaits_account_read",
+                session_id = %intent.session_id,
+                intent_id = %intent.intent_id,
+                reason = %error
+            );
+            return Ok(());
+        }
+        self.reject_intent_for(&intent.intent_id, error).await
     }
 
     async fn pending_intent_sources_ready(
@@ -759,8 +779,36 @@ pub(super) fn plan_order(
             "automation decision mark must be positive".into(),
         ));
     }
-    let target_value = position
-        .equity_krw
+    let Some(equity) = position.equity_krw else {
+        if target_weight.get() > Decimal::ZERO {
+            return Err(LabError::BlockedEvidence(
+                "ACCOUNT_EQUITY_UNKNOWN: non-session account asset lacks a fresh market mark"
+                    .into(),
+            ));
+        }
+        let volume = position
+            .actual_qty
+            .get()
+            .round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
+        if volume <= Decimal::ZERO {
+            return Ok(None);
+        }
+        let asset_reserve = AssetQuantity::new(volume)?;
+        let requested_notional = QuoteAmount::new(
+            volume
+                .checked_mul(mark.get())
+                .ok_or_else(|| LabError::AccountingInvariant("sell notional overflow".into()))?,
+        )?;
+        return Ok(Some(PlannedOrder {
+            side: AutomationSide::Ask,
+            order: AutomationOrderKind::MarketSell {
+                volume: asset_reserve,
+            },
+            requested_notional,
+            asset_reserve,
+        }));
+    };
+    let target_value = equity
         .get()
         .checked_mul(target_weight.get())
         .ok_or_else(|| LabError::AccountingInvariant("target position value overflow".into()))?;
@@ -817,6 +865,85 @@ pub(super) fn plan_order(
         requested_notional,
         asset_reserve,
     }))
+}
+
+fn plan_tactical_order(
+    tactical: &Value,
+    position: &AutomationAccountPosition,
+    mark: PriceKrw,
+) -> Result<Option<PlannedOrder>, LabError> {
+    if mark.get() <= Decimal::ZERO {
+        return Err(LabError::DataCorrupt(
+            "tactical order mark price must be positive".into(),
+        ));
+    }
+    let side: AutomationSide = serde_json::from_value(
+        tactical.get("side").cloned().unwrap_or(Value::Null),
+    )
+    .map_err(|error| LabError::DataCorrupt(format!("invalid tactical order side: {error}")))?;
+    match side {
+        AutomationSide::Bid => {
+            if position.equity_krw.is_none() {
+                return Err(LabError::BlockedEvidence(
+                    "ACCOUNT_EQUITY_UNKNOWN: non-session account asset lacks a fresh market mark"
+                        .into(),
+                ));
+            }
+            let quote_amount: QuoteAmount = serde_json::from_value(
+                tactical
+                    .get("quote_amount_krw")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+            .map_err(|error| {
+                LabError::DataCorrupt(format!("invalid tactical order quote_amount_krw: {error}"))
+            })?;
+            let budget = quote_amount.get().floor();
+            if budget <= Decimal::ZERO {
+                return Ok(None);
+            }
+            let budget = QuoteAmount::new(budget)?;
+            Ok(Some(PlannedOrder {
+                side: AutomationSide::Bid,
+                order: AutomationOrderKind::MarketBuy { budget },
+                requested_notional: budget,
+                asset_reserve: AssetQuantity::new(Decimal::ZERO)?,
+            }))
+        }
+        AutomationSide::Ask => {
+            let planned: AssetQuantity = serde_json::from_value(
+                tactical
+                    .get("planned_sell_volume")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            )
+            .map_err(|error| {
+                LabError::DataCorrupt(format!(
+                    "invalid tactical order planned_sell_volume: {error}"
+                ))
+            })?;
+            let volume = planned
+                .get()
+                .min(position.actual_qty.get())
+                .round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
+            if volume <= Decimal::ZERO {
+                return Ok(None);
+            }
+            let asset_reserve = AssetQuantity::new(volume)?;
+            let requested_notional =
+                QuoteAmount::new(volume.checked_mul(mark.get()).ok_or_else(|| {
+                    LabError::AccountingInvariant("sell notional overflow".into())
+                })?)?;
+            Ok(Some(PlannedOrder {
+                side: AutomationSide::Ask,
+                order: AutomationOrderKind::MarketSell {
+                    volume: asset_reserve,
+                },
+                requested_notional,
+                asset_reserve,
+            }))
+        }
+    }
 }
 
 /// What storage admits of a LIVE plan, refused here with its real cause. An

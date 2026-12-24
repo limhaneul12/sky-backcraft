@@ -8,8 +8,8 @@ use backcraft_contracts::{
     CandleInterval, CandleObservation, CollectRequest, CollectionPage, CollectionReuse,
     ContentHash, DatasetId, DatasetManifest, DatasetSnapshot, DatasetStatus, LabError,
     MAX_DATASET_ROWS, MarketDataOrigin, MarketId, NORMALIZER_VERSION, QualityIssue, QualityKind,
-    QualitySeverity, RawObjectId, RawObjectRef, RequestId, SCHEMA_VERSION, UtcRange, UtcTimestamp,
-    dataset_digests, dataset_id, resample,
+    QualitySeverity, RawObjectId, RawObjectRef, SCHEMA_VERSION, UtcRange, UtcTimestamp,
+    dataset_digests, dataset_id,
 };
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, BTreeSet};
@@ -432,97 +432,6 @@ fn issue_for(
         raw_object_ids: row.raw_object_ids.clone(),
         detail: detail.into(),
     })
-}
-
-pub use backcraft_contracts::RESAMPLE_VERSION;
-
-/// Derive complete coarser bars while retaining the original raw evidence catalog.
-/// Only complete warmup buckets are included; evaluation boundaries are never moved.
-/// # Errors
-/// Rejects blocked inputs, incompatible resolution, misalignment or incomplete buckets.
-pub fn derive_snapshot(
-    source: &DatasetSnapshot,
-    target: CandleInterval,
-) -> Result<DatasetSnapshot, LabError> {
-    let source_step = source
-        .manifest
-        .request
-        .data_resolution
-        .duration()
-        .num_seconds();
-    let target_step = target.duration().num_seconds();
-    if source.manifest.status != DatasetStatus::Ready
-        || target_step <= source_step
-        || target_step % source_step != 0
-    {
-        return Err(LabError::InvalidConfig(
-            "derivation requires a READY snapshot and a strictly coarser divisible interval".into(),
-        ));
-    }
-    source.manifest.request.range.aligned(target)?;
-    let warmup_seconds = (source.manifest.request.range.start().0
-        - source.manifest.coverage.start().0)
-        .num_seconds();
-    let warmup_bars = u32::try_from(warmup_seconds / target_step)
-        .map_err(|_| LabError::ResourceLimit("derived warmup overflow".into()))?;
-    let request = CollectRequest {
-        request_id: RequestId::from_seed(&serde_json::to_string(&(
-            &source.manifest.id,
-            target,
-            RESAMPLE_VERSION,
-        ))?),
-        markets: source.manifest.request.markets.clone(),
-        range: source.manifest.request.range,
-        data_resolution: target,
-        warmup_bars,
-        completed_only: true,
-    };
-    let coverage = request.range.with_warmup(warmup_bars, target)?;
-    let constituents: Vec<_> = source
-        .observations
-        .iter()
-        .filter(|row| coverage.contains(row.candle.open_time_utc))
-        .cloned()
-        .collect();
-    let observations = resample(&constituents, target)?;
-    let expected = coverage
-        .bars(target)?
-        .checked_mul(request.markets.len())
-        .ok_or_else(|| LabError::ResourceLimit("derived row count overflow".into()))?;
-    if observations.len() != expected {
-        return Err(LabError::DataGap("derived grid is incomplete".into()));
-    }
-    let mut snapshot = DatasetSnapshot {
-        manifest: DatasetManifest {
-            schema_version: source.manifest.schema_version.clone(),
-            id: DatasetId::from_seed("unpublished-derived"),
-            request,
-            coverage,
-            status: DatasetStatus::Ready,
-            row_count: u64::try_from(observations.len())
-                .map_err(|_| LabError::ResourceLimit("derived count overflow".into()))?,
-            normalizer_version: format!("{NORMALIZER_VERSION}+{RESAMPLE_VERSION}"),
-            gap_policy: source.manifest.gap_policy.clone(),
-            semantic_digest: ContentHash::of_bytes(b"unpublished"),
-            provenance_digest: ContentHash::of_bytes(b"unpublished"),
-            origin: source.manifest.origin,
-            raw_objects: source.manifest.raw_objects.clone(),
-            quality_issues: source
-                .manifest
-                .quality_issues
-                .iter()
-                .filter(|issue| issue.start < coverage.end() && issue.end > coverage.start())
-                .cloned()
-                .collect(),
-            reuse: None,
-        },
-        observations,
-    };
-    let digests = dataset_digests(&snapshot)?;
-    snapshot.manifest.id = dataset_id(&digests);
-    snapshot.manifest.semantic_digest = digests.semantic;
-    snapshot.manifest.provenance_digest = digests.provenance;
-    Ok(snapshot)
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ fn cli_request_rejection(
     {
         return Some(axum::http::StatusCode::FORBIDDEN);
     }
-    if !backcraft_interface::oauth::accepts_legacy_bearer(headers, expected_token) {
+    if !backcraft_interface::local_auth::accepts_bearer(headers, expected_token) {
         return Some(axum::http::StatusCode::UNAUTHORIZED);
     }
     None
@@ -83,13 +83,8 @@ pub(super) fn apply_public_host_origin_and_desktop_gate(
                     }
                 }
 
-                if public_host_origin_allowed(
-                    request.method(),
-                    path,
-                    request.headers(),
-                    &allowed_hosts,
-                    &allowed_origins,
-                ) {
+                if loopback_host_origin_allowed(request.headers(), &allowed_hosts, &allowed_origins)
+                {
                     next.run(request).await
                 } else {
                     let host = request
@@ -169,9 +164,7 @@ fn authority_matches(candidate: &str, allowed: &str) -> bool {
         || allowed.strip_suffix(":80").is_some_and(|h| h == candidate)
 }
 
-fn public_host_origin_allowed(
-    method: &axum::http::Method,
-    path: &str,
+fn loopback_host_origin_allowed(
     headers: &axum::http::HeaderMap,
     allowed_hosts: &[String],
     allowed_origins: &[String],
@@ -188,23 +181,10 @@ fn public_host_origin_allowed(
             .iter()
             .any(|allowed| authority_matches(h, allowed))
     });
-    // Only GET /authorize is exempted from Origin matching (browser redirect from OAuth client).
-    // POST /authorize/approve must match an allowed origin whenever Origin is present, except
-    // when a browser privacy policy emits `Origin: null` on a verified `Sec-Fetch-Site: same-origin`
-    // form submission (cross-site sandboxed iframes emit `Sec-Fetch-Site: cross-site` and are rejected).
-    let is_oauth_authorize_get = *method == axum::http::Method::GET && path == "/authorize";
-    let is_same_origin_null_form_post = *method == axum::http::Method::POST
-        && path == "/authorize/approve"
-        && headers
-            .get("sec-fetch-site")
-            .and_then(|value| value.to_str().ok())
-            == Some("same-origin");
     let origin_ok = origin.is_none_or(|orig| {
-        is_oauth_authorize_get
-            || (orig == "null" && is_same_origin_null_form_post)
-            || allowed_origins
-                .iter()
-                .any(|allowed| authority_matches(orig, allowed))
+        allowed_origins
+            .iter()
+            .any(|allowed| authority_matches(orig, allowed))
     });
     host_ok && origin_ok
 }
@@ -260,7 +240,7 @@ fn desktop_request_allowed(
             .to_str()
             .is_ok_and(|origin| desktop_origin_allowed(origin, port)),
     };
-    origin_ok && backcraft_interface::oauth::accepts_legacy_bearer(headers, expected_token)
+    origin_ok && backcraft_interface::local_auth::accepts_bearer(headers, expected_token)
 }
 
 fn desktop_preflight_response(
@@ -391,61 +371,45 @@ mod tests {
     }
 
     #[test]
-    fn public_origin_middleware_exempts_only_get_authorize_and_guards_approve_post() {
-        use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, header};
-        let allowed_hosts = vec!["skybackcraft.store".to_owned(), "127.0.0.1:8130".to_owned()];
+    fn loopback_origin_middleware_requires_allowed_host_and_optional_matching_origin() {
+        use axum::http::{HeaderMap, HeaderValue, header};
+        let allowed_hosts = vec!["127.0.0.1:8130".to_owned(), "localhost:8130".to_owned()];
         let allowed_origins = vec![
-            "https://skybackcraft.store".to_owned(),
             "http://127.0.0.1:8130".to_owned(),
+            "http://localhost:8130".to_owned(),
         ];
-        let check = |method: Method, path: &str, headers: &HeaderMap| {
-            public_host_origin_allowed(&method, path, headers, &allowed_hosts, &allowed_origins)
+        let check = |headers: &HeaderMap| {
+            loopback_host_origin_allowed(headers, &allowed_hosts, &allowed_origins)
         };
 
-        let mut foreign = HeaderMap::new();
-        foreign.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
-        foreign.insert(
+        let mut foreign_origin = HeaderMap::new();
+        foreign_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8130"));
+        foreign_origin.insert(
             header::ORIGIN,
             HeaderValue::from_static("https://evil.example"),
         );
-        assert!(check(Method::GET, "/authorize", &foreign));
-        assert!(!check(Method::POST, "/authorize/approve", &foreign));
-        assert!(!check(Method::POST, "/authorize", &foreign));
+        assert!(!check(&foreign_origin));
+
+        let mut foreign_host = HeaderMap::new();
+        foreign_host.insert(header::HOST, HeaderValue::from_static("evil.example:8130"));
+        assert!(!check(&foreign_host));
 
         let mut matching = HeaderMap::new();
-        matching.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
+        matching.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8130"));
         matching.insert(
             header::ORIGIN,
-            HeaderValue::from_static("https://skybackcraft.store"),
+            HeaderValue::from_static("http://127.0.0.1:8130"),
         );
-        assert!(check(Method::POST, "/authorize/approve", &matching));
+        assert!(check(&matching));
 
-        let mut absent = HeaderMap::new();
-        absent.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
-        assert!(check(Method::POST, "/authorize/approve", &absent));
+        let mut absent_origin = HeaderMap::new();
+        absent_origin.insert(header::HOST, HeaderValue::from_static("localhost:8130"));
+        assert!(check(&absent_origin));
 
-        let mut null_same_origin = HeaderMap::new();
-        null_same_origin.insert(header::HOST, HeaderValue::from_static("skybackcraft.store"));
-        null_same_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
-        assert!(!check(
-            Method::POST,
-            "/authorize/approve",
-            &null_same_origin
-        ));
-        null_same_origin.insert(
-            HeaderName::from_static("sec-fetch-site"),
-            HeaderValue::from_static("cross-site"),
-        );
-        assert!(!check(
-            Method::POST,
-            "/authorize/approve",
-            &null_same_origin
-        ));
-        null_same_origin.insert(
-            HeaderName::from_static("sec-fetch-site"),
-            HeaderValue::from_static("same-origin"),
-        );
-        assert!(check(Method::POST, "/authorize/approve", &null_same_origin));
+        let mut null_origin = HeaderMap::new();
+        null_origin.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8130"));
+        null_origin.insert(header::ORIGIN, HeaderValue::from_static("null"));
+        assert!(!check(&null_origin));
     }
 
     #[test]

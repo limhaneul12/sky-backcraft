@@ -5,9 +5,21 @@ use super::test_support::{
 };
 use super::*;
 use backcraft_contracts::{
-    NumericExpr, PolicyDefinition, PolicyId, PolicyIndicator, PolicyIndicatorKind, PolicyOrigin,
-    PolicyProgram, PolicyRevisionId, PolicyTarget, StateParameters, StrategyKind, StrategySpec,
+    NumericExpr, PolicyIndicator, PolicyIndicatorKind, PolicyProgram, PolicyTarget,
+    VerifiedProviderCoverage,
 };
+use backcraft_engine::engine::test_support::ema_vol_rules_policy;
+
+impl PaperMarketCheckpoint {
+    fn feed_sources_until(
+        &mut self,
+        source_bars: &PaperSourceBars,
+        decision_close: UtcTimestamp,
+    ) -> Result<bool, LabError> {
+        let mut source_frame = PreparedPaperSourceFrame::new(&self.evaluator, source_bars);
+        self.feed_sources_until_prepared(&mut source_frame, decision_close)
+    }
+}
 
 #[test]
 fn paper_recovery_rejects_a_finalized_cursor_without_its_actual_prior_bar()
@@ -22,7 +34,7 @@ fn paper_recovery_rejects_a_finalized_cursor_without_its_actual_prior_bar()
         "100",
         "100",
     );
-    cp.step_bar(&bar, &BTreeMap::new(), None, bar.candle.close_time_utc)?;
+    cp.step_bar(&bar, &BTreeMap::new(), bar.candle.close_time_utc)?;
     cp.verify_integrity(&session, &cp.market, &cp.policy_ref, cp.initial_cash)?;
     cp.prior_execution_bar = None;
     assert!(matches!(
@@ -64,11 +76,10 @@ fn paper_catch_up_refuses_unresolved_pending_order_without_changing_checkpoint()
         "pending recovery",
         Vec::new(),
     );
-    if let PolicyProgram::Rules { program } = &mut revision.definition.program {
-        program.fallback = PolicyTarget::Weight {
-            value: NumericExpr::Constant { value: 1.0 },
-        };
-    }
+    let PolicyProgram::Rules { program } = &mut revision.definition.program;
+    program.fallback = PolicyTarget::Weight {
+        value: NumericExpr::Constant { value: 1.0 },
+    };
     revision.reference.definition_digest = ContentHash::of_value(&revision.definition)?;
     let mut checkpoint = PaperMarketCheckpoint::new(
         &PaperSessionId::new("paper-pending-catch-up")?,
@@ -116,13 +127,13 @@ fn paper_catch_up_refuses_unresolved_pending_order_without_changing_checkpoint()
             "110",
         ),
     ];
-    checkpoint.warm_up_pre_start(&pre_bars, &sources, None, started_at)?;
+    checkpoint.warm_up_pre_start(&pre_bars, &sources, started_at)?;
     for (open_at, open, close) in [
         ("2025-01-02T00:00:00Z", "110", "115"),
         ("2025-01-02T01:00:00Z", "115", "120"),
     ] {
         let bar = candle_obs("live", "KRW-BTC", CandleInterval::H1, open_at, open, close);
-        checkpoint.step_bar(&bar, &sources, None, bar.candle.close_time_utc)?;
+        checkpoint.step_bar(&bar, &sources, bar.candle.close_time_utc)?;
     }
     assert!(
         checkpoint.pending.is_some(),
@@ -141,7 +152,6 @@ fn paper_catch_up_refuses_unresolved_pending_order_without_changing_checkpoint()
         checkpoint.catch_up_paused_bars(
             std::slice::from_ref(&catch_up),
             &sources,
-            None,
             catch_up.candle.close_time_utc
         ),
         Err(LabError::Conflict(_))
@@ -151,47 +161,11 @@ fn paper_catch_up_refuses_unresolved_pending_order_without_changing_checkpoint()
 }
 
 fn sample_s1_revision() -> FrozenPolicyRevision {
-    let strategy = StrategySpec::S1 {
-        state: StateParameters {
-            ema_length: 2,
-            vol_length: 2,
-            k: 0.0,
-        },
-    };
-    let definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "s1_paper_test".into(),
-        description: "SYNTHETIC_PAPER_CONTINUATION_TEST".into(),
-        program: PolicyProgram::Builtin { strategy },
-    };
-    let digest = ContentHash::of_value(&definition).expect("definition digest");
-    FrozenPolicyRevision {
-        reference: PolicyRevisionRef {
-            policy_id: PolicyId::new("policy-s1-paper").expect("policy id"),
-            revision_id: PolicyRevisionId::new("policy-rev-s1-paper-r1").expect("rev id"),
-            definition_digest: digest,
-        },
-        revision_number: 1,
-        parent_revision_id: None,
-        family: StrategyKind::S1,
-        origin: PolicyOrigin::Builtin,
-        definition,
-    }
+    ema_vol_rules_policy(2, 2, "s1-paper")
 }
 
 fn sample_s1_revision_with_warmup(ema_length: usize, vol_length: usize) -> FrozenPolicyRevision {
-    let mut revision = sample_s1_revision();
-    let PolicyProgram::Builtin {
-        strategy: StrategySpec::S1 { state },
-    } = &mut revision.definition.program
-    else {
-        unreachable!("sample policy is S1")
-    };
-    state.ema_length = ema_length;
-    state.vol_length = vol_length;
-    revision.reference.definition_digest =
-        ContentHash::of_value(&revision.definition).expect("updated definition digest");
-    revision
+    ema_vol_rules_policy(ema_length, vol_length, "s1-paper")
 }
 
 fn s1_checkpoint(
@@ -292,8 +266,8 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
         ),
     ];
     let empty_sources = BTreeMap::new();
-    continuous.warm_up_pre_start(&pre_bars, &empty_sources, None, started_at)?;
-    restarted.warm_up_pre_start(&pre_bars, &empty_sources, None, started_at)?;
+    continuous.warm_up_pre_start(&pre_bars, &empty_sources, started_at)?;
+    restarted.warm_up_pre_start(&pre_bars, &empty_sources, started_at)?;
 
     // Warmup must never emit pre-start signals, fills, or marks.
     assert_eq!(continuous.signal_count, 0);
@@ -334,14 +308,14 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
 
     for (idx, bar) in live_bars.iter().enumerate() {
         let now = bar.candle.close_time_utc;
-        let out_cont = continuous.step_bar(bar, &empty_sources, None, now)?;
+        let out_cont = continuous.step_bar(bar, &empty_sources, now)?;
         assert!(out_cont.did_advance);
         assert!(out_cont.recovery_required.is_none());
 
         // Simulate process restart by round-tripping `restarted` through JSON before & after each step.
         let encoded = serde_json::to_string(&restarted)?;
         restarted = serde_json::from_str(&encoded)?;
-        let out_rest = restarted.step_bar(bar, &empty_sources, None, now)?;
+        let out_rest = restarted.step_bar(bar, &empty_sources, now)?;
         let seq = (idx as u64) + 1;
         let ev_cont = serde_json::to_value(materialize_candle_event(
             seq,
@@ -380,7 +354,7 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
     // Duplicate bar idempotency: stepping the same last bar again does not advance or duplicate fills.
     let last_bar = &live_bars[2];
     let dup_now = UtcTimestamp(last_bar.candle.close_time_utc.0 + chrono::Duration::minutes(5));
-    let dup = continuous.step_bar(last_bar, &empty_sources, None, dup_now)?;
+    let dup = continuous.step_bar(last_bar, &empty_sources, dup_now)?;
     assert!(!dup.did_advance);
     assert!(dup.events.is_empty());
     assert_eq!(continuous.fill_count, 1);
@@ -400,7 +374,6 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
             .step_bar(
                 &incomplete,
                 &empty_sources,
-                None,
                 incomplete.candle.close_time_utc
             )
             .is_err()
@@ -417,19 +390,14 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
     );
     assert!(
         continuous
-            .step_bar(
-                &future_bar,
-                &empty_sources,
-                None,
-                ts("2025-01-02T03:30:00Z")
-            )
+            .step_bar(&future_bar, &empty_sources, ts("2025-01-02T03:30:00Z"))
             .is_err()
     );
 
     // Out-of-order candle (close_time < cursor) must be rejected.
     assert!(
         continuous
-            .step_bar(&live_bars[0], &empty_sources, None, dup_now)
+            .step_bar(&live_bars[0], &empty_sources, dup_now)
             .is_err()
     );
 
@@ -438,7 +406,7 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
     conflicting.candle.close = PriceKrw::new(dec("999"))?;
     conflicting.content_digest = observation_digest(&conflicting.candle)?;
     let mut conflict_cp = continuous.clone();
-    let conflict_out = conflict_cp.step_bar(&conflicting, &empty_sources, None, dup_now)?;
+    let conflict_out = conflict_cp.step_bar(&conflicting, &empty_sources, dup_now)?;
     assert!(conflict_out.recovery_required.is_some());
     assert_eq!(
         conflict_out.events[0].kind,
@@ -455,7 +423,7 @@ fn paper_continuation_warmup_restart_equivalence_and_causal_guards()
         "130",
     );
     let mut gap_cp = continuous;
-    let gap_out = gap_cp.step_bar(&gapped, &empty_sources, None, gapped.candle.close_time_utc)?;
+    let gap_out = gap_cp.step_bar(&gapped, &empty_sources, gapped.candle.close_time_utc)?;
     assert!(gap_out.recovery_required.is_some());
     assert_eq!(gap_out.events[0].kind, PaperEventKind::RecoveryRequired);
 
@@ -479,7 +447,7 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
         CandleInterval::M1,
         "100",
     );
-    checkpoint.warm_up_pre_start(&off_grid, &BTreeMap::new(), None, started_at)?;
+    checkpoint.warm_up_pre_start(&off_grid, &BTreeMap::new(), started_at)?;
     assert_eq!(checkpoint.warmup_completed_bars, 0);
 
     let stale_end = UtcTimestamp(boundary.0 - chrono::Duration::minutes(35));
@@ -490,7 +458,7 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
         CandleInterval::M1,
         "100",
     );
-    checkpoint.warm_up_pre_start(&stale, &BTreeMap::new(), None, started_at)?;
+    checkpoint.warm_up_pre_start(&stale, &BTreeMap::new(), started_at)?;
     assert_eq!(checkpoint.warmup_completed_bars, 0);
     assert_eq!(checkpoint.evaluator.completed_bars_seen(), 0);
 
@@ -501,7 +469,7 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
         CandleInterval::M1,
         "100",
     );
-    checkpoint.warm_up_pre_start(&fresh, &BTreeMap::new(), None, started_at)?;
+    checkpoint.warm_up_pre_start(&fresh, &BTreeMap::new(), started_at)?;
     assert_eq!(checkpoint.warmup_completed_bars, 99);
     assert_eq!(checkpoint.evaluator.completed_bars_seen(), 99);
     assert_eq!(checkpoint.signal_count, 0);
@@ -530,13 +498,11 @@ fn stale_pre_start_warmup_waits_for_fresh_seed_before_s1_evaluation()
     let _ = checkpoint.step_bar(
         &first_live,
         &BTreeMap::new(),
-        None,
         first_live.candle.close_time_utc,
     )?;
     let outcome = checkpoint.step_bar(
         &second_live,
         &BTreeMap::new(),
-        None,
         second_live.candle.close_time_utc,
     )?;
 
@@ -607,7 +573,6 @@ fn paper_mtf_cold_source_defers_without_partial_evaluation_or_cursor_mutation()
     let first_deferred = no_source_checkpoint.step_bar(
         &first_incomplete_live,
         &incomplete_sources,
-        None,
         first_incomplete_live.candle.close_time_utc,
     )?;
     assert!(!first_deferred.did_advance);
@@ -619,7 +584,6 @@ fn paper_mtf_cold_source_defers_without_partial_evaluation_or_cursor_mutation()
     let second_deferred = no_source_checkpoint.step_bar(
         &second_incomplete_live,
         &incomplete_sources,
-        None,
         second_incomplete_live.candle.close_time_utc,
     )?;
     assert!(!second_deferred.did_advance);
@@ -663,19 +627,28 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
         vec![
             PolicyIndicator {
                 id: "h1_prior_high20".into(),
-                indicator: PolicyIndicatorKind::PriorHigh { window: 20 },
+                indicator: PolicyIndicatorKind::PriorHigh {
+                    window: 20,
+                    series: backcraft_contracts::PolicySeries::High,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: None,
             },
             PolicyIndicator {
                 id: "h1_prior_low10".into(),
-                indicator: PolicyIndicatorKind::PriorLow { window: 10 },
+                indicator: PolicyIndicatorKind::PriorLow {
+                    window: 10,
+                    series: backcraft_contracts::PolicySeries::Low,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: None,
             },
             PolicyIndicator {
                 id: "h4_ema60".into(),
-                indicator: PolicyIndicatorKind::Ema { window: 60 },
+                indicator: PolicyIndicatorKind::Ema {
+                    window: 60,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 source_interval: Some(CandleInterval::H4),
                 source_market: None,
             },
@@ -749,16 +722,14 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
         "100",
     );
 
-    ready.warm_up_pre_start(&[], &source_bars, None, started_at)?;
-    assert!(ready.pre_start_source_history_ready(started_at)?);
+    ready.warm_up_pre_start(&[], &source_bars, started_at)?;
+    assert!(ready.pre_start_warmup_gap(started_at)?.is_none());
     let before_partial = delayed.checkpoint_digest()?;
-    assert!(!delayed.pre_start_source_history_ready(started_at)?);
-    let cold = delayed.step_bar(
-        &first_m5,
-        &BTreeMap::new(),
-        None,
-        first_m5.candle.close_time_utc,
-    )?;
+    assert!(matches!(
+        delayed.pre_start_warmup_gap(started_at)?,
+        Some(PreStartWarmupGap::SourceHistory { .. })
+    ));
+    let cold = delayed.step_bar(&first_m5, &BTreeMap::new(), first_m5.candle.close_time_utc)?;
     assert!(!cold.did_advance);
     assert!(cold.events.is_empty());
     assert_eq!(delayed.checkpoint_digest()?, before_partial);
@@ -766,20 +737,11 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
     assert_eq!(delayed.signal_count, 0);
     assert_eq!(delayed.fill_count, 0);
 
-    delayed.warm_up_pre_start(&[], &source_bars, None, started_at)?;
-    assert!(delayed.pre_start_source_history_ready(started_at)?);
-    let ready_first = ready.step_bar(
-        &first_m5,
-        &source_bars,
-        None,
-        first_m5.candle.close_time_utc,
-    )?;
-    let delayed_first = delayed.step_bar(
-        &first_m5,
-        &source_bars,
-        None,
-        first_m5.candle.close_time_utc,
-    )?;
+    delayed.warm_up_pre_start(&[], &source_bars, started_at)?;
+    assert!(delayed.pre_start_warmup_gap(started_at)?.is_none());
+    let ready_first = ready.step_bar(&first_m5, &source_bars, first_m5.candle.close_time_utc)?;
+    let delayed_first =
+        delayed.step_bar(&first_m5, &source_bars, first_m5.candle.close_time_utc)?;
     assert!(ready_first.did_advance && delayed_first.did_advance);
     assert_eq!(
         serde_json::to_value(materialize_candle_event(
@@ -802,18 +764,9 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
 
     // Reopen the delayed checkpoint between bars; the first eligible M5 trace must match.
     delayed = serde_json::from_str(&serde_json::to_string(&delayed)?)?;
-    let ready_second = ready.step_bar(
-        &second_m5,
-        &source_bars,
-        None,
-        second_m5.candle.close_time_utc,
-    )?;
-    let delayed_second = delayed.step_bar(
-        &second_m5,
-        &source_bars,
-        None,
-        second_m5.candle.close_time_utc,
-    )?;
+    let ready_second = ready.step_bar(&second_m5, &source_bars, second_m5.candle.close_time_utc)?;
+    let delayed_second =
+        delayed.step_bar(&second_m5, &source_bars, second_m5.candle.close_time_utc)?;
     assert_eq!(
         serde_json::to_value(materialize_candle_event(
             2,
@@ -841,12 +794,7 @@ fn paper_m5_first_bar_waits_for_prestart_h1_h4_warmup_and_reopens_idempotently()
 
     delayed = serde_json::from_str(&serde_json::to_string(&delayed)?)?;
     let before_replay = delayed.checkpoint_digest()?;
-    let replay = delayed.step_bar(
-        &second_m5,
-        &source_bars,
-        None,
-        second_m5.candle.close_time_utc,
-    )?;
+    let replay = delayed.step_bar(&second_m5, &source_bars, second_m5.candle.close_time_utc)?;
     assert!(!replay.did_advance);
     assert!(replay.events.is_empty());
     assert_eq!(delayed.checkpoint_digest()?, before_replay);
@@ -866,7 +814,10 @@ fn prestart_finer_source_cursor_at_decision_boundary_is_ready()
         vec![
             PolicyIndicator {
                 id: "h1_ema2".into(),
-                indicator: PolicyIndicatorKind::Ema { window: 2 },
+                indicator: PolicyIndicatorKind::Ema {
+                    window: 2,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: None,
             },
@@ -915,7 +866,7 @@ fn prestart_finer_source_cursor_at_decision_boundary_is_ready()
             "100",
         )],
     )]);
-    checkpoint.warm_up_pre_start(&pre_start_decision, &pre_start_sources, None, started_at)?;
+    checkpoint.warm_up_pre_start(&pre_start_decision, &pre_start_sources, started_at)?;
 
     let cursor = &checkpoint.source_cursors[&CandleInterval::M5];
     let latest_source_at_start =
@@ -926,7 +877,7 @@ fn prestart_finer_source_cursor_at_decision_boundary_is_ready()
             .last_bar_close_utc
             .is_some_and(|close| close < latest_source_at_start)
     );
-    assert!(checkpoint.pre_start_source_history_ready(started_at)?);
+    assert!(checkpoint.pre_start_warmup_gap(started_at)?.is_none());
     Ok(())
 }
 
@@ -983,13 +934,11 @@ fn paper_mtf_bootstraps_from_fresh_contiguous_suffix_before_first_decision()
     checkpoint.step_bar(
         &first_live,
         &sufficient_sources,
-        None,
         first_live.candle.close_time_utc,
     )?;
     let outcome = checkpoint.step_bar(
         &second_live,
         &sufficient_sources,
-        None,
         second_live.candle.close_time_utc,
     )?;
     assert!(outcome.recovery_required.is_none());
@@ -1175,7 +1124,6 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     );
     let target = Weight::new(dec("0.5"))?;
     let evaluation = backcraft_engine::strategy::StrategyEvaluation {
-        decision_trace: None,
         decision_time: signal_bar.candle.close_time_utc,
         state_before: backcraft_contracts::PositionState::Cash,
         state_after: backcraft_contracts::PositionState::Cash,
@@ -1193,11 +1141,8 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
             completed_bars_seen: 1,
             policy_values: Vec::new(),
         },
-        evidence_effect: None,
         policy_ref: None,
         policy_trace: None,
-        base_state_before: None,
-        base_state_after: None,
     };
     let signal_index = checkpoint.engine_state.push_signal(
         &signal_bar,
@@ -1246,7 +1191,6 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     let waiting = checkpoint.step_bar_with_prepared_sources(
         &next_bar,
         &mut unavailable,
-        None,
         next_bar.candle.close_time_utc,
     )?;
     assert!(!waiting.did_advance);
@@ -1275,7 +1219,6 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     let advanced = checkpoint.step_bar_with_prepared_sources(
         &next_bar,
         &mut available,
-        None,
         next_bar.candle.close_time_utc,
     )?;
     assert!(advanced.did_advance);
@@ -1302,7 +1245,6 @@ fn paper_mtf_wait_preserves_pending_and_replays_same_bar_after_h1_arrives()
     let duplicate = checkpoint.step_bar_with_prepared_sources(
         &next_bar,
         &mut replay,
-        None,
         next_bar.candle.close_time_utc,
     )?;
     assert!(!duplicate.did_advance);
@@ -1396,12 +1338,7 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
         "100",
         "100",
     );
-    checkpoint.step_bar(
-        &first_live,
-        &no_new_h1,
-        None,
-        first_live.candle.close_time_utc,
-    )?;
+    checkpoint.step_bar(&first_live, &no_new_h1, first_live.candle.close_time_utc)?;
     let second_live = candle_obs_at(
         "mtf-boundary-live-2",
         "KRW-BTC",
@@ -1410,12 +1347,8 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
         "100",
         "100",
     );
-    let valid_intrahour = checkpoint.step_bar(
-        &second_live,
-        &no_new_h1,
-        None,
-        second_live.candle.close_time_utc,
-    )?;
+    let valid_intrahour =
+        checkpoint.step_bar(&second_live, &no_new_h1, second_live.candle.close_time_utc)?;
     assert!(valid_intrahour.recovery_required.is_none());
     assert_eq!(checkpoint.signal_count, 1);
     assert_eq!(checkpoint.fill_count, 0);
@@ -1431,7 +1364,7 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
             "100",
             "100",
         );
-        let outcome = checkpoint.step_bar(&bar, &no_new_h1, None, bar.candle.close_time_utc)?;
+        let outcome = checkpoint.step_bar(&bar, &no_new_h1, bar.candle.close_time_utc)?;
         assert!(outcome.recovery_required.is_none());
     }
 
@@ -1448,7 +1381,6 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     let gap = checkpoint.step_bar(
         &missing_h1_boundary,
         &no_new_h1,
-        None,
         missing_h1_boundary.candle.close_time_utc,
     )?;
     assert!(!gap.did_advance);
@@ -1465,7 +1397,6 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     let resumed = checkpoint.step_bar(
         &missing_h1_boundary,
         &arrived,
-        None,
         missing_h1_boundary.candle.close_time_utc,
     )?;
     assert!(resumed.did_advance);
@@ -1478,7 +1409,6 @@ fn paper_mtf_reuses_source_then_waits_and_retries_missing_completed_boundary()
     let duplicate = checkpoint.step_bar(
         &missing_h1_boundary,
         &arrived,
-        None,
         missing_h1_boundary.candle.close_time_utc,
     )?;
     assert!(!duplicate.did_advance);
@@ -1651,7 +1581,7 @@ fn paused_mtf_source_suffix_wait_preserves_prior_observation_until_arrival()
     let before = checkpoint.checkpoint_digest()?;
     let seen = checkpoint.evaluator.completed_bars_seen();
     let outcome =
-        checkpoint.catch_up_paused_bars(&[], &BTreeMap::new(), None, ts("2025-01-02T11:00:30Z"))?;
+        checkpoint.catch_up_paused_bars(&[], &BTreeMap::new(), ts("2025-01-02T11:00:30Z"))?;
 
     assert!(!outcome.did_advance);
     assert!(outcome.events.is_empty());
@@ -1666,14 +1596,14 @@ fn paused_mtf_source_suffix_wait_preserves_prior_observation_until_arrival()
             &["86"],
         ),
     )]);
-    checkpoint.catch_up_paused_bars(&[], &arrived, None, ts("2025-01-02T11:00:30Z"))?;
+    checkpoint.catch_up_paused_bars(&[], &arrived, ts("2025-01-02T11:00:30Z"))?;
     assert!(checkpoint.prior_bar_evaluated);
     assert_eq!(checkpoint.evaluator.completed_bars_seen(), seen + 1);
     assert_eq!(
         checkpoint.source_cursors[&CandleInterval::H1].completed_bars,
         4
     );
-    checkpoint.catch_up_paused_bars(&[], &arrived, None, ts("2025-01-02T11:00:30Z"))?;
+    checkpoint.catch_up_paused_bars(&[], &arrived, ts("2025-01-02T11:00:30Z"))?;
     assert_eq!(checkpoint.evaluator.completed_bars_seen(), seen + 1);
     assert_eq!(checkpoint.signal_count, 0);
     assert_eq!(checkpoint.fill_count, 0);
@@ -1694,7 +1624,7 @@ fn same_market_checkpoint_json_is_byte_stable_without_external_source_cursors()
             &["100", "101", "102"],
         ),
     )]);
-    checkpoint.warm_up_pre_start(&[], &sources, None, started_at)?;
+    checkpoint.warm_up_pre_start(&[], &sources, started_at)?;
     let decision = candle_obs(
         "compat-m1",
         "KRW-BTC",
@@ -1703,7 +1633,7 @@ fn same_market_checkpoint_json_is_byte_stable_without_external_source_cursors()
         "102",
         "103",
     );
-    let outcome = checkpoint.step_bar(&decision, &sources, None, ts("2025-01-02T00:01:00Z"))?;
+    let outcome = checkpoint.step_bar(&decision, &sources, ts("2025-01-02T00:01:00Z"))?;
     assert!(outcome.did_advance);
 
     assert_eq!(
@@ -1720,7 +1650,7 @@ fn same_market_checkpoint_json_is_byte_stable_without_external_source_cursors()
     let json = serde_json::to_string(&checkpoint)?;
     assert_eq!(
         ContentHash::of_bytes(json.as_bytes()).as_str(),
-        "61c5830c1a9f7ee303021d18f551d51210b7f50f53efaeae96f62b06dec19919"
+        "f9e1989e4001ca409fcccc77866d53db53e967019f5c577cc14652985c6e8868"
     );
     assert!(!json.contains("external_source_cursors"));
     let reparsed: PaperMarketCheckpoint = serde_json::from_str(&json)?;
@@ -1760,7 +1690,7 @@ fn step_signals(
 ) -> Result<Vec<SignalRecord>, LabError> {
     let mut signals = Vec::new();
     for bar in bars {
-        let outcome = checkpoint.step_bar(bar, sources, None, bar.candle.close_time_utc)?;
+        let outcome = checkpoint.step_bar(bar, sources, bar.candle.close_time_utc)?;
         assert!(
             outcome.did_advance,
             "decision bar closing {} must advance",
@@ -1914,7 +1844,6 @@ fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead
             .collect(),
         markets: vec![xrp],
         range: eval_range,
-        strategies: Vec::new(),
         policy_selections: vec![revision.reference.clone()],
         causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
         capital_mode: None,
@@ -1946,9 +1875,6 @@ fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::LiquidateScenario,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -1959,14 +1885,12 @@ fn paper_external_source_market_matches_hand_computed_backtest_without_lookahead
     let plan = backcraft_research::planning::resolve_with_policies(
         &spec,
         &datasets,
-        None,
         std::slice::from_ref(&revision),
     )?;
     assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
     let ledger = backcraft_engine::engine::run_model_with_cache(
         &plan,
         &datasets,
-        None,
         &RunId::new("paper-xmarket-parity-backtest")?,
         &plan.admissions[0],
         0,
@@ -2009,9 +1933,7 @@ fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
         "hold_three_bars",
         Vec::new(),
     );
-    let PolicyProgram::Rules { program } = &mut revision.definition.program else {
-        unreachable!("fixture has a rules program");
-    };
+    let PolicyProgram::Rules { program } = &mut revision.definition.program;
     let expr = |value: NumericExpr| Box::new(value);
     program.states = vec![backcraft_contracts::PolicyState {
         id: "bar_no".into(),
@@ -2122,8 +2044,7 @@ fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
     )?;
     let mut paper = Vec::new();
     for bar in &bars[3..] {
-        let outcome =
-            checkpoint.step_bar(bar, &BTreeMap::new(), None, bar.candle.close_time_utc)?;
+        let outcome = checkpoint.step_bar(bar, &BTreeMap::new(), bar.candle.close_time_utc)?;
         paper.extend(outcome.events.into_iter().flat_map(|event| event.fills));
     }
     let key = |fill: &FillRecord| {
@@ -2175,7 +2096,6 @@ fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
         dataset_ids: vec![datasets[0].manifest.id.clone()],
         markets: vec![btc],
         range: eval_range,
-        strategies: Vec::new(),
         policy_selections: vec![revision.reference.clone()],
         causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
         capital_mode: None,
@@ -2208,9 +2128,6 @@ fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
         market_rules_history: Vec::new(),
         // Mark-to-market: no artificial terminal fill to exclude.
         terminal_policy: TerminalPolicy::MarkToMarket,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -2221,14 +2138,12 @@ fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
     let plan = backcraft_research::planning::resolve_with_policies(
         &spec,
         &datasets,
-        None,
         std::slice::from_ref(&revision),
     )?;
     assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
     let ledger = backcraft_engine::engine::run_model_with_cache(
         &plan,
         &datasets,
-        None,
         &RunId::new("paper-fill-parity-backtest")?,
         &plan.admissions[0],
         0,
@@ -2274,7 +2189,7 @@ fn paper_defers_on_late_external_bar_then_evaluates_the_decision_once()
     // 03:00 that the pending 03:00 decision needs.
     let next = &xrp_m15[5];
     let before = checkpoint.checkpoint_digest()?;
-    let waiting = checkpoint.step_bar(next, &published, None, next.candle.close_time_utc)?;
+    let waiting = checkpoint.step_bar(next, &published, next.candle.close_time_utc)?;
     assert!(!waiting.did_advance);
     assert!(waiting.events.is_empty());
     assert_eq!(
@@ -2290,7 +2205,7 @@ fn paper_defers_on_late_external_bar_then_evaluates_the_decision_once()
     assert!((policy_value(&signals[0], "btc_h1_sma2") - 150.0).abs() < 1e-9);
 
     // Re-delivering the same decision bar does not evaluate it again.
-    let replay = checkpoint.step_bar(next, &arrived, None, ts("2025-01-01T03:16:00Z"))?;
+    let replay = checkpoint.step_bar(next, &arrived, ts("2025-01-01T03:16:00Z"))?;
     assert!(!replay.did_advance);
     assert!(replay.events.is_empty());
     assert_eq!(checkpoint.signal_count, 5);
@@ -2483,7 +2398,7 @@ fn paper_external_stream_at_the_decision_interval_reaches_the_decision_close()
     let first = &decisions[0];
     let before = checkpoint.checkpoint_digest()?;
     let early = BTreeMap::from([((btc.clone(), CandleInterval::M15), btc_m15[..1].to_vec())]);
-    let waiting = checkpoint.step_bar(first, &early, None, first.candle.close_time_utc)?;
+    let waiting = checkpoint.step_bar(first, &early, first.candle.close_time_utc)?;
     assert!(!waiting.did_advance);
     assert_eq!(checkpoint.checkpoint_digest()?, before);
 
@@ -2553,9 +2468,7 @@ fn paper_checkpoint_accepts_external_source_market_policy_and_lists_its_feeds()
         }]
     );
     let mut eth_revision = revision;
-    let PolicyProgram::Rules { program } = &mut eth_revision.definition.program else {
-        unreachable!("cross-market fixture has a rules program");
-    };
+    let PolicyProgram::Rules { program } = &mut eth_revision.definition.program;
     program.indicators[1].source_market = Some(eth.clone());
     eth_revision.reference.definition_digest = ContentHash::of_value(&eth_revision.definition)?;
     let eth_option = policy_option_from_revision(&eth_revision);

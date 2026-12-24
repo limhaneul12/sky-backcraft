@@ -168,15 +168,6 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
-        },
-        "offset": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         }
       },
       "required": [
@@ -282,15 +273,6 @@
       "format": "uint32",
       "minimum": 0,
       "type": "integer"
-    },
-    "offset": {
-      "description": "Deprecated name of `cursor`; send one of them, not both.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
-      ]
     },
     "probe_source": {
       "default": false,

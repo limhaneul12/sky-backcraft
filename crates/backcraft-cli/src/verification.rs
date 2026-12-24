@@ -167,12 +167,11 @@ mod tests {
     }
 
     #[test]
-    fn accepts_exact_complete_receipt() {
-        assert!(accepts(&receipt(), identity()));
-    }
-
-    #[test]
     fn rejects_partial_unknown_mismatched_or_invalid_receipts() {
+        assert!(
+            accepts(&receipt(), identity()),
+            "the exact receipt is accepted"
+        );
         let mut cases = Vec::new();
 
         let mut value = receipt();

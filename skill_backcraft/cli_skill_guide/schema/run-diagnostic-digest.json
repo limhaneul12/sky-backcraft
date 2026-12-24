@@ -301,7 +301,6 @@
       "type": "string",
       "enum": [
         "COMPLETED",
-        "BLOCKED_EVIDENCE",
         "BLOCKED_DATA",
         "FAILED",
         "SKIPPED"

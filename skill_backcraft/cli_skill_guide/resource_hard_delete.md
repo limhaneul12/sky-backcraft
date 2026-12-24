@@ -46,13 +46,13 @@ python3 -c 'import json,sys; json.dump({"preview": json.load(open("preview.json"
 
 ```text
 {"resource":{"kind":"schedule",...},"deleted_db_rows":2,"deleted_files":0,"deleted_file_bytes":0,
- "retained_shared_raw_objects":0,"vacuumed":true}
+ "retained_shared_raw_objects":0}
 ```
 
 ## Notes
 
-- Report `deleted_db_rows`, `deleted_files`, `deleted_file_bytes`. `vacuumed` means a checkpoint, not a
-  smaller file; run `storage_maintenance` `compact` separately if needed.
+- Report `deleted_db_rows`, `deleted_files`, `deleted_file_bytes`. Run `storage_maintenance` `compact`
+  separately if needed to shrink the SQLite file.
 - A queued or running job is never deleted, even with cascade.
 - Never resend after a lost reply: the delete may have happened. Check with the resource's read tool and
   do not estimate the lost counts.

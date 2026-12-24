@@ -73,14 +73,14 @@ export function TelemetryFooter() {
               kind="error"
               label={
                 <>
-                  제어 조회 실패 · 마지막 확인 <RelativeTime atMs={control.sendConfirmedAtMs} />
+                  {control.sendFreshness.kind === 'FAILED' ? '제어 조회 실패 · 갱신' : '제어 갱신'} <RelativeTime atMs={control.sendConfirmedAtMs} />
                 </>
               }
             />
           </span>
         ) : (
           <span>
-            제어 확인 <RelativeTime atMs={control.confirmedAtMs} />
+            제어 갱신 <RelativeTime atMs={control.confirmedAtMs} />
           </span>
         )}
         <span className="hidden xl:inline shrink-0 num" data-testid="footer-jobs-read">
@@ -91,7 +91,7 @@ export function TelemetryFooter() {
           ) : jobsQuery.isError ? (
             <>
               작업 {activeJobs}건 진행 ·{' '}
-              <StatusGlyph kind="stale" label={<>마지막 값 <RelativeTime atMs={jobsQuery.dataUpdatedAt || null} /></>} />
+              <StatusGlyph kind="stale" label={<>갱신 <RelativeTime atMs={jobsQuery.dataUpdatedAt || null} /></>} />
             </>
           ) : (
             `작업 ${jobsQuery.data ? `${activeJobs}건 진행` : '—'}`
@@ -117,7 +117,7 @@ export function TelemetryFooter() {
               {storageQuery.isError ? (
                 <>
                   {' · '}
-                  <StatusGlyph kind="stale" label={<>마지막 값 <RelativeTime atMs={storageQuery.dataUpdatedAt || null} /></>} />
+                  <StatusGlyph kind="stale" label={<>갱신 <RelativeTime atMs={storageQuery.dataUpdatedAt || null} /></>} />
                 </>
               ) : null}
             </>
@@ -125,7 +125,7 @@ export function TelemetryFooter() {
         </button>
         <span className="hidden sm:inline">
           {bootstrap
-            ? `MCP :${bootstrap.publicPort} · ${bootstrap.authMode}`
+            ? `MCP 127.0.0.1:${bootstrap.publicPort}${bootstrap.tradingMcpEnabled ? ' · trading' : ''}`
             : client
               ? client.getBaseUrl()
               : '미연결'}

@@ -12,11 +12,10 @@ Side effect: write. Stores a plan.
 
 | `spec` field | Content |
 |---|---|
-| `schema_version` | `"3.0"` for new experiments; v1/v2 reproductions keep their contract |
+| `schema_version` | `"3.0"` for new experiments (`"2.0"` without `causal_execution` for legacy reproductions) |
 | `dataset_ids` | datasets, including other markets and intervals a policy reads |
 | `markets` | e.g. `["KRW-ETH"]` |
 | `range` | `{start, end}` UTC, `[start, end)` |
-| `strategies` | `[]` in v3 |
 | `policy_selections` | exact policy references |
 | `causal_execution` | `"DECLARED_POLICY_WARMUP"` for v3 policy warm-up |
 | `decision_interval`, `execution_resolution` | `m1`, `m5`, `m15`, `h1`, `h4`, `d1` |
@@ -26,8 +25,6 @@ Side effect: write. Stores a plan.
 | `execution` | `{"kind":"NEXT_BAR_OPEN","participation_cap":"0.01"}`, `PASSIVE_BUY`, `PASSIVE_LIMIT` |
 | `market_rules` | `id`, `provenance` (`EXPLICIT_SCENARIO`/`VERIFIED_HISTORICAL`), `valid_range`, `observed_at`, `source_refs`, `assumption_label`, `min_notional`, `quantity_step`, `ticks`; optional `market_rules_history` |
 | `terminal_policy` | `MARK_TO_MARKET` or `LIQUIDATE_SCENARIO` |
-| `pit_policy` | `"STRICT_PIT"` |
-| `evidence_snapshot_id`, `evidence_unavailable` | `null`, `"CASH_WITH_MATCHED_CONTROL"` |
 | `report_clock` | `{"timezone":"UTC","min_annualization_days":1,"risk_free_annual":0.0}` |
 | `seed` | integer |
 | `capital_mode` | optional: `INDEPENDENT_MODELS` (default) or `SHARED_PORTFOLIO` |
@@ -53,7 +50,6 @@ Server limits: 100,000 events per model, 400,000 per run. Check size first with
       "start": "2026-11-24T00:00:00Z",
       "end": "2026-12-08T00:00:00Z"
     },
-    "strategies": [],
     "policy_selections": [
       {
         "policy_id": "policy-4de00c1b7c2d908950acb5bd017aec41f4f064045962a01c2f917d9973b265b9",
@@ -106,9 +102,6 @@ Server limits: 100,000 events per model, 400,000 per run. Check size first with
       ]
     },
     "terminal_policy": "MARK_TO_MARKET",
-    "evidence_snapshot_id": null,
-    "pit_policy": "STRICT_PIT",
-    "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
     "report_clock": {
       "timezone": "UTC",
       "min_annualization_days": 1,

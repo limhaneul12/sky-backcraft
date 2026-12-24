@@ -76,7 +76,8 @@ impl fmt::Display for AutomationOrderIdentifier {
 }
 
 macro_rules! automation_id {
-    ($name:ident, $prefix:literal) => {
+    ($(#[$meta:meta])* $name:ident, $prefix:literal) => {
+        $(#[$meta])*
         #[derive(
             Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
         )]
@@ -143,6 +144,7 @@ macro_rules! automation_id {
         }
     };
 }
+pub(crate) use automation_id;
 
 automation_id!(AutomationSessionId, "automation");
 automation_id!(AutomationIntentId, "intent");
@@ -506,6 +508,7 @@ pub enum AutomationAction {
     RecordBaseline,
     AcknowledgeAccountFlow,
     SetWindow,
+    TacticalOrder,
 }
 
 /// Literal operator confirmation required by `acknowledge_account_flow`.
@@ -605,6 +608,25 @@ pub enum AutomationSessionWrite {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         active_until: Option<UtcTimestamp>,
     },
+    /// Place an AI-directed tactical order on a RUNNING LIVE session through
+    /// every durable capital-allocation, liquidity-guard, risk-limit, and
+    /// position-protection rail. `Bid` requires positive `quote_amount_krw`
+    /// only. `Ask` requires positive `volume` XOR positive `sell_fraction`
+    /// (`<= 1`), strictly capped to this session's own releasable quantity.
+    TacticalOrder {
+        request_id: RequestId,
+        session_id: AutomationSessionId,
+        expected_sequence: u64,
+        side: AutomationSide,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quote_amount_krw: Option<QuoteAmount>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<AssetQuantity>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sell_fraction: Option<crate::Weight>,
+        /// Concise auditable rationale persisted on the decision record (1..=280 chars).
+        rationale: String,
+    },
 }
 
 /// Strategy decisions act only on candles closing in `[from, until)`; an
@@ -679,6 +701,63 @@ impl AutomationSessionWrite {
             _ => false,
         }
     }
+
+    /// Fail-closed validation for `TacticalOrder` payloads before any durable
+    /// admission or venue read.
+    ///
+    /// # Errors
+    /// Rejects empty/oversized rationales or side/sizing field mismatches.
+    pub fn validate_tactical_order(&self) -> Result<(), LabError> {
+        let Self::TacticalOrder {
+            side,
+            quote_amount_krw,
+            volume,
+            sell_fraction,
+            rationale,
+            ..
+        } = self
+        else {
+            return Ok(());
+        };
+        let trimmed = rationale.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 280 {
+            return Err(LabError::InvalidConfig(
+                "tactical_order rationale must contain 1..=280 non-whitespace characters".into(),
+            ));
+        }
+        match side {
+            AutomationSide::Bid => {
+                if !quote_amount_krw
+                    .is_some_and(|amount| amount.get() > rust_decimal::Decimal::ZERO)
+                    || volume.is_some()
+                    || sell_fraction.is_some()
+                {
+                    return Err(LabError::InvalidConfig(
+                        "tactical_order BID requires positive quote_amount_krw and must omit volume and sell_fraction".into(),
+                    ));
+                }
+            }
+            AutomationSide::Ask => {
+                if quote_amount_krw.is_some() {
+                    return Err(LabError::InvalidConfig(
+                        "tactical_order ASK must omit quote_amount_krw".into(),
+                    ));
+                }
+                match (volume, sell_fraction) {
+                    (Some(qty), None) if qty.get() > rust_decimal::Decimal::ZERO => {}
+                    (None, Some(fraction))
+                        if fraction.get() > rust_decimal::Decimal::ZERO
+                            && fraction.get() <= rust_decimal::Decimal::ONE => {}
+                    _ => {
+                        return Err(LabError::InvalidConfig(
+                            "tactical_order ASK requires positive volume XOR positive sell_fraction (<= 1)".into(),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Shared account risk bounds frozen into every automation session.
@@ -693,6 +772,19 @@ pub struct AutomationRiskPolicy {
     pub activation_loss_limit_krw: Option<QuoteAmount>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hard_stop_loss_bps: Option<u32>,
+    /// Optional trailing stop distance in basis points (`1..=5_000`) below the
+    /// highest price observed since episode entry. Ratchets upward only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_stop_bps: Option<u32>,
+    /// Optional profit threshold in basis points (`1..=5_000`) above entry
+    /// reference price that arms a breakeven stop floor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakeven_trigger_bps: Option<u32>,
+    /// Optional offset in basis points (`0..breakeven_trigger_bps`) above entry
+    /// reference price for the armed breakeven floor (defaults to `0` when
+    /// omitted and `breakeven_trigger_bps` is set). Requires `breakeven_trigger_bps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breakeven_offset_bps: Option<u32>,
     /// Decision bars after a hard-stop exit during which no entry is made, at
     /// most 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`. A
     /// session counts from the bar after its stop decision, one bar longer
@@ -723,6 +815,14 @@ const fn is_false(value: &bool) -> bool {
 }
 
 impl AutomationRiskPolicy {
+    /// Whether any position protection stop (hard, trailing, or breakeven) is configured.
+    #[must_use]
+    pub const fn has_position_protection(&self) -> bool {
+        self.hard_stop_loss_bps.is_some()
+            || self.trailing_stop_bps.is_some()
+            || self.breakeven_trigger_bps.is_some()
+    }
+
     /// Extract the optional orderbook liquidity guard configured on this risk policy.
     #[must_use]
     pub const fn orderbook_liquidity_guard(&self) -> crate::OrderbookLiquidityGuard {
@@ -739,6 +839,34 @@ impl AutomationRiskPolicy {
     pub fn validate(&self) -> Result<(), LabError> {
         crate::validate_reentry_cooldown(self.reentry_cooldown_bars, self.hard_stop_loss_bps)?;
         self.orderbook_liquidity_guard().validate()?;
+        if self
+            .trailing_stop_bps
+            .is_some_and(|bps| !(1..=5_000).contains(&bps))
+        {
+            return Err(LabError::InvalidConfig(
+                "trailing_stop_bps must be within 1..=5000".into(),
+            ));
+        }
+        if self
+            .breakeven_trigger_bps
+            .is_some_and(|bps| !(1..=5_000).contains(&bps))
+        {
+            return Err(LabError::InvalidConfig(
+                "breakeven_trigger_bps must be within 1..=5000".into(),
+            ));
+        }
+        if let Some(offset) = self.breakeven_offset_bps {
+            let Some(trigger) = self.breakeven_trigger_bps else {
+                return Err(LabError::InvalidConfig(
+                    "breakeven_offset_bps requires breakeven_trigger_bps".into(),
+                ));
+            };
+            if offset >= trigger {
+                return Err(LabError::InvalidConfig(
+                    "breakeven_offset_bps must be strictly less than breakeven_trigger_bps".into(),
+                ));
+            }
+        }
         let monetary = [
             self.max_order_notional_krw.get(),
             self.max_daily_notional_krw.get(),
@@ -792,9 +920,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -810,8 +935,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        after_sequence: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -824,8 +947,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        after_sequence: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -840,9 +961,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -920,9 +1038,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -942,9 +1057,18 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
+        /// Page size; 50 when omitted.
+        #[serde(default = "crate::default_page_limit")]
+        limit: u32,
+    },
+    /// List rejected `register_approval` requests awaiting owner confirmation
+    /// in the native desktop app (`DESKTOP_APPROVAL_REQUIRED`), newest first.
+    RejectedAdoptionRequests {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u32>,
+        account_identity: Option<String>,
+        /// The previous answer's `next_cursor`, unchanged; absent for the first page.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -972,9 +1096,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -990,9 +1111,6 @@ pub enum AutomationSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "crate::default_page_limit")]
         limit: u32,
@@ -1749,6 +1867,11 @@ mod risk_policy_boundary_tests {
             ("max_estimated_slippage_bps", serde_json::json!(10_001)),
             ("max_orderbook_age_seconds", serde_json::json!(0)),
             ("max_orderbook_age_seconds", serde_json::json!(301)),
+            ("trailing_stop_bps", serde_json::json!(0)),
+            ("trailing_stop_bps", serde_json::json!(5001)),
+            ("breakeven_trigger_bps", serde_json::json!(0)),
+            ("breakeven_trigger_bps", serde_json::json!(5001)),
+            ("breakeven_offset_bps", serde_json::json!(10)),
         ];
         for (field, value) in invalid {
             let mut input = valid_risk();
@@ -1761,7 +1884,7 @@ mod risk_policy_boundary_tests {
     }
 
     #[test]
-    fn activation_limit_is_live_only_and_decimal_fields_roundtrip() -> Result<(), LabError> {
+    fn activation_limit_is_live_only() -> Result<(), LabError> {
         let mut input = valid_risk();
         input["activation_loss_limit_krw"] = serde_json::json!("1234.56");
         let policy: AutomationRiskPolicy = serde_json::from_value(input.clone())?;
@@ -1804,6 +1927,78 @@ mod risk_policy_boundary_tests {
         assert_eq!(guard.max_estimated_slippage_bps, Some(10_000));
         assert_eq!(guard.max_orderbook_age_seconds, Some(300));
         assert_eq!(serde_json::to_value(&guarded)?, with_guard);
+        Ok(())
+    }
+
+    #[test]
+    fn trailing_breakeven_and_tactical_order_validation_is_fail_closed() -> Result<(), LabError> {
+        let mut with_protection = valid_risk();
+        with_protection["trailing_stop_bps"] = serde_json::json!(250);
+        with_protection["breakeven_trigger_bps"] = serde_json::json!(150);
+        with_protection["breakeven_offset_bps"] = serde_json::json!(20);
+        let parsed: AutomationRiskPolicy = serde_json::from_value(with_protection.clone())?;
+        parsed.validate()?;
+        assert!(parsed.has_position_protection());
+        assert_eq!(serde_json::to_value(&parsed)?, with_protection);
+
+        let mut bad_offset = with_protection;
+        bad_offset["breakeven_offset_bps"] = serde_json::json!(150);
+        let bad_parsed: AutomationRiskPolicy = serde_json::from_value(bad_offset)?;
+        assert!(bad_parsed.validate().is_err());
+
+        let valid_bid = super::AutomationSessionWrite::TacticalOrder {
+            request_id: crate::RequestId::new("tac-bid-1")?,
+            session_id: super::AutomationSessionId::new("automation-tac-1")?,
+            expected_sequence: 1,
+            side: super::AutomationSide::Bid,
+            quote_amount_krw: Some(crate::QuoteAmount::new(rust_decimal::Decimal::from(
+                50_000,
+            ))?),
+            volume: None,
+            sell_fraction: None,
+            rationale: "Momentum breakout entry".into(),
+        };
+        valid_bid.validate_tactical_order()?;
+
+        let valid_ask = super::AutomationSessionWrite::TacticalOrder {
+            request_id: crate::RequestId::new("tac-ask-1")?,
+            session_id: super::AutomationSessionId::new("automation-tac-1")?,
+            expected_sequence: 2,
+            side: super::AutomationSide::Ask,
+            quote_amount_krw: None,
+            volume: None,
+            sell_fraction: Some(crate::Weight::new(rust_decimal::Decimal::new(5, 1))?),
+            rationale: "Trim half at resistance".into(),
+        };
+        valid_ask.validate_tactical_order()?;
+
+        let invalid_both = super::AutomationSessionWrite::TacticalOrder {
+            request_id: crate::RequestId::new("tac-ask-bad")?,
+            session_id: super::AutomationSessionId::new("automation-tac-1")?,
+            expected_sequence: 2,
+            side: super::AutomationSide::Ask,
+            quote_amount_krw: None,
+            volume: Some(crate::AssetQuantity::new(rust_decimal::Decimal::ONE)?),
+            sell_fraction: Some(crate::Weight::new(rust_decimal::Decimal::new(5, 1))?),
+            rationale: "Cannot specify both".into(),
+        };
+        assert!(invalid_both.validate_tactical_order().is_err());
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod active_window_tests {
+    use super::inside_active_window;
+    use crate::UtcTimestamp;
+
+    /// The window is half-open: a close at `from` is inside, a close at `until` is not.
+    #[test]
+    fn active_window_includes_from_and_excludes_until() -> Result<(), crate::LabError> {
+        let from = UtcTimestamp::parse_rfc3339("2025-01-02T00:00:00Z")?;
+        let until = UtcTimestamp::parse_rfc3339("2025-01-02T01:00:00Z")?;
+        assert!(inside_active_window(Some(from), Some(until), from));
+        assert!(!inside_active_window(Some(from), Some(until), until));
         Ok(())
     }
 }

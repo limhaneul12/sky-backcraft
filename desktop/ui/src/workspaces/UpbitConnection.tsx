@@ -31,7 +31,7 @@ interface UpbitConnectionProps {
 
 /** Only the macOS dialog handles credentials. A stored key is not proof of exchange connectivity. */
 export function UpbitConnection({ hostBusy, setHostBusy }: UpbitConnectionProps) {
-  const { bootstrap, runtimeStatus, refreshBootstrap } = useWorkbench();
+  const { runtimeStatus, refreshBootstrap } = useWorkbench();
   const [failed, setFailed] = useState(false);
   const state = isTauriEnvironment() ? runtimeStatus?.upbitCredentialState : undefined;
   const known = state === 'stored' || state === 'missing';
@@ -88,7 +88,7 @@ export function UpbitConnection({ hostBusy, setHostBusy }: UpbitConnectionProps)
           <div className="text-[var(--muted-foreground)] space-y-1">
             {!stopped ? <p>키를 관리하려면 서버를 중지하십시오. 서버가 멈추면 자동매매와 손절도 멈춥니다.</p> : null}
             {stopped && !stored ? <p>macOS 보안 창에서 입력한 키는 이 Mac의 키체인에 저장됩니다.</p> : null}
-            {stopped || bootstrap?.authMode !== 'oauth' ? <p>등록한 키는 OAuth 모드로 서버를 시작할 때 사용합니다.</p> : null}
+            {stopped ? <p>등록한 키는 서버를 시작할 때 사용합니다.</p> : null}
             {stored ? <p>이 Mac에서 삭제해도 업비트에서 발급한 키는 유지됩니다.</p> : null}
           </div>
         </div>

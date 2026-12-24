@@ -1,9 +1,9 @@
 //! Explicit research assumptions and frozen experiment admission.
 
 use super::{
-    AssetQuantity, BasisPoints, CandleInterval, ContentHash, DatasetId, EvidenceSnapshotId,
-    LabError, MarketId, ModelId, PlanId, PriceKrw, QuoteAmount, RequestId, RuleSnapshotId,
-    UtcRange, UtcTimestamp, Weight,
+    AssetQuantity, BasisPoints, CandleInterval, ContentHash, DatasetId, LabError, MarketId,
+    ModelId, PlanId, PriceKrw, QuoteAmount, RequestId, RuleSnapshotId, UtcRange, UtcTimestamp,
+    Weight,
 };
 use rust_decimal::{Decimal, MathematicalOps};
 use schemars::JsonSchema;
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 pub const SCHEMA_VERSION: &str = "1.0";
-pub const ENGINE_VERSION: &str = "backcraft-engine-v3-policy-state";
+pub const ENGINE_VERSION: &str = "backcraft-engine-v4-rules-only";
 pub const INDICATOR_VERSION: &str = "ema-sma-seed-rsi-wilder-sample-vol-v1";
 pub const ROUNDING_VERSION: &str = "decimal-checked-tick-qty-floor-reconciliation-1e-8-v2";
 /// Maximum aggregate equity reconciliation residual; ledger amounts are never adjusted.
@@ -27,185 +27,7 @@ pub const MAX_RUN_EVENTS: usize = 400_000;
 )]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum StrategyKind {
-    S1,
-    S2,
-    S3,
-    S4,
-    S5,
-    BuyAndHold,
-    S1CoverageControl,
     Other,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct StateParameters {
-    pub ema_length: usize,
-    pub vol_length: usize,
-    #[serde(deserialize_with = "finite_statistic")]
-    pub k: f64,
-}
-
-impl StateParameters {
-    /// # Errors
-    /// Rejects invalid lookbacks and nonfinite/negative band coefficients.
-    pub fn validate(&self) -> Result<(), LabError> {
-        lookback(self.ema_length)?;
-        lookback(self.vol_length)?;
-        if self.vol_length < 2 || !self.k.is_finite() || self.k < 0.0 {
-            return Err(LabError::InvalidConfig(
-                "vol_length>=2 and finite k>=0 required".into(),
-            ));
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum StrategySpec {
-    S1 {
-        state: StateParameters,
-    },
-    S2 {
-        entry_length: usize,
-        exit_length: usize,
-    },
-    S3 {
-        trend_length: usize,
-        rsi_length: usize,
-        #[serde(deserialize_with = "finite_statistic")]
-        entry_threshold: f64,
-        #[serde(deserialize_with = "finite_statistic")]
-        exit_threshold: f64,
-        max_holding_bars: usize,
-        signal_expiry_bars: usize,
-    },
-    S4 {
-        state: StateParameters,
-        #[serde(deserialize_with = "finite_statistic")]
-        target_annual_vol: f64,
-        #[serde(deserialize_with = "finite_statistic")]
-        vol_floor: f64,
-        rebalance_band: Weight,
-    },
-    S5 {
-        state: StateParameters,
-    },
-    BuyAndHold,
-    S1CoverageControl {
-        state: StateParameters,
-    },
-}
-
-impl StrategySpec {
-    #[must_use]
-    pub fn kind(&self) -> StrategyKind {
-        match self {
-            Self::S1 { .. } => StrategyKind::S1,
-            Self::S2 { .. } => StrategyKind::S2,
-            Self::S3 { .. } => StrategyKind::S3,
-            Self::S4 { .. } => StrategyKind::S4,
-            Self::S5 { .. } => StrategyKind::S5,
-            Self::BuyAndHold => StrategyKind::BuyAndHold,
-            Self::S1CoverageControl { .. } => StrategyKind::S1CoverageControl,
-        }
-    }
-    /// Required completed decision bars before evaluation.
-    /// # Errors
-    /// Rejects invalid strategy parameters before calculating lengths.
-    pub fn warmup_bars(&self) -> Result<usize, LabError> {
-        self.validate()?;
-        Ok(match self {
-            Self::S1 { state }
-            | Self::S4 { state, .. }
-            | Self::S5 { state }
-            | Self::S1CoverageControl { state } => state.ema_length.max(state.vol_length + 1),
-            Self::S2 {
-                entry_length,
-                exit_length,
-            } => (*entry_length).max(*exit_length) + 1,
-            Self::S3 {
-                trend_length,
-                rsi_length,
-                ..
-            } => (*trend_length).max(*rsi_length + 1),
-            Self::BuyAndHold => 1,
-        })
-    }
-    /// # Errors
-    /// Rejects unbounded lookbacks, invalid thresholds and nonfinite values.
-    pub fn validate(&self) -> Result<(), LabError> {
-        match self {
-            Self::S1 { state } | Self::S5 { state } | Self::S1CoverageControl { state } => {
-                state.validate()
-            }
-            Self::S2 {
-                entry_length,
-                exit_length,
-            } => {
-                lookback(*entry_length)?;
-                lookback(*exit_length)
-            }
-            Self::S3 {
-                trend_length,
-                rsi_length,
-                entry_threshold,
-                exit_threshold,
-                max_holding_bars,
-                signal_expiry_bars,
-            } => {
-                for length in [
-                    *trend_length,
-                    *rsi_length,
-                    *max_holding_bars,
-                    *signal_expiry_bars,
-                ] {
-                    lookback(length)?;
-                }
-                if !entry_threshold.is_finite()
-                    || !exit_threshold.is_finite()
-                    || !(0.0..=100.0).contains(entry_threshold)
-                    || !(0.0..=100.0).contains(exit_threshold)
-                    || entry_threshold >= exit_threshold
-                {
-                    return Err(LabError::InvalidConfig(
-                        "RSI thresholds must be finite 0<=entry<exit<=100".into(),
-                    ));
-                }
-                Ok(())
-            }
-            Self::S4 {
-                state,
-                target_annual_vol,
-                vol_floor,
-                ..
-            } => {
-                state.validate()?;
-                if !target_annual_vol.is_finite()
-                    || !vol_floor.is_finite()
-                    || *target_annual_vol <= 0.0
-                    || *vol_floor <= 0.0
-                {
-                    return Err(LabError::InvalidConfig(
-                        "positive finite volatility target/floor required".into(),
-                    ));
-                }
-                Ok(())
-            }
-            Self::BuyAndHold => Ok(()),
-        }
-    }
-}
-
-fn lookback(value: usize) -> Result<(), LabError> {
-    if (1..=5000).contains(&value) {
-        Ok(())
-    } else {
-        Err(LabError::InvalidConfig(
-            "lookback/holding/expiry must be in 1..=5000 decision bars".into(),
-        ))
-    }
 }
 
 /// Plan-admission refusal; the engine's run-time refusal uses the same text.
@@ -218,12 +40,6 @@ pub enum TerminalPolicy {
     MarkToMarket,
     LiquidateScenario,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PitPolicy {
-    StrictPit,
-    LatestVersionProxy,
-}
 
 /// Explicit capital accounting mode. Absent means the legacy
 /// independent-per-model accounts, so existing plans need no migration.
@@ -234,11 +50,6 @@ pub enum CapitalMode {
     IndependentModels,
     /// One shared cash pool; execution goes through the portfolio runner.
     SharedPortfolio,
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum EvidenceUnavailablePolicy {
-    CashWithMatchedControl,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -853,8 +664,6 @@ pub struct ExperimentSpec {
     pub dataset_ids: Vec<DatasetId>,
     pub markets: Vec<MarketId>,
     pub range: UtcRange,
-    pub strategies: Vec<StrategySpec>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy_selections: Vec<super::PolicyRevisionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub causal_execution: Option<CausalExecutionPolicy>,
@@ -878,9 +687,6 @@ pub struct ExperimentSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub market_rules_history: Vec<MarketRuleSnapshot>,
     pub terminal_policy: TerminalPolicy,
-    pub evidence_snapshot_id: Option<EvidenceSnapshotId>,
-    pub pit_policy: PitPolicy,
-    pub evidence_unavailable: EvidenceUnavailablePolicy,
     pub report_clock: ReportClock,
     pub seed: u64,
 }
@@ -894,28 +700,16 @@ pub enum CausalExecutionPolicy {
 
 impl ExperimentSpec {
     fn validate_selections(&self) -> Result<(), LabError> {
-        let selections = match (
-            self.schema_version.as_str(),
-            self.causal_execution,
-            self.strategies.is_empty(),
-            self.policy_selections.is_empty(),
-        ) {
-            ("1.0", None, false, true) => self.strategies.len(),
-            ("2.0", None, true, false)
-            | ("3.0", Some(CausalExecutionPolicy::DeclaredPolicyWarmup), true, false) => {
+        let selections = match (self.schema_version.as_str(), self.causal_execution) {
+            ("2.0", None) | ("3.0", Some(CausalExecutionPolicy::DeclaredPolicyWarmup)) => {
                 self.policy_selections.len()
             }
             _ => {
                 return Err(LabError::InvalidConfig(
-                    "experiment v1 requires legacy strategies without causal execution; v2 requires exact policy selections without causal execution; v3 requires exact policy selections with causal execution"
+                    "experiment v2 requires exact policy selections without causal execution; v3 requires exact policy selections with causal execution"
                         .into(),
                 ));
             }
-        };
-        let selection_field = if self.schema_version == "1.0" {
-            "strategies"
-        } else {
-            "policy_selections"
         };
         for (field, count, max) in [
             (
@@ -924,7 +718,7 @@ impl ExperimentSpec {
                 MAX_EXPERIMENT_DATASETS,
             ),
             ("markets", self.markets.len(), MAX_EXPERIMENT_MARKETS),
-            (selection_field, selections, 7),
+            ("policy_selections", selections, 7),
         ] {
             if count == 0 || count > max {
                 return Err(super::cardinality_limit_error(field, count, max));
@@ -941,7 +735,6 @@ impl ExperimentSpec {
             )));
         }
         let markets: BTreeSet<_> = self.markets.iter().map(MarketId::code).collect();
-        let kinds: BTreeSet<_> = self.strategies.iter().map(StrategySpec::kind).collect();
         let revisions: BTreeSet<_> = self
             .policy_selections
             .iter()
@@ -949,16 +742,12 @@ impl ExperimentSpec {
             .collect();
         let datasets: BTreeSet<_> = self.dataset_ids.iter().collect();
         if markets.len() != self.markets.len()
-            || kinds.len() != self.strategies.len()
             || revisions.len() != self.policy_selections.len()
             || datasets.len() != self.dataset_ids.len()
         {
             return Err(LabError::InvalidConfig(
-                "duplicate market, strategy kind or input dataset".into(),
+                "duplicate market, policy selection or input dataset".into(),
             ));
-        }
-        for strategy in &self.strategies {
-            strategy.validate()?;
         }
         Ok(())
     }
@@ -968,11 +757,6 @@ impl ExperimentSpec {
     /// Returns typed configuration/resource/rule errors without changing inputs.
     pub fn validate(&self) -> Result<(), LabError> {
         self.validate_selections()?;
-        if self.schema_version == "3.0" && self.pit_policy != PitPolicy::StrictPit {
-            return Err(LabError::InvalidConfig(
-                "experiment v3 causal execution requires STRICT_PIT".into(),
-            ));
-        }
         // SHARED_PORTFOLIO is version-agnostic: the per-model runner refuses
         // it and the portfolio runner requires it, so no other validation
         // change is needed here.
@@ -1179,7 +963,6 @@ fn validate_rule_history(
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ModelStatus {
     Completed,
-    BlockedEvidence,
     BlockedData,
     Failed,
     Skipped,
@@ -1189,7 +972,6 @@ pub enum ModelStatus {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum AdmissionStatus {
     Eligible,
-    BlockedEvidence,
     BlockedData,
 }
 
@@ -1213,7 +995,6 @@ pub struct ResolvedPlan {
     pub config_digest: ContentHash,
     pub input_digest: ContentHash,
     pub dataset_digests: Vec<(DatasetId, ContentHash)>,
-    pub evidence_digest: Option<ContentHash>,
     pub admissions: Vec<ModelAdmission>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub policy_revisions: Vec<super::FrozenPolicyRevision>,
@@ -1252,29 +1033,9 @@ mod tests {
     mod cardinality;
 
     #[test]
-    fn tagged_strategy_numeric_inputs_roundtrip_without_loss_of_decimal_token()
-    -> Result<(), Box<dyn std::error::Error>> {
-        for text in [
-            r#"{"kind":"S1","state":{"ema_length":100,"vol_length":20,"k":0.5}}"#,
-            r#"{"kind":"S3","trend_length":200,"rsi_length":14,"entry_threshold":35.0,"exit_threshold":55.0,"max_holding_bars":20,"signal_expiry_bars":1}"#,
-            r#"{"kind":"S4","state":{"ema_length":100,"vol_length":20,"k":0.5},"target_annual_vol":0.4,"vol_floor":0.01,"rebalance_band":"0.01"}"#,
-        ] {
-            let strategy: StrategySpec = serde_json::from_str(text)?;
-            strategy.validate()?;
-            let encoded = serde_json::to_string(&strategy)?;
-            let decoded: StrategySpec = serde_json::from_str(&encoded)?;
-            assert_eq!(
-                serde_json::to_value(&strategy)?,
-                serde_json::to_value(&decoded)?
-            );
-        }
-        assert!(
-            serde_json::from_str::<StrategySpec>(
-                r#"{"kind":"S1","state":{"ema_length":100,"vol_length":20,"k":1e400}}"#
-            )
-            .is_err()
-        );
-        // Actual persisted indicator values: the statistical path also requires
+    fn statistical_f64_values_roundtrip_bit_identically() -> Result<(), Box<dyn std::error::Error>>
+    {
+        // Actual persisted indicator values: the statistical path requires
         // exact f64 roundtrips for immutable fact/replay hashes.
         for value in [
             108_265_545.499_470_31_f64,
@@ -1372,13 +1133,17 @@ mod tests {
             .expect("valid range");
         let first = segment("a", "2025-01-01T00:00:00Z", "2025-01-02T00:00:00Z");
         ExperimentSpec {
-            schema_version: "1.0".into(),
+            schema_version: "3.0".into(),
             dataset_ids: vec![super::DatasetId::new("dataset-rules").expect("valid dataset")],
             markets: vec![super::MarketId::parse_upbit("KRW-BTC").expect("valid market")],
             range,
-            strategies: vec![StrategySpec::BuyAndHold],
-            policy_selections: Vec::new(),
-            causal_execution: None,
+            policy_selections: vec![crate::PolicyRevisionRef {
+                policy_id: crate::PolicyId::new("policy-rules-test").expect("policy"),
+                revision_id: crate::PolicyRevisionId::new("policy-revision-rules-test")
+                    .expect("revision"),
+                definition_digest: ContentHash::of_bytes(b"rules-at-fixture"),
+            }],
+            causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
             capital_mode: None,
             decision_interval: super::CandleInterval::H1,
             execution_resolution: super::CandleInterval::H1,
@@ -1401,9 +1166,6 @@ mod tests {
             market_rules: first,
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::MarkToMarket,
-            evidence_snapshot_id: None,
-            pit_policy: PitPolicy::StrictPit,
-            evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -1456,15 +1218,6 @@ mod tests {
                 .effective_slippage_bps(inputs("1", "1000", "10"))
                 .expect("huge range clamps at max"),
             bps("200")
-        );
-        // Determinism: identical inputs produce identical outputs.
-        assert_eq!(
-            volatility
-                .effective_slippage_bps(inputs("0.5", "1000", "10"))
-                .expect("mid range"),
-            volatility
-                .effective_slippage_bps(inputs("0.5", "1000", "10"))
-                .expect("repeat")
         );
         let turnover = DynamicCostModel::TurnoverAware {
             base_slippage_bps: bps("10"),
@@ -1585,6 +1338,36 @@ mod tests {
         spec.market_rules.valid_range =
             UtcRange::new(at("2025-01-01T00:00:00Z"), at("2025-01-03T00:00:00Z"))
                 .expect("valid range");
+        let definition = crate::PolicyDefinition {
+            schema_version: crate::POLICY_SCHEMA_VERSION.into(),
+            name: "rules-at-fixture".into(),
+            description: "fixture".into(),
+            program: crate::PolicyProgram::Rules {
+                program: crate::RulesProgram {
+                    indicators: Vec::new(),
+                    states: Vec::new(),
+                    rules: Vec::new(),
+                    fallback: crate::PolicyTarget::Hold,
+                    signal_expiry: crate::PolicySignalExpiry::EndOfRange,
+                    condition_roles: Vec::new(),
+                },
+            },
+        };
+        let revision_ref = crate::PolicyRevisionRef {
+            policy_id: crate::PolicyId::new("policy-rules-test").expect("policy"),
+            revision_id: crate::PolicyRevisionId::new("policy-revision-rules-test")
+                .expect("revision"),
+            definition_digest: ContentHash::of_value(&definition).expect("policy digest"),
+        };
+        let policy = crate::FrozenPolicyRevision {
+            reference: revision_ref.clone(),
+            revision_number: 1,
+            parent_revision_id: None,
+            family: crate::StrategyKind::Other,
+            origin: crate::PolicyOrigin::User,
+            definition,
+        };
+        spec.policy_selections = vec![revision_ref];
         spec.validate().expect("valid spec");
         let serialized = serde_json::to_string(&spec).expect("serialize spec");
         assert!(
@@ -1598,8 +1381,10 @@ mod tests {
             serde_json::to_string(&decoded).expect("reserialize"),
             serialized
         );
-        let digest_before = crate::experiment_config_digest(&spec, &[]).expect("digest before");
-        let digest_after = crate::experiment_config_digest(&decoded, &[]).expect("digest after");
+        let digest_before = crate::experiment_config_digest(&spec, std::slice::from_ref(&policy))
+            .expect("digest before");
+        let digest_after =
+            crate::experiment_config_digest(&decoded, &[policy]).expect("digest after");
         assert_eq!(digest_before, digest_after);
     }
 

@@ -15,22 +15,25 @@ connection and anything LIVE.
 
 ## Surfaces
 
-All tools here are on the CLI lane: `backcraft call <tool> --request <file | ->` on the server host. Discover
+All tools here are on the CLI lane: `backcraft call <tool> --request <file | -> [--wait]` on the server host
+(use `--wait` / `--wait-job` to wait for async job completion; screen candidate `KRW-*` markets first with
+[market_screener_query](../cli_skill_guide/market_screener_query.md)). Discover
 with `backcraft tools` and `backcraft tool-schema <tool> --action <name>` (`research_suite` is about 17 KB,
 so ask for one variant), and read each tool's page before its first call (manual: [CLI.md](../cli_skill_guide/CLI.md)).
 Check limits and build identity with CLI [lab_status](../cli_skill_guide/lab_status.md); a past CI `VERIFIED` does not
 carry over to the current server. Without a shell on the server host, hand the exact command, typed request
-JSON and prior plan/policy references to the host executor, and **never** include trading tokens, Upbit API
-keys, or owner approval codes in the handoff. While a server owns the data root never run direct-open
-commands (`backcraft research-suite`, `policy-write`, ...) or touch SQLite.
+JSON and prior plan/policy references to the host executor, and **never** include trading tokens or Upbit API
+keys in the handoff. While a server owns the data root never run offline direct-open
+commands (`backcraft backup`, `backcraft restore`) against it or touch SQLite.
 
-Research needs no trading permission. Any owner-approved OAuth connection holds full control and opens the
-send switch, so never mutate trading state for research.
+Research needs no trading permission and uses the CLI lane only; never attach Trading MCP control
+credentials or mutate trading state for research.
 
 ## 1. Parameter sweep: preflight before creation
 
-1. [policy_write](../cli_skill_guide/policy_write.md) `preflight` with `request_id`, `family`, `template`, `mode`
-   (grid axes or explicit tuples; values are typed, e.g. `{"integer":20}`). It creates nothing. Add the
+1. [policy_write](../cli_skill_guide/policy_write.md) `preflight` with `request_id`,
+   `rules_template` (compact `RULES` template with `${param}` placeholders + optional `decision_interval`),
+   and `mode` (grid axes or explicit tuples; values are typed, e.g. `{"integer":20}`, `{"float":1.5}`). It creates nothing. Add the
    optional `research:{experiment,design,cost_sweep}` to size the joint study with a real v3 experiment.
 2. Read `candidate_count` (an upper bound when `candidate_count_exact:false`), fold/market/cost counts,
    `estimated_model_count`, `estimated_event_count`, `resource_admissible`, `reject_reason`,
@@ -43,8 +46,8 @@ send switch, so never mutate trading state for research.
 
 ## 2. Research suite: always plan first
 
-The suite accepts only the v3 template: `schema_version: "3.0"`, `strategies: []`,
-`policy_selections: [exact references]`, `pit_policy: "STRICT_PIT"`,
+The suite accepts only the v3 template: `schema_version: "3.0"`,
+`policy_selections: [exact references]`,
 `causal_execution: "DECLARED_POLICY_WARMUP"`, decimals as strings. Size a single `ExperimentSpec` first with
 [preflight_backtest](../cli_skill_guide/preflight_backtest.md) when useful.
 
@@ -95,7 +98,7 @@ The suite accepts only the v3 template: `schema_version: "3.0"`, `strategies: []
 
 ## 5. Safety and stop conditions
 
-- No real orders, account access or private APIs. MCP evidence registration is retired.
+- No real orders, account access or private APIs.
 - Live-market validation of a research strategy uses CLI `paper_session_write` / `paper_review_query`.
   **Never start a `MOCK` session** with `automation_session_write`; that tool is real-account `LIVE` only.
 - Ask only for missing inputs (range, market, policy reference, capital, constraints); never reconfirm

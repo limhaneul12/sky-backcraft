@@ -59,6 +59,7 @@ fn mcp_tool_is_read_only(tool_name: &str) -> bool {
         "lab_status"
             | "market_catalog_query"
             | "market_microstructure_query"
+            | "market_screener_query"
             | "realtime_status"
             | "preflight_backtest"
             | "automation_session_query"
@@ -100,6 +101,7 @@ fn mcp_tool_is_open_world(tool_name: &str) -> bool {
         "realtime_private_restart"
             | "market_catalog_query"
             | "market_microstructure_query"
+            | "market_screener_query"
             | "probe_upbit"
             | "collect_data"
             | "collection_schedule"
@@ -160,6 +162,10 @@ pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Va
         "market_catalog_query" => Some(serde_json::json!({
             "limit": 50
         })),
+        "market_screener_query" => Some(serde_json::json!({
+            "limit": 20,
+            "sort_by": "acc_trade_price24h_desc"
+        })),
         "market_microstructure_query" => Some(serde_json::json!({
             "market": "KRW-BTC",
             "orderbook_levels": 15,
@@ -191,11 +197,15 @@ pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Va
             "session_id": "automation-session-example"
         })),
         "preflight_backtest" => Some(serde_json::json!({
-            "schema_version": "1.0",
+            "schema_version": "2.0",
             "dataset_ids": ["dataset-example"],
             "markets": ["KRW-BTC"],
             "range": { "start": "2026-11-10T00:00:00Z", "end": "2026-11-10T04:00:00Z" },
-            "strategies": [{ "kind": "BUY_AND_HOLD" }],
+            "policy_selections": [{
+                "policy_id": "policy-example",
+                "revision_id": "revision-example",
+                "definition_digest": "0000000000000000000000000000000000000000000000000000000000000000"
+            }],
             "decision_interval": "h1",
             "execution_resolution": "h1",
             "latency_ms": 0,
@@ -226,9 +236,6 @@ pub fn tool_minimal_invocation_example(tool_name: &str) -> Option<serde_json::Va
                 "maintenance_windows": []
             },
             "terminal_policy": "LIQUIDATE_SCENARIO",
-            "evidence_snapshot_id": null,
-            "pit_policy": "STRICT_PIT",
-            "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
             "report_clock": { "timezone": "UTC", "min_annualization_days": 1, "risk_free_annual": 0.0 },
             "seed": 42
         })),

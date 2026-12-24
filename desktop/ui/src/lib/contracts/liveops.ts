@@ -1,19 +1,63 @@
 import type { AutomationFillView, AutomationOperationalDashboard, AutomationOrderView, EntryBlockCategory } from './automation-dashboard';
-import type { AutomationAccountDayBaselineStatus, AutomationSessionView } from './automation-session';
+import type {
+  AutomationAccountCapitalSummaryView,
+  AutomationAccountDayBaselineStatus,
+  AutomationRejectedAdoptionRequestPage,
+  AutomationSessionView,
+} from './automation-session';
 import type { DecimalString } from './common';
 import type { LiveOrderControlResponse, TradingControlStatus } from './control';
 import type { LiveStatusProjection } from './live-status';
-import type { DecisionAnalysisDecisionDetail, DecisionAnalysisDecisionRow, DecisionAnalysisOverviewResponse, PolicyConditionOutcome, PolicyConditionReason, PolicyConditionTraceRow } from './decision';
+import type { DecisionAnalysisDecisionDetail, DecisionAnalysisDecisionRow, DecisionAnalysisOverviewResponse, PolicyConditionTraceRow } from './decision';
 import type { PolicyConditionRole, PolicyRevision } from './policy';
 
 export type LiveOpsGlyphDto = 'ok' | 'off' | 'warn' | 'error' | 'estop' | 'live' | 'unknown';
 
+export type PositionManagementStatusDto = 'managed' | 'unmanaged' | 'at-risk' | 'flat';
+export type PositionHoldingDto = 'held' | 'none' | 'unknown';
+export type PositionReasonSeverityDto = 'unmanaged' | 'at-risk';
+export type StopLossStateDto = 'armed' | 'none' | 'inactive' | 'unknown';
+export type HardStopRunsDto = 'runs' | 'does-not-run' | 'unknown';
+
+export interface PositionManagementReasonDto {
+  code: string;
+  severity: PositionReasonSeverityDto;
+  detail?: string | null;
+}
+
+export interface PositionManagementDto {
+  status: PositionManagementStatusDto;
+  position: PositionHoldingDto;
+  reasons: PositionManagementReasonDto[];
+  stop_loss: StopLossStateDto;
+  protective_stop: boolean;
+  max_feed_age_seconds: number;
+  last_finalized_age_seconds?: number | null;
+  last_finalized_candle_at?: string | null;
+  recovery_reason?: string | null;
+  session_state: AutomationSessionView['state'] | string;
+  can_resume?: boolean | null;
+  order_control_available?: boolean | null;
+}
+
+export type TradingControlPermitDeniedDto =
+  | 'EMERGENCY_LATCHED'
+  | 'POLICY_OFF'
+  | 'SEND_OFF'
+  | 'STATE_REFUSED';
+
+export interface TradingControlActionPermitDto {
+  allowed: boolean;
+  denied_code?: TradingControlPermitDeniedDto | null;
+}
+
+export interface TradingControlPermitsDto {
+  start: TradingControlActionPermitDto;
+  resume: TradingControlActionPermitDto;
+  pause: TradingControlActionPermitDto;
+}
+
 export interface LiveRosterStatusViewDto {
-  glyph: LiveOpsGlyphDto | null;
-  state_label: string;
-  mode_glyph: LiveOpsGlyphDto | null;
-  mode_label: string;
-  combined_label: string;
   stop_only: boolean;
   has_row_warning: boolean;
   has_error: boolean;
@@ -24,6 +68,8 @@ export interface LiveRosterRowDto {
   strategy_name: string;
   sort_rank: 0 | 1 | 2 | 3 | 4;
   status_view: LiveRosterStatusViewDto;
+  holding?: PositionHoldingDto;
+  hard_stop_runs?: HardStopRunsDto;
 }
 
 export type GateCellIdDto =
@@ -37,7 +83,6 @@ export type GateCellIdDto =
 export interface GateHeadlineDto {
   glyph: LiveOpsGlyphDto;
   text: string;
-  text_with_glyph: string;
   reason_count: number;
   reasons: string[];
   raw_reasons: Array<EntryBlockCategory | string>;
@@ -60,32 +105,16 @@ export interface GateModelDto {
   headline: GateHeadlineDto;
   cells: GateCellDto[];
   raw_reasons: Array<EntryBlockCategory | string>;
-}
-
-export interface ResolvedConditionOutcomeDto {
-  status: PolicyConditionOutcome['status'];
-  reason: PolicyConditionReason | null;
-  label: string;
-  detail_label: string;
-  tone: 'ok' | 'err' | 'muted' | 'warn';
-  is_short_circuited: boolean;
-}
-
-export interface ResolvedConditionEvidenceDto {
-  text: string;
-  sr_text: string;
-  kind_label: string;
+  buy_refusals?: string[];
 }
 
 export interface ResolvedConditionRowDto {
   ast_path: string;
   tier: 1 | 2;
   role: PolicyConditionRole;
-  role_label: string;
-  display_name: string;
-  expression: string;
-  outcome: ResolvedConditionOutcomeDto;
-  evidence: ResolvedConditionEvidenceDto | null;
+  role_ordinal: number;
+  builtin_name?: string | null;
+  expression?: string | null;
   raw_trace: PolicyConditionTraceRow;
 }
 
@@ -137,4 +166,14 @@ export interface LiveOpsBundleResponse {
   selected_decision: SelectedDecisionBundleDto | null;
   /** The server's one status answer; the desktop renders it and derives no status of its own. */
   live_status: LiveStatusProjection;
+  /** Authoritative position-management assessment computed in Rust (`live_status_builder::management`). */
+  position_management?: PositionManagementDto | null;
+  /** Authoritative trading-control transition permits computed in Rust (`upbit::control::decide_transition`). */
+  trading_control_permits?: TradingControlPermitsDto | null;
+  /** Configured LIVE Upbit account identity (present even when zero LIVE sessions exist). */
+  live_account_identity?: string | null;
+  /** Account-wide LIVE capital cap and segregation summary. */
+  account_capital_summary?: AutomationAccountCapitalSummaryView | null;
+  /** Pending rejected `register_approval` requests (`DESKTOP_APPROVAL_REQUIRED`) awaiting owner confirmation. */
+  rejected_adoption_requests?: AutomationRejectedAdoptionRequestPage | null;
 }

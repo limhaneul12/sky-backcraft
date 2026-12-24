@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useBoundedSend } from './useBoundedSend';
 import type { TradingControlStatus } from '@/lib/contracts';
 import { formatClock, formatQty, makeRequestId } from '@/lib/decimal';
 import { labelOfSessionState, labelOfTradingControlState } from '@/lib/liveops/labels';
@@ -16,6 +17,7 @@ import {
 } from '@/lib/liveops/tradingControl';
 import { remedy, renderRemedy } from '@/lib/liveops/remedy';
 import { ModalShell } from '@/components/ui/Primitives';
+import { DialogCloseButtons } from './DialogCloseButtons';
 import type { TradingControlRead } from './TradingControlBlock';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
@@ -87,7 +89,11 @@ export function TradingControlDialog({
   // server's idempotency applies; a refusal is final for that id and a new open makes a new one.
   const [requestId] = useState(() => makeRequestId(`auto-control-${action}`));
   const [phase, setPhase] = useState<Phase>({ kind: 'review' });
-  const sending = useRef(false);
+  const bounded = useBoundedSend();
+  const close = () => {
+    bounded.close();
+    onClose();
+  };
   const cancelRef = useRef<HTMLButtonElement>(null);
   const doneRef = useRef<HTMLButtonElement>(null);
 
@@ -105,11 +111,13 @@ export function TradingControlDialog({
     if (phase.kind === 'done' || phase.kind === 'refused') doneRef.current?.focus();
   }, [phase.kind]);
 
-  const submit = async () => {
-    if (!canConfirm || sending.current) return;
-    sending.current = true;
-    const retry = phase.kind === 'unknown';
-    setPhase({ kind: 'submitting' });
+  const bodyRef = useRef<HTMLDivElement>(null);
+  // The notice mounts at the end of the scrolled body, behind the pinned buttons.
+  useEffect(() => {
+    if (phase.kind === 'unknown') bodyRef.current?.querySelector('[data-testid=control-unknown]')?.scrollIntoView?.({ block: 'nearest' });
+  }, [phase.kind]);
+
+  const send = async (retry: boolean): Promise<Phase> => {
     try {
       const response = await onSubmit({
         requestId,
@@ -119,24 +127,27 @@ export function TradingControlDialog({
         reviewed: { state: reviewed.state, sequence: reviewed.sequence },
       });
       const outcome = readControlResponse(action, requestId, response, orderControlAvailable ?? null);
-      if (outcome.kind === 'applied') setPhase({ kind: 'done', applied: outcome.applied });
-      else if (outcome.kind === 'refused') setPhase({ kind: 'refused', refusal: outcome.refusal });
-      else setPhase({ kind: 'unknown', message: outcome.message, code: null });
+      if (outcome.kind === 'applied') return { kind: 'done', applied: outcome.applied };
+      if (outcome.kind === 'refused') return { kind: 'refused', refusal: outcome.refusal };
+      return { kind: 'unknown', message: outcome.message, code: null };
     } catch (error) {
       if (error instanceof ControlNotSentError) {
         const step = remedy('refresh', `${error.message}. 서버에는 아무것도 보내지 않았습니다`);
-        setPhase({
+        return {
           kind: 'refused',
           refusal: { code: null, text: renderRemedy(step) ?? '', remedy: step, refreshable: true, certainty: 'not_sent' },
-        });
-      } else {
-        const failure = classifyControlFailure(error);
-        if (failure.kind === 'refused') setPhase({ kind: 'refused', refusal: failure.refusal });
-        else setPhase({ kind: 'unknown', message: failure.message, code: failure.code });
+        };
       }
-    } finally {
-      sending.current = false;
+      const failure = classifyControlFailure(error);
+      return failure.kind === 'refused'
+        ? { kind: 'refused', refusal: failure.refusal }
+        : { kind: 'unknown', message: failure.message, code: failure.code };
     }
+  };
+
+  const submit = async () => {
+    if (!canConfirm) return;
+    await bounded.run(() => send(phase.kind === 'unknown'), setPhase);
   };
 
   const confirmLabel = `거래 제어 ${label}`;
@@ -149,13 +160,13 @@ export function TradingControlDialog({
       open
       title={`거래 제어 ${label}${riskUp ? ' · 주문 승인을 허용합니다' : ' · 주문 승인을 멈춥니다'}`}
       onClose={() => {
-        if (dismissable) onClose();
+        if (dismissable) close();
       }}
       maxWidth="max-w-xl"
       initialFocusRef={cancelRef}
       busy={!dismissable}
     >
-      <div data-testid="control-dialog" data-action={action} data-phase={phase.kind} className="space-y-3 text-body">
+      <div ref={bodyRef} data-testid="control-dialog" data-action={action} data-phase={phase.kind} className="space-y-3 text-body">
         {phase.kind === 'done' ? (
           <DonePanel action={action} applied={phase.applied} />
         ) : phase.kind === 'refused' ? (
@@ -220,63 +231,30 @@ export function TradingControlDialog({
           </>
         )}
 
-        <div className="flex items-center justify-end gap-2 pt-1">
-          {phase.kind === 'done' ? (
+        <div className="sticky -bottom-4 -mx-4 -mb-4 px-4 py-3 flex items-center justify-end gap-2 border-t border-[var(--border)] bg-[var(--card)]">
+          <DialogCloseButtons
+            done={phase.kind === 'done'}
+            refusal={phase.kind === 'refused' ? phase.refusal : null}
+            busy={phase.kind === 'submitting'}
+            cancelLabel={phase.kind === 'unknown' ? '닫기 (결과 미확인)' : '취소'}
+            doneRef={doneRef}
+            cancelRef={cancelRef}
+            onRefresh={onRefresh}
+            onClose={close}
+          />
+          {phase.kind === 'done' || phase.kind === 'refused' ? null : (
             <button
-              ref={doneRef}
               type="button"
-              onClick={onClose}
-              className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
+              disabled={!canConfirm}
+              onClick={() => void submit()}
+              className={`h-8 px-3 rounded disabled:opacity-40 ${tone}`}
             >
-              닫기
+              {phase.kind === 'submitting'
+                ? '처리 중…'
+                : phase.kind === 'unknown'
+                  ? `같은 요청으로 다시 시도 · ${confirmLabel}`
+                  : confirmLabel}
             </button>
-          ) : phase.kind === 'refused' ? (
-            <>
-              {phase.refusal.refreshable ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onRefresh();
-                    onClose();
-                  }}
-                  className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
-                >
-                  새로 불러오고 닫기
-                </button>
-              ) : null}
-              <button
-                ref={doneRef}
-                type="button"
-                onClick={onClose}
-                className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)]"
-              >
-                닫기
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                ref={cancelRef}
-                type="button"
-                onClick={onClose}
-                disabled={phase.kind === 'submitting'}
-                className="h-8 px-3 rounded border border-[var(--border-control)] bg-[var(--card)] hover:border-[var(--primary)] disabled:opacity-40"
-              >
-                {phase.kind === 'unknown' ? '닫기 (결과 미확인)' : '취소'}
-              </button>
-              <button
-                type="button"
-                disabled={!canConfirm}
-                onClick={() => void submit()}
-                className={`h-8 px-3 rounded disabled:opacity-40 ${tone}`}
-              >
-                {phase.kind === 'submitting'
-                  ? '처리 중…'
-                  : phase.kind === 'unknown'
-                    ? `같은 요청으로 다시 시도 · ${confirmLabel}`
-                    : confirmLabel}
-              </button>
-            </>
           )}
         </div>
       </div>
@@ -433,8 +411,8 @@ function UnknownPanel({
           {current.state !== null && current.sequence !== null ? (
             <>
               {' · '}
-              <RelativeTime atMs={current.receivedAtMs} />
-              {current.usable ? '' : ' · 오래되었거나 마지막 읽기가 실패했습니다'}
+              갱신 <RelativeTime atMs={current.receivedAtMs} />
+              {current.usable ? '' : ' · 지금 확인된 값이 아닙니다'}
             </>
           ) : null}
         </span>

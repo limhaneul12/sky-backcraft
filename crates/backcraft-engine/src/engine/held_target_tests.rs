@@ -102,7 +102,7 @@ fn held_target_fixture(
 
 fn run_held_target(initial_cash: &str) -> ModelLedger {
     let (plan, dataset, admission, run_id) = held_target_fixture(initial_cash);
-    run_model(&plan, &[dataset], None, &run_id, &admission, 1, &|| false)
+    run_model(&plan, &[dataset], &run_id, &admission, 1, &|| false)
         .expect("held-target fixture executes")
 }
 
@@ -185,4 +185,69 @@ fn cash_below_the_minimum_order_is_capital_blocked_without_orders() {
             .all(|signal| signal.outcome == SignalOutcome::CapitalBlocked
                 && signal.reasons.contains(&ReasonCode::CapitalBlocked))
     );
+}
+
+/// A sell worth less than the minimum order is rejected: 0.6 bought at
+/// 10,000 is worth 4,200 at 7,000, so the exit is refused and the dust stays.
+#[test]
+fn a_sell_below_the_minimum_order_is_rejected_and_the_position_stays() {
+    use backcraft_contracts::{
+        BoolExpr, CompareOp, NumericExpr, PolicyIndicator, PolicyIndicatorKind, PolicyRule,
+        PolicySignalExpiry, PolicyTarget, RulesProgram, Side, StrategyKind,
+    };
+    let rule = |id: &str, comparison, threshold: f64, weight: f64| PolicyRule {
+        id: id.into(),
+        condition: BoolExpr::Compare {
+            comparison,
+            left: NumericExpr::Indicator { id: "close".into() },
+            right: NumericExpr::Constant { value: threshold },
+        },
+        target: PolicyTarget::Weight {
+            value: NumericExpr::Constant { value: weight },
+        },
+    };
+    let policy = crate::policy_engine::test_support::revision_for(
+        RulesProgram {
+            indicators: vec![PolicyIndicator {
+                id: "close".into(),
+                indicator: PolicyIndicatorKind::Close,
+                source_interval: None,
+                source_market: None,
+            }],
+            states: Vec::new(),
+            rules: vec![
+                rule("exit", CompareOp::Lte, 7_500.0, 0.0),
+                rule("enter", CompareOp::Gte, 9_500.0, 0.6),
+            ],
+            fallback: PolicyTarget::Hold,
+            signal_expiry: PolicySignalExpiry::DecisionBars { bars: 1 },
+            condition_roles: Vec::new(),
+        },
+        "dust-exit",
+    );
+    let (mut plan, mut dataset, mut admission, run_id, _) = buy_and_hold_fixture();
+    let observation = super::test_support::observation;
+    dataset.observations = vec![
+        observation("prior", "2025-01-01T23:00:00Z", "10000", "10000"),
+        observation("first", "2025-01-02T00:00:00Z", "10000", "7000"),
+        observation("second", "2025-01-02T01:00:00Z", "7000", "7000"),
+    ];
+    plan.spec.initial_cash = amount("10000");
+    plan.spec.market_rules.min_notional = amount("5000");
+    plan.spec.schema_version = "2.0".into();
+    plan.spec.policy_selections = vec![policy.reference.clone()];
+    admission.strategy = StrategyKind::Other;
+    admission.policy_ref = Some(policy.reference.clone());
+    plan.policy_revisions = vec![policy];
+    plan.admissions = vec![admission.clone()];
+
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 1, &|| false)
+        .expect("a refused exit is a completed economic outcome");
+    assert_eq!(ledger.fills.len(), 1, "{:#?}", ledger.fills);
+    assert_eq!(ledger.fills[0].side, Side::Buy);
+    assert!(ledger.signals.iter().any(|signal| {
+        signal.intended_side == Some(Side::Sell) && signal.outcome == SignalOutcome::RuleBlocked
+    }));
+    let terminal = ledger.account_marks.last().expect("terminal mark");
+    assert_eq!(terminal.state.qty.get(), decimal("0.6"));
 }

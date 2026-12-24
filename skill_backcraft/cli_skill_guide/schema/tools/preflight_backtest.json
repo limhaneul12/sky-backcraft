@@ -178,12 +178,6 @@
         }
       ]
     },
-    "EvidenceUnavailablePolicy": {
-      "enum": [
-        "CASH_WITH_MATCHED_CONTROL"
-      ],
-      "type": "string"
-    },
     "ExecutionPolicy": {
       "oneOf": [
         {
@@ -414,13 +408,6 @@
       ],
       "type": "string"
     },
-    "PitPolicy": {
-      "enum": [
-        "STRICT_PIT",
-        "LATEST_VERSION_PROXY"
-      ],
-      "type": "string"
-    },
     "PolicyRevisionRef": {
       "additionalProperties": false,
       "properties": {
@@ -539,202 +526,6 @@
       ],
       "type": "string"
     },
-    "StateParameters": {
-      "additionalProperties": false,
-      "properties": {
-        "ema_length": {
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "k": {
-          "format": "double",
-          "type": "number"
-        },
-        "vol_length": {
-          "format": "uint",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "ema_length",
-        "vol_length",
-        "k"
-      ],
-      "type": "object"
-    },
-    "StrategySpec": {
-      "oneOf": [
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "S1",
-              "type": "string"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "required": [
-            "kind",
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "entry_length": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "exit_length": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "kind": {
-              "const": "S2",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind",
-            "entry_length",
-            "exit_length"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "entry_threshold": {
-              "format": "double",
-              "type": "number"
-            },
-            "exit_threshold": {
-              "format": "double",
-              "type": "number"
-            },
-            "kind": {
-              "const": "S3",
-              "type": "string"
-            },
-            "max_holding_bars": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "rsi_length": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "signal_expiry_bars": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            },
-            "trend_length": {
-              "format": "uint",
-              "minimum": 0,
-              "type": "integer"
-            }
-          },
-          "required": [
-            "kind",
-            "trend_length",
-            "rsi_length",
-            "entry_threshold",
-            "exit_threshold",
-            "max_holding_bars",
-            "signal_expiry_bars"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "S4",
-              "type": "string"
-            },
-            "rebalance_band": {
-              "$ref": "#/$defs/Weight"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            },
-            "target_annual_vol": {
-              "format": "double",
-              "type": "number"
-            },
-            "vol_floor": {
-              "format": "double",
-              "type": "number"
-            }
-          },
-          "required": [
-            "kind",
-            "state",
-            "target_annual_vol",
-            "vol_floor",
-            "rebalance_band"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "S5",
-              "type": "string"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "required": [
-            "kind",
-            "state"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "BUY_AND_HOLD",
-              "type": "string"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "type": "object"
-        },
-        {
-          "additionalProperties": false,
-          "properties": {
-            "kind": {
-              "const": "S1_COVERAGE_CONTROL",
-              "type": "string"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "required": [
-            "kind",
-            "state"
-          ],
-          "type": "object"
-        }
-      ]
-    },
     "TerminalPolicy": {
       "enum": [
         "MARK_TO_MARKET",
@@ -786,8 +577,6 @@
         "dataset-example"
       ],
       "decision_interval": "h1",
-      "evidence_snapshot_id": null,
-      "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
       "execution": {
         "kind": "NEXT_BAR_OPEN",
         "participation_cap": "1"
@@ -822,7 +611,13 @@
       "markets": [
         "KRW-BTC"
       ],
-      "pit_policy": "STRICT_PIT",
+      "policy_selections": [
+        {
+          "definition_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+          "policy_id": "policy-example",
+          "revision_id": "revision-example"
+        }
+      ],
       "range": {
         "end": "2026-11-10T04:00:00Z",
         "start": "2026-11-10T00:00:00Z"
@@ -832,13 +627,8 @@
         "risk_free_annual": 0.0,
         "timezone": "UTC"
       },
-      "schema_version": "1.0",
+      "schema_version": "2.0",
       "seed": 42,
-      "strategies": [
-        {
-          "kind": "BUY_AND_HOLD"
-        }
-      ],
       "terminal_policy": "LIQUIDATE_SCENARIO"
     }
   ],
@@ -876,15 +666,6 @@
     "decision_interval": {
       "$ref": "#/$defs/CandleInterval"
     },
-    "evidence_snapshot_id": {
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "evidence_unavailable": {
-      "$ref": "#/$defs/EvidenceUnavailablePolicy"
-    },
     "execution": {
       "$ref": "#/$defs/ExecutionPolicy"
     },
@@ -914,9 +695,6 @@
         "type": "string"
       },
       "type": "array"
-    },
-    "pit_policy": {
-      "$ref": "#/$defs/PitPolicy"
     },
     "policy_selections": {
       "items": {
@@ -948,12 +726,6 @@
       "minimum": 0,
       "type": "integer"
     },
-    "strategies": {
-      "items": {
-        "$ref": "#/$defs/StrategySpec"
-      },
-      "type": "array"
-    },
     "terminal_policy": {
       "$ref": "#/$defs/TerminalPolicy"
     }
@@ -963,7 +735,7 @@
     "dataset_ids",
     "markets",
     "range",
-    "strategies",
+    "policy_selections",
     "decision_interval",
     "execution_resolution",
     "latency_ms",
@@ -972,8 +744,6 @@
     "execution",
     "market_rules",
     "terminal_policy",
-    "pit_policy",
-    "evidence_unavailable",
     "report_clock",
     "seed"
   ],

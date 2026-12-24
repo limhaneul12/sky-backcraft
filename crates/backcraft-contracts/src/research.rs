@@ -388,9 +388,6 @@ pub enum ResearchSuiteAction {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -400,9 +397,6 @@ pub enum ResearchSuiteAction {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -412,9 +406,6 @@ pub enum ResearchSuiteAction {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u64>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        offset: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -549,9 +540,8 @@ pub fn plan_suite_shape(
     if request.template.schema_version != "3.0"
         || request.template.causal_execution
             != Some(crate::CausalExecutionPolicy::DeclaredPolicyWarmup)
-        || request.template.pit_policy != crate::PitPolicy::StrictPit
     {
-        return invalid("research suites require v3 declared-policy warmup and STRICT_PIT".into());
+        return invalid("research suites require v3 declared-policy warmup".into());
     }
     let fees = &request.cost_sweep.fee_bps;
     let slippages = &request.cost_sweep.slippage_bps;

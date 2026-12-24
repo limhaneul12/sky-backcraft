@@ -3,7 +3,7 @@ use super::{
     AttemptId, CandleInterval, ContentHash, JobId, JobStatus, MarketId, PlanId,
     PolicyConditionRole, PolicyDefinition, PolicyId, PolicyOrigin, PolicyRevisionId,
     PolicyRevisionRef, PolicySignalExpiry, PolicyStateScope, RequestId, RunId, StrategyKind,
-    StrategySpec, UtcTimestamp,
+    UtcTimestamp,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -112,22 +112,24 @@ pub enum PolicyWrite {
         expected_parent_revision_id: PolicyRevisionId,
         definition: PolicyDefinition,
     },
-    /// Expand a deterministic parameter sweep into one immutable policy per
-    /// candidate; identical parameter sets reuse the existing policy.
+    /// Expand a deterministic custom `RULES` parameter sweep into one immutable
+    /// policy per candidate; identical parameter sets reuse the existing policy.
     Sweep {
         request_id: RequestId,
-        family: StrategyKind,
-        template: StrategySpec,
+        rules_template: CompactPolicySpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_interval: Option<CandleInterval>,
         mode: super::ParameterSweepMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         research: Option<super::SweepResearchContext>,
     },
-    /// Calculate candidate and optional research-suite resource counts without
-    /// creating policy revisions.
+    /// Calculate candidate and optional research-suite resource counts for a
+    /// custom `RULES` parameter sweep without creating policy revisions.
     Preflight {
         request_id: RequestId,
-        family: StrategyKind,
-        template: StrategySpec,
+        rules_template: CompactPolicySpec,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision_interval: Option<CandleInterval>,
         mode: super::ParameterSweepMode,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         research: Option<super::SweepResearchContext>,
@@ -157,8 +159,6 @@ pub enum PolicyQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<PolicyId>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        after_policy_id: Option<PolicyId>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -171,8 +171,6 @@ pub enum PolicyQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<u32>,
-        /// Deprecated name of `cursor`; send one of them, not both.
-        before_revision_number: Option<u32>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -285,4 +283,37 @@ pub struct JobHistoryEntry {
     pub status: JobStatus,
     pub attempt_count: u32,
     pub current_attempt_id: AttemptId,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PolicyWrite;
+
+    #[test]
+    fn test_daytrader_rules_example_validates_against_policy_contract() {
+        const FIXTURE_RAW: &str =
+            include_str!("../tests/fixtures/policy-create-daytrader-rules.json");
+        let docs_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/operator/examples/policy-create-daytrader-rules.json");
+        if docs_path.exists() {
+            let docs_raw = std::fs::read_to_string(&docs_path).unwrap();
+            assert_eq!(
+                docs_raw.trim(),
+                FIXTURE_RAW.trim(),
+                "docs/operator/examples/policy-create-daytrader-rules.json drifted from committed CI fixture"
+            );
+        }
+        let write: PolicyWrite = serde_json::from_str(FIXTURE_RAW).unwrap();
+        match write {
+            PolicyWrite::Create { definition, .. } => {
+                definition.validate().unwrap();
+            }
+            PolicyWrite::Revise { .. }
+            | PolicyWrite::Sweep { .. }
+            | PolicyWrite::Preflight { .. }
+            | PolicyWrite::CompilePreview { .. } => {
+                panic!("expected PolicyWrite::Create in policy-create-daytrader-rules.json");
+            }
+        }
+    }
 }

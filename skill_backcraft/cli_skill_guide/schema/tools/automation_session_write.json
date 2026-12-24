@@ -141,6 +141,24 @@
         "block_warning_market_entries": {
           "type": "boolean"
         },
+        "breakeven_offset_bps": {
+          "description": "Optional offset in basis points (`0..breakeven_trigger_bps`) above entry\nreference price for the armed breakeven floor (defaults to `0` when\nomitted and `breakeven_trigger_bps` is set). Requires `breakeven_trigger_bps`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "breakeven_trigger_bps": {
+          "description": "Optional profit threshold in basis points (`1..=5_000`) above entry\nreference price that arms a breakeven stop floor.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "hard_stop_loss_bps": {
           "format": "uint32",
           "minimum": 0,
@@ -213,6 +231,15 @@
             "integer",
             "null"
           ]
+        },
+        "trailing_stop_bps": {
+          "description": "Optional trailing stop distance in basis points (`1..=5_000`) below the\nhighest price observed since episode entry. Ratchets upward only.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -231,6 +258,14 @@
       "enum": [
         "MOCK",
         "LIVE"
+      ],
+      "type": "string"
+    },
+    "AutomationSide": {
+      "description": "Buy/sell direction before conversion to Upbit's `bid` / `ask` wire values.",
+      "enum": [
+        "BID",
+        "ASK"
       ],
       "type": "string"
     },
@@ -285,6 +320,10 @@
     "UtcTimestamp": {
       "description": "UTC instant, serialized as RFC 3339.",
       "format": "date-time",
+      "type": "string"
+    },
+    "Weight": {
+      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
       "type": "string"
     }
   },
@@ -588,6 +627,72 @@
         "expected_sequence"
       ],
       "type": "object"
+    },
+    {
+      "description": "Place an AI-directed tactical order on a RUNNING LIVE session through\nevery durable capital-allocation, liquidity-guard, risk-limit, and\nposition-protection rail. `Bid` requires positive `quote_amount_krw`\nonly. `Ask` requires positive `volume` XOR positive `sell_fraction`\n(`<= 1`), strictly capped to this session's own releasable quantity.",
+      "properties": {
+        "action": {
+          "const": "tactical_order",
+          "type": "string"
+        },
+        "expected_sequence": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "quote_amount_krw": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuoteAmount"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rationale": {
+          "description": "Concise auditable rationale persisted on the decision record (1..=280 chars).",
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "sell_fraction": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Weight"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/AutomationSide"
+        },
+        "volume": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssetQuantity"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "action",
+        "request_id",
+        "session_id",
+        "expected_sequence",
+        "side",
+        "rationale"
+      ],
+      "type": "object"
     }
   ],
   "properties": {
@@ -623,6 +728,10 @@
         },
         {
           "const": "set_window",
+          "type": "string"
+        },
+        {
+          "const": "tactical_order",
           "type": "string"
         }
       ]
@@ -725,14 +834,51 @@
     "policy_ref": {
       "$ref": "#/$defs/PolicyRevisionRef"
     },
+    "quote_amount_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rationale": {
+      "description": "Concise auditable rationale persisted on the decision record (1..=280 chars).",
+      "type": "string"
+    },
     "request_id": {
       "type": "string"
     },
     "risk": {
       "$ref": "#/$defs/AutomationRiskPolicy"
     },
+    "sell_fraction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Weight"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "session_id": {
       "type": "string"
+    },
+    "side": {
+      "$ref": "#/$defs/AutomationSide"
+    },
+    "volume": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AssetQuantity"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "title": "AutomationSessionWrite",

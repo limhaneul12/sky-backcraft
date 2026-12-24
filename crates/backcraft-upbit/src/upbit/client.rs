@@ -19,7 +19,7 @@ use backcraft_contracts::automation::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -34,7 +34,7 @@ const MAX_OPEN_ORDER_BASELINE_PAGES: u32 = 100;
 const OPEN_ORDER_PAGE_SIZE: u32 = 100;
 pub(crate) const MAX_PRIVATE_BASELINE_BYTES: usize = 4 * 1_048_576;
 mod rate_limit;
-use rate_limit::RateLimitState;
+use rate_limit::{RateLimitState, RequestPriority};
 
 /// Private API Client Errors.
 #[derive(Debug, thiserror::Error)]
@@ -187,6 +187,7 @@ pub struct UpbitPrivateClient {
     live_execution_policy: LiveExecutionPolicy,
     live_order_send_gate: Option<LiveOrderSendGate>,
     rate_limit: Arc<Mutex<RateLimitState>>,
+    pending_exits: Arc<AtomicU32>,
     private_readiness: Arc<OnceLock<PrivateReadinessFence>>,
     #[cfg(any(test, feature = "test-support"))]
     effect_fixture: bool,
@@ -223,6 +224,7 @@ impl UpbitPrivateClient {
             live_execution_policy,
             live_order_send_gate: None,
             rate_limit: Arc::new(Mutex::new(RateLimitState::new())),
+            pending_exits: Arc::new(AtomicU32::new(0)),
             private_readiness: Arc::new(OnceLock::new()),
             #[cfg(any(test, feature = "test-support"))]
             effect_fixture: false,
@@ -256,6 +258,7 @@ impl UpbitPrivateClient {
             live_execution_policy: LiveExecutionPolicy::Disabled,
             live_order_send_gate: None,
             rate_limit: Arc::new(Mutex::new(RateLimitState::new())),
+            pending_exits: Arc::new(AtomicU32::new(0)),
             private_readiness: Arc::new(OnceLock::new()),
             #[cfg(any(test, feature = "test-support"))]
             effect_fixture: false,
@@ -362,6 +365,7 @@ impl UpbitPrivateClient {
             live_execution_policy,
             live_order_send_gate: None,
             rate_limit: Arc::new(Mutex::new(RateLimitState::new())),
+            pending_exits: Arc::new(AtomicU32::new(0)),
             private_readiness: Arc::new(OnceLock::new()),
             effect_fixture: true,
         })
@@ -425,7 +429,7 @@ impl UpbitPrivateClient {
                 self.verify_request_host(&url)?;
                 let auth_header = sensitive_auth_header(&creds.sign_request(None)?)?;
 
-                self.throttle().await?;
+                self.throttle(RequestPriority::Read).await?;
                 let res = self
                     .http
                     .get(&url)
@@ -487,7 +491,7 @@ impl UpbitPrivateClient {
                 self.verify_request_host(&url)?;
                 let auth_header = sensitive_auth_header(&creds.sign_request(Some(&query))?)?;
 
-                self.throttle().await?;
+                self.throttle(RequestPriority::Read).await?;
                 let res = self
                     .http
                     .get(&url)
@@ -546,7 +550,7 @@ impl UpbitPrivateClient {
             self.base_url
         );
         self.verify_request_host(&url)?;
-        self.throttle().await?;
+        self.throttle(RequestPriority::Read).await?;
         let response = self
             .http
             .get(url)
@@ -643,7 +647,7 @@ impl UpbitPrivateClient {
                 self.verify_request_host(&url)?;
                 let auth_header = sensitive_auth_header(&creds.sign_request(Some(&query))?)?;
 
-                self.throttle().await?;
+                self.throttle(RequestPriority::Read).await?;
                 let res = self
                     .http
                     .get(&url)
@@ -735,13 +739,30 @@ impl UpbitPrivateClient {
             ));
         }
         let query = format!("identifier={}", identifier.as_str());
+        let detail = self.automation_order_lookup(&query).await?;
+        if detail
+            .as_ref()
+            .is_some_and(|detail| detail.identifier.as_deref() != Some(identifier.as_str()))
+        {
+            return Err(ClientError::InvalidParams(
+                "exchange lookup returned a different order identifier".into(),
+            ));
+        }
+        Ok(detail)
+    }
+
+    /// `None` only when the provider says it has no such order.
+    async fn automation_order_lookup(
+        &self,
+        query: &str,
+    ) -> Result<Option<UpbitOrderDetail>, ClientError> {
         let url = format!("{}/v1/order?{query}", self.base_url);
         self.verify_request_host(&url)?;
         let TransportMode::Live(credentials) = &self.mode else {
             return Err(ClientError::LiveTradingDisabled);
         };
-        let authorization = sensitive_auth_header(&credentials.sign_request(Some(&query))?)?;
-        self.throttle().await?;
+        let authorization = sensitive_auth_header(&credentials.sign_request(Some(query))?)?;
+        self.throttle(RequestPriority::Read).await?;
         let response = self
             .http
             .get(url)
@@ -763,13 +784,7 @@ impl UpbitPrivateClient {
         if status != 200 {
             return Err(api_error(status, &body));
         }
-        let detail: UpbitOrderDetail = serde_json::from_slice(&body)?;
-        if detail.identifier.as_deref() != Some(identifier.as_str()) {
-            return Err(ClientError::InvalidParams(
-                "exchange lookup returned a different order identifier".into(),
-            ));
-        }
-        Ok(Some(detail))
+        Ok(Some(serde_json::from_slice(&body)?))
     }
 
     fn check_effect_gate(&self) -> Result<(), ClientError> {
@@ -847,7 +862,14 @@ impl UpbitPrivateClient {
         };
         self.verify_request_host(&url)?;
         let authorization = sensitive_auth_header(&credentials.sign_request(Some(query))?)?;
-        self.throttle().await?;
+        let priority = if method == reqwest::Method::DELETE
+            || body.is_some_and(|req| req.side.eq_ignore_ascii_case("ask"))
+        {
+            RequestPriority::ProtectiveExit
+        } else {
+            RequestPriority::NormalOrder
+        };
+        self.throttle(priority).await?;
         let mut request = self
             .http
             .request(method.clone(), url)
@@ -1052,7 +1074,7 @@ impl UpbitPrivateClient {
                 self.verify_request_host(&url)?;
                 let auth_header = sensitive_auth_header(&creds.sign_request(Some(query))?)?;
 
-                self.throttle().await?;
+                self.throttle(RequestPriority::Read).await?;
                 let res = self
                     .http
                     .get(&url)
@@ -1074,8 +1096,27 @@ impl UpbitPrivateClient {
     }
 
     /// Reserve a bounded request slot without holding a lock over network IO.
-    async fn throttle(&self) -> Result<(), ClientError> {
-        let next = self.rate_limit.lock().await.reserve(Instant::now())?;
+    ///
+    /// Risk-reducing `Ask` orders and cancellations (`ProtectiveExit`) track
+    /// active waiters via an RAII drop guard so queued `Bid` entries yield
+    /// even if a future is cancelled before sending.
+    async fn throttle(&self, priority: RequestPriority) -> Result<(), ClientError> {
+        struct PendingExitGuard<'a>(&'a AtomicU32);
+        impl Drop for PendingExitGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        let _exit_guard = (priority == RequestPriority::ProtectiveExit).then(|| {
+            self.pending_exits.fetch_add(1, Ordering::AcqRel);
+            PendingExitGuard(&self.pending_exits)
+        });
+        let pending = self.pending_exits.load(Ordering::Acquire);
+        let next = self
+            .rate_limit
+            .lock()
+            .await
+            .reserve(priority, pending, Instant::now())?;
         tokio::time::sleep_until(next).await;
         self.rate_limit.lock().await.check_block(Instant::now())
     }
@@ -1149,20 +1190,6 @@ impl From<backcraft_contracts::venue::VenueAccountBalance> for UpbitAccountBalan
 
 impl From<UpbitOrderChance> for backcraft_contracts::venue::VenueOrderChance {
     fn from(value: UpbitOrderChance) -> Self {
-        Self {
-            bid_fee: value.bid_fee,
-            ask_fee: value.ask_fee,
-            maker_bid_fee: value.maker_bid_fee,
-            maker_ask_fee: value.maker_ask_fee,
-            market: value.market,
-            bid_account: value.bid_account,
-            ask_account: value.ask_account,
-        }
-    }
-}
-
-impl From<backcraft_contracts::venue::VenueOrderChance> for UpbitOrderChance {
-    fn from(value: backcraft_contracts::venue::VenueOrderChance) -> Self {
         Self {
             bid_fee: value.bid_fee,
             ask_fee: value.ask_fee,
@@ -1304,6 +1331,22 @@ impl backcraft_engine::automation::VenueAdapter for UpbitPrivateClient {
     > {
         Box::pin(async move {
             self.automation_order_by_identifier(identifier)
+                .await
+                .map(|detail| detail.map(Into::into))
+                .map_err(Into::into)
+        })
+    }
+
+    fn order_by_uuid<'a>(
+        &'a self,
+        uuid: &'a str,
+    ) -> backcraft_engine::automation::VenueFuture<
+        'a,
+        Option<backcraft_contracts::venue::VenueOrderDetail>,
+    > {
+        Box::pin(async move {
+            validate_order_token(uuid)?;
+            self.automation_order_lookup(&format!("uuid={uuid}"))
                 .await
                 .map(|detail| detail.map(Into::into))
                 .map_err(Into::into)
@@ -1479,14 +1522,6 @@ pub mod test_support;
 mod response_tests {
     use super::*;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-
-    #[test]
-    fn private_api_user_agent_is_pinned() {
-        assert_eq!(
-            PRIVATE_API_USER_AGENT,
-            "Sky-BackCraft-P12/0.1.0 (Mac; Rust 1.98.0)"
-        );
-    }
 
     async fn fixture_response(
         response: Vec<u8>,

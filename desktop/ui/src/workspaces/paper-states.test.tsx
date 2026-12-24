@@ -39,8 +39,9 @@ function renderRecovery(cause: PaperSessionView['recovery_cause']) {
     requests.push(`${init?.method ?? 'GET'} ${String(url)}`);
     if (String(url).endsWith('/desktop/ui/paper-overview')) {
       return json({
-        sessions: [{ session, market_views: [], strategy_name: '모의 전략', state_label_ko: '대기' }],
-        active_count: 1, stopped_count: 0, ws_banner: { headline_ko: '연결 대기', tone: 'muted' },
+        sessions: [{ session, market_views: [], strategy_name: '모의 전략', rules_summary: '' }],
+        active_count: 1, stopped_count: 0, recent_reconnects: [],
+        ws_banner: { state: 'IDLE', is_recovering: false, events_last_60s: 0, last_received_at_utc: null, recovery_pages_scanned: null, recovery_page_limit: null },
       });
     }
     return json({}, 404);
@@ -48,15 +49,17 @@ function renderRecovery(cause: PaperSessionView['recovery_cause']) {
   return requests;
 }
 
-describe('Paper session recovery is read only', () => {
+describe('Paper session recovery', () => {
   it.each([
-    ['FEED_GAP', /지난 구간에 모의 주문을 만들지 않습니다/],
-    ['PROVIDER_GAP', /직접 재개할 수 없습니다/],
-    [null, /직접 재개할 수 없습니다/],
-  ] as const)('explains %s and offers no session control', async (cause, hint) => {
+    ['FEED_GAP', /지난 구간에 모의 주문을 만들지 않습니다/, true],
+    ['PROVIDER_GAP', /직접 재개할 수 없습니다/, false],
+    [null, /직접 재개할 수 없습니다/, false],
+  ] as const)('explains %s and offers resume only where the server takes it', async (cause, hint, resumable) => {
     const requests = renderRecovery(cause);
     expect(await screen.findByText(hint)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /재개|종료|일시정지|세션 관리|세션 목록 정리/ })).not.toBeInTheDocument();
+    const resume = screen.getByRole<HTMLButtonElement>('button', { name: '세션 재개…' });
+    expect(resume.disabled).toBe(!resumable);
+    expect(screen.getByRole('button', { name: '세션 종료…' })).toBeEnabled();
     await waitFor(() => expect(requests.some((r) => r.includes('/desktop/ui/session-chart'))).toBe(true));
     expect(requests.filter((r) => r.startsWith('POST') && !r.includes('/desktop/ui/'))).toEqual([]);
   });
@@ -66,9 +69,10 @@ describe('Paper session chart', () => {
   const overview = {
     sessions: [{
       session: { session_id: 'paper-1', sequence: 1, state: 'STOPPED', mode: 'SIMULATED', policy_ref: { policy_id: 'p', revision_id: 'v1' }, started_at: '2026-12-12T01:00:00Z', markets: [], last_evaluated_at: null },
-      market_views: [], strategy_name: '모의 전략', state_label_ko: '종료',
+      market_views: [], strategy_name: '모의 전략', rules_summary: '',
     }],
-    active_count: 0, stopped_count: 1, ws_banner: { headline_ko: '연결 대기', tone: 'muted' },
+    active_count: 0, stopped_count: 1, recent_reconnects: [],
+    ws_banner: { state: 'IDLE', is_recovering: false, events_last_60s: 0, last_received_at_utc: null, recovery_pages_scanned: null, recovery_page_limit: null },
   };
   const chartBody = { kind: 'PAPER', session_id: 'paper-1', market: 'KRW-BTC', interval: 'MIN_1', candles: [], markers: [], candles_note_ko: '이 세션의 캔들 기록이 없습니다.', as_of_utc: '2026-12-12T02:00:00Z' };
 
@@ -94,13 +98,16 @@ describe('Paper session handed over from 홈', () => {
     const charted: string[] = [];
     const session = (id: string) => ({
       session: { session_id: id, sequence: 1, state: 'STOPPED', mode: 'SIMULATED', policy_ref: { policy_id: 'p', revision_id: 'v1' }, started_at: '2026-12-12T01:00:00Z', markets: [], last_evaluated_at: null },
-      market_views: [], strategy_name: '모의 전략', state_label_ko: '종료',
+      market_views: [], strategy_name: '모의 전략', rules_summary: '',
     });
     const client = new McpDesktopClient({
       baseUrl: 'http://127.0.0.1:49999', token: 'a'.repeat(64),
       fetchFn: async (url, init) => {
         if (String(url).endsWith('/desktop/ui/paper-overview')) {
-          return json({ sessions: [session('paper-1'), session('paper-2')], active_count: 0, stopped_count: 2, ws_banner: { headline_ko: '연결 대기', tone: 'muted' } });
+          return json({
+            sessions: [session('paper-1'), session('paper-2')], active_count: 0, stopped_count: 2, recent_reconnects: [],
+            ws_banner: { state: 'IDLE', is_recovering: false, events_last_60s: 0, last_received_at_utc: null, recovery_pages_scanned: null, recovery_page_limit: null },
+          });
         }
         if (String(url).endsWith('/desktop/ui/session-chart')) {
           const id = (JSON.parse(String(init?.body)) as { session_id: string }).session_id;
@@ -145,6 +152,8 @@ describe('PaperArenaWorkspace read states', () => {
     const hang = new Promise<Response>(() => {});
     renderPaper(() => hang);
     expect(screen.getAllByRole('status', { name: /조회 중/ }).length).toBeGreaterThan(0);
+    // PAPER is always marked as simulated, never confusable with LIVE.
+    expect(screen.getByText(/VIRTUAL \/ SIMULATED · 실주문 없음/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '세션 목록 정리' })).not.toBeInTheDocument();
   });
 });
@@ -168,8 +177,10 @@ describe('StrategyBacktestWorkspace read states', () => {
     expect(screen.getByText(/백테스트 목록 · 불러오지 못했습니다/)).toBeInTheDocument();
     expect(screen.queryByText(/등록된 전략이 없습니다/)).not.toBeInTheDocument();
     expect(screen.queryByText(/완료된 백테스트 결과가 아직 없습니다/)).not.toBeInTheDocument();
-    // Counts are unknown, not zero.
-    expect(screen.queryByText('0건')).not.toBeInTheDocument();
+    // Counts are unknown, not zero: the header claims neither 0건 nor 기록 없음.
+    expect(screen.queryByText(/0건/)).not.toBeInTheDocument();
+    expect(screen.queryByText('백테스트 기록 없음')).not.toBeInTheDocument();
+    expect(screen.getByText('백테스트 건수 확인 못 함')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '재조회' }).length).toBe(2);
   });
 });
@@ -186,12 +197,10 @@ describe('SettingsWorkspace read states and confirmations', () => {
     );
   }
 
-  it('a failed OAuth read says so with retry and never calls the registry clean', async () => {
+  it('a failed datasets read says so with retry and never claims counts are zero', async () => {
     renderSystem(async () => json({ error: 'sqlite busy' }, 500));
-    await waitFor(() => expect(screen.getByText(/OAuth 클라이언트 목록 · 불러오지 못했습니다/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/데이터셋 목록 · 불러오지 못했습니다/)).toBeInTheDocument());
     expect(screen.queryByText(/깨끗함/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/등록된 OAuth 클라이언트가 없습니다/)).not.toBeInTheDocument();
-    expect(screen.getByText(/데이터셋 목록 · 불러오지 못했습니다/)).toBeInTheDocument();
     // Counts are unknown, not zero.
     expect(screen.getByText('전체 — · 미참조 —')).toBeInTheDocument();
     expect(screen.getByText(/정기 수집 스케줄 \(—\)/)).toBeInTheDocument();
@@ -201,7 +210,7 @@ describe('SettingsWorkspace read states and confirmations', () => {
     const writes: string[] = [];
     renderSystem(async (input, init) => {
       const url = String(input);
-      if (init?.method === 'POST' && /storage-prune|oauth|resource-delete/.test(url)) writes.push(url);
+      if (init?.method === 'POST' && /storage-prune|resource-delete/.test(url)) writes.push(url);
       return json({ error: 'unavailable' }, 500);
     });
     fireEvent.click(screen.getByRole('button', { name: /SQLite 일괄 정리/ }));
@@ -211,25 +220,6 @@ describe('SettingsWorkspace read states and confirmations', () => {
     expect(within(dialog).getByText(/개수를 확인하지 못했습니다|—/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: '취소' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: '전체 회수 · 목록 비우기' }));
-    expect(within(screen.getByRole('dialog')).getByText('모든 OAuth 토큰 회수와 클라이언트 목록 비우기')).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '취소' }));
     expect(writes).toEqual([]);
-  });
-
-  it('offers an anchor navigation to each panel', () => {
-    renderSystem(async () => json({}, 500));
-    const nav = screen.getByRole('navigation', { name: '이 화면의 구역' });
-    expect(within(nav).getAllByRole('button').map((b) => b.textContent)).toEqual([
-      '업비트 키',
-      '데이터 루트',
-      'AI 연결',
-      '로컬 서버',
-      '저장소 · 백업',
-      '수집 · 스케줄',
-      '정리',
-    ]);
-    expect(document.getElementById('sys-oauth')).not.toBeNull();
   });
 });

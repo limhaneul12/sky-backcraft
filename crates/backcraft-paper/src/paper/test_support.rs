@@ -140,13 +140,19 @@ pub fn mtf_rules_revision() -> FrozenPolicyRevision {
                 indicators: vec![
                     PolicyIndicator {
                         id: "h1_fast".into(),
-                        indicator: PolicyIndicatorKind::Ema { window: 2 },
+                        indicator: PolicyIndicatorKind::Ema {
+                            window: 2,
+                            series: backcraft_contracts::PolicySeries::Close,
+                        },
                         source_interval: Some(CandleInterval::H1),
                         source_market: None,
                     },
                     PolicyIndicator {
                         id: "h1_slow".into(),
-                        indicator: PolicyIndicatorKind::Ema { window: 3 },
+                        indicator: PolicyIndicatorKind::Ema {
+                            window: 3,
+                            series: backcraft_contracts::PolicySeries::Close,
+                        },
                         source_interval: Some(CandleInterval::H1),
                         source_market: None,
                     },
@@ -179,7 +185,7 @@ pub fn mtf_rules_revision() -> FrozenPolicyRevision {
         },
         revision_number: 1,
         parent_revision_id: None,
-        family: StrategyKind::S1,
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
         definition,
     }
@@ -235,7 +241,7 @@ pub fn rules_revision_with_indicators(
         },
         revision_number: 1,
         parent_revision_id: None,
-        family: StrategyKind::S1,
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
         definition,
     }
@@ -263,6 +269,7 @@ pub fn paper_start_write_for_interval(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: MarketId::parse_upbit(market)?,
             initial_cash: QuoteAmount::new(dec("1000000"))?,
@@ -394,15 +401,16 @@ pub fn btc_regime_filter_revision() -> FrozenPolicyRevision {
             source_ref_indicator("xrp_close", PolicyIndicatorKind::Close, None, None),
             source_ref_indicator(
                 "btc_h1_sma2",
-                PolicyIndicatorKind::Sma { window: 2 },
+                PolicyIndicatorKind::Sma {
+                    window: 2,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 Some(CandleInterval::H1),
                 Some("KRW-BTC"),
             ),
         ],
     );
-    let PolicyProgram::Rules { program } = &mut revision.definition.program else {
-        unreachable!("cross-market fixture has a rules program");
-    };
+    let PolicyProgram::Rules { program } = &mut revision.definition.program;
     program.rules = vec![PolicyRule {
         id: "btc_regime_long".into(),
         condition: BoolExpr::Compare {

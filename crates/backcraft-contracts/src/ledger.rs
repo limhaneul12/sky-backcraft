@@ -2,9 +2,9 @@
 
 use super::{
     ArtifactId, AssetQuantity, AttemptId, BasisPoints, ContentHash, DatasetSnapshot, EpisodeId,
-    EvidenceDecisionEffect, EvidenceSnapshot, FillId, JobId, MarketDataOrigin, MarketId, ModelId,
-    ModelStatus, ObservationId, OrderId, PriceKrw, QuoteAmount, ResolvedPlan, RuleSnapshotId,
-    RunId, SignalId, SignedAmount, StrategyBinding, StrategyKind, UtcTimestamp, Weight,
+    FillId, JobId, MarketDataOrigin, MarketId, ModelId, ModelStatus, ObservationId, OrderId,
+    PriceKrw, QuoteAmount, ResolvedPlan, RuleSnapshotId, RunId, SignalId, SignedAmount,
+    StrategyBinding, StrategyKind, UtcTimestamp, Weight,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,8 +36,6 @@ pub enum ReasonCode {
     TrendInvalidated,
     RsiRecovery,
     HoldingTimeout,
-    EvidenceUnavailable,
-    EvidenceOverlay,
     RebalanceBand,
     NoAction,
     CapitalBlocked,
@@ -98,7 +96,6 @@ pub enum SignalOutcome {
     NoAction,
     CapitalBlocked,
     RuleBlocked,
-    EvidenceUnavailable,
     OrderUnfilled,
     SignalExpired,
 }
@@ -132,7 +129,6 @@ pub struct SignalRecord {
     pub intended_side: Option<Side>,
     pub reasons: Vec<ReasonCode>,
     pub indicators: IndicatorSnapshot,
-    pub evidence_effect: Option<EvidenceDecisionEffect>,
     pub outcome: SignalOutcome,
 }
 
@@ -360,7 +356,6 @@ pub struct RunBundle {
     pub manifest: RunManifest,
     pub plan: ResolvedPlan,
     pub datasets: Vec<DatasetSnapshot>,
-    pub evidence: Option<EvidenceSnapshot>,
     pub models: Vec<ModelLedger>,
     pub semantic_digest: ContentHash,
 }

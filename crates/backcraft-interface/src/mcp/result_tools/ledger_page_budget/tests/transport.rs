@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 fn inflate_first_model_signals(bundle: &mut RunBundle) {
     for signal in &mut bundle.models[0].signals {
         signal.decision_trace = Some(vec![PolicyConditionTrace {
-            scope: PolicyConditionScope::BuiltinStrategy {
-                strategy: signal.strategy,
+            scope: PolicyConditionScope::RuleCondition {
+                rule_id: "entry".into(),
             },
             ast_path: "x".repeat(MAX_RESPONSE_BYTES / 2 + 1_024),
             role: PolicyConditionRole::Unspecified,

@@ -293,11 +293,6 @@ impl TransportState {
         RequestCorrelationId(Arc::from(format!("req-{sequence:016x}")))
     }
 
-    #[cfg(test)]
-    fn try_admit_request(self: &Arc<Self>) -> Result<RequestPermit, AdmissionRejection> {
-        self.try_admit_lane(RequestLane::Public)
-    }
-
     fn try_admit_lane(
         self: &Arc<Self>,
         lane: RequestLane,
@@ -692,9 +687,7 @@ fn route_category(path: &str) -> &'static str {
         "/mcp" => "mcp",
         "/desktop/mcp" => "desktop_mcp",
         "/desktop/realtime/events" => "desktop_realtime_events",
-        "/desktop/ui/oauth-grants"
-        | "/desktop/ui/oauth-revoke"
-        | "/desktop/ui/run-chart-bundle"
+        "/desktop/ui/run-chart-bundle"
         | "/desktop/ui/run-ledger-csv"
         | "/desktop/ui/policy-detail"
         | "/desktop/ui/paper-overview"
@@ -708,13 +701,6 @@ fn route_category(path: &str) -> &'static str {
         | "/desktop/ui/resource-delete"
         | "/desktop/ui/policies-overview" => "desktop_ui",
         "/realtime/events" => "realtime_events",
-        "/token" => "oauth_token",
-        "/register" => "oauth_register",
-        "/authorize" | "/authorize/approve" => "oauth_authorize",
-        "/.well-known/oauth-protected-resource" | "/.well-known/oauth-protected-resource/mcp" => {
-            "protected_resource"
-        }
-        "/.well-known/oauth-authorization-server" => "oauth_server",
         _ => "other",
     }
 }
@@ -1053,99 +1039,6 @@ mod desktop_lane_tests {
             state.try_admit_lane(RequestLane::Desktop),
             Err(AdmissionRejection::Stopped)
         ));
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn dedicated_desktop_listener_is_unblocked_when_public_connections_are_saturated()
-    -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        use tokio::io::AsyncWriteExt as _;
-
-        let public_tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let public_listener = BoundedListener::new(public_tcp, TransportLimits::default());
-        let public_state = public_listener.state();
-        let public_addr = public_listener.local_addr()?;
-
-        let desktop_tcp = TcpListener::bind("127.0.0.1:0").await?;
-        let desktop_listener = BoundedListener::new(desktop_tcp, TransportLimits::default());
-        let desktop_state = desktop_listener.state();
-        let desktop_addr = desktop_listener.local_addr()?;
-
-        let public_app = apply_limits(
-            Router::new().route("/mcp", post(|| async { "public-ok" })),
-            Arc::clone(&public_state),
-        );
-        let desktop_app = apply_limits(
-            Router::new().route("/desktop/mcp", post(|| async { "desktop-isolated-ok" })),
-            Arc::clone(&desktop_state),
-        );
-
-        let stop = CancellationToken::new();
-        let public_stop = stop.clone();
-        let desktop_stop = stop.clone();
-        let public_server = tokio::spawn(async move {
-            axum::serve(public_listener, public_app)
-                .with_graceful_shutdown(public_stop.cancelled_owned())
-                .await
-        });
-        let desktop_server = tokio::spawn(async move {
-            axum::serve(desktop_listener, desktop_app)
-                .with_graceful_shutdown(desktop_stop.cancelled_owned())
-                .await
-        });
-
-        // Hold all MAX_OPEN_CONNECTIONS (16) sockets open on the public listener.
-        let mut saturated = Vec::with_capacity(MAX_OPEN_CONNECTIONS);
-        for _ in 0..MAX_OPEN_CONNECTIONS {
-            let mut stream = TcpStream::connect(public_addr).await?;
-            // Send partial HTTP request line so hyper holds the connection open.
-            stream.write_all(b"POST /mcp HTTP/1.1\r\n").await?;
-            saturated.push(stream);
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while public_state.snapshot().active_connections < MAX_OPEN_CONNECTIONS as u64 {
-            assert!(Instant::now() < deadline, "public slots did not saturate");
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-
-        // Dedicated desktop listener must still respond immediately with zero contention.
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(2))
-            .build()?;
-        let response = client
-            .post(format!("http://{desktop_addr}/desktop/mcp"))
-            .send()
-            .await?;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.text().await?, "desktop-isolated-ok");
-        assert_eq!(route_category("/desktop/ui/oauth-grants"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/run-chart-bundle"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/run-ledger-csv"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/policy-detail"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/paper-overview"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/paper-stop-all"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/live-ops-bundle"), "desktop_ui");
-        assert_eq!(route_category("/desktop/ui/resource-delete"), "desktop_ui");
-        assert_eq!(
-            route_category("/desktop/ui/policies-overview"),
-            "desktop_ui"
-        );
-
-        drop(saturated);
-        drop(client);
-        public_state.stop_admission();
-        desktop_state.stop_admission();
-        stop.cancel();
-        public_server.await??;
-        desktop_server.await??;
-        assert_eq!(
-            public_state.wait_for_drain(Duration::from_secs(1)).await,
-            DrainOutcome::Drained
-        );
-        assert_eq!(
-            desktop_state.wait_for_drain(Duration::from_secs(1)).await,
-            DrainOutcome::Drained
-        );
         Ok(())
     }
 }

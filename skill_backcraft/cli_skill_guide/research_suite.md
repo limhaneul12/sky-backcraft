@@ -21,8 +21,8 @@ Side effect: write (`create`, `pause`, `resume`); `plan` is a read-only admissio
 
 `request` is `{request_id, template, design, cost_sweep}`:
 
-- `template`: a v3 `ExperimentSpec` (`schema_version:"3.0"`, `strategies:[]`, the candidates in
-  `policy_selections`, `pit_policy:"STRICT_PIT"`, `causal_execution:"DECLARED_POLICY_WARMUP"`). See
+- `template`: a v3 `ExperimentSpec` (`schema_version:"3.0"`, the candidates in
+  `policy_selections`, `causal_execution:"DECLARED_POLICY_WARMUP"`). See
   [`plan_backtest`](plan_backtest.md). `policy_write` `sweep` returns a ready candidate list.
 - `design`: `{"kind":"batch"}` or
   `{"kind":"walk_forward","selection_bars":N,"evaluation_bars":N,"step_bars":N,"embargo_bars":N}`, in

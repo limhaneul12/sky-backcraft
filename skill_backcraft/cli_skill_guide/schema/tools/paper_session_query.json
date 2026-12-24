@@ -57,13 +57,6 @@
           "const": "list",
           "type": "string"
         },
-        "after_session_id": {
-          "description": "Deprecated: `cursor.session_id`; send one of them, not both.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "cursor": {
           "anyOf": [
             {
@@ -110,15 +103,6 @@
           "const": "events",
           "type": "string"
         },
-        "after_sequence": {
-          "description": "Deprecated: `cursor.sequence`; send one of them, not both.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
-        },
         "cursor": {
           "anyOf": [
             {
@@ -153,15 +137,6 @@
         "action": {
           "const": "review_events",
           "type": "string"
-        },
-        "after_sequence": {
-          "description": "Deprecated: `cursor.sequence`; send one of them, not both.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "as_of_sequence": {
           "description": "The fixed prefix; defaults to `cursor.as_of_sequence` so `next_cursor` alone\ncontinues the same view. Pages are cut at 128 KiB, so fewer than `limit`\nitems with a `next_cursor` is normal.",
@@ -244,22 +219,6 @@
           "const": "request",
           "type": "string"
         }
-      ]
-    },
-    "after_sequence": {
-      "description": "Deprecated: `cursor.sequence`; send one of them, not both.",
-      "format": "uint64",
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
-      ]
-    },
-    "after_session_id": {
-      "description": "Deprecated: `cursor.session_id`; send one of them, not both.",
-      "type": [
-        "string",
-        "null"
       ]
     },
     "as_of_sequence": {

@@ -21,15 +21,11 @@ function settings(runtime: Partial<RuntimeStatusDto>, desktop = true) {
     desktopBaseUrl: '',
     desktopToken: '',
     publicPort: 8130,
-    domain: 'local.example',
-    authMode: 'none',
     tradingMcpEnabled: false,
     balancePrivacyMasked: true,
     runtime: {
       state: 'stopped',
-      dataRoot: '/fixture/public-research',
-      tunnelRunning: false,
-      oauthOwnerCodeAvailable: false,
+      dataRoot: '/fixture/research',
       ...runtime,
     },
   };
@@ -48,9 +44,9 @@ describe('업비트 API 키 관리', () => {
     const bootstrap = settings({ upbitCredentialState: 'missing' });
     const group = await screen.findByRole('group', { name: '업비트 API 키 관리' });
     expect(group.querySelector('input, textarea')).toBeNull();
-    expect(group).toHaveTextContent('OAuth');
-    const domain = await screen.findByDisplayValue('local.example');
-    fireEvent.change(domain, { target: { value: 'draft.example' } });
+    expect(group).toHaveTextContent('등록한 키는 서버를 시작할 때 사용합니다.');
+    const portInput = await screen.findByDisplayValue('8130');
+    fireEvent.change(portInput, { target: { value: '8145' } });
     invoke.mockImplementation(async (_: string, args: { action: string }) => {
       bootstrap.runtime = {
         ...bootstrap.runtime,
@@ -62,7 +58,7 @@ describe('업비트 API 키 관리', () => {
     await within(group).findByText('macOS 키체인에 저장됨');
     expect(screen.getByText('실계좌 조회 미확인')).toBeInTheDocument();
     expect(group).toHaveTextContent('이 Mac에서 삭제해도');
-    expect(domain).toHaveValue('draft.example');
+    expect(portInput).toHaveValue(8145);
     const replace = within(group).getByRole('button', { name: 'API 키 교체' });
     await waitFor(() => expect(replace).toBeEnabled());
     fireEvent.click(replace);
@@ -115,7 +111,7 @@ describe('업비트 API 키 관리', () => {
 
   it('does not expose native actions outside Tauri even if the bootstrap reports a stored key', async () => {
     settings({ upbitCredentialState: 'stored' }, false);
-    await screen.findByText(/CLI는 이 데이터 루트를 자동으로 찾습니다/);
+    await screen.findByText(/backcraft CLI와 mcp-stdio가 이 경로를 자동으로 사용합니다/);
     expect(screen.queryByRole('group', { name: '업비트 API 키 관리' })).toBeNull();
   });
 });

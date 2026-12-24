@@ -80,7 +80,10 @@ fn sma_request(dataset: &DatasetSnapshot) -> (PlanRequest, FrozenPolicyRevision)
                     },
                     PolicyIndicator {
                         id: "sma24".into(),
-                        indicator: PolicyIndicatorKind::Sma { window: 24 },
+                        indicator: PolicyIndicatorKind::Sma {
+                            window: 24,
+                            series: backcraft_contracts::PolicySeries::Close,
+                        },
                         source_interval: None,
                         source_market: None,
                     },
@@ -115,7 +118,7 @@ fn sma_request(dataset: &DatasetSnapshot) -> (PlanRequest, FrozenPolicyRevision)
         revision_number: 1,
         parent_revision_id: None,
         family: StrategyKind::Other,
-        origin: PolicyOrigin::Builtin,
+        origin: PolicyOrigin::User,
         definition,
     };
     let (base, _, _, _, _) = buy_and_hold_fixture();
@@ -125,7 +128,6 @@ fn sma_request(dataset: &DatasetSnapshot) -> (PlanRequest, FrozenPolicyRevision)
     spec.range =
         UtcRange::new(time("2025-01-03T00:00:00Z"), time("2025-01-03T06:00:00Z")).expect("range");
     spec.market_rules.valid_range = spec.range;
-    spec.strategies.clear();
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
     spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
@@ -146,7 +148,6 @@ fn current_plan() -> (PlanRequest, ResolvedPlan) {
     let current = backcraft_research::planning::resolve_with_policies(
         &request.spec,
         std::slice::from_ref(&dataset),
-        None,
         &[frozen],
     )
     .expect("current plan");
@@ -183,8 +184,8 @@ fn replan_conflict(
     store
         .connection
         .execute(
-            "INSERT INTO plans(id,request_id,config_digest,input_digest,evidence_snapshot_id,\
-             original_request_json,resolved_plan_json) VALUES (?1,?2,?3,?4,NULL,?5,?6)",
+            "INSERT INTO plans(id,request_id,config_digest,input_digest,\
+             original_request_json,resolved_plan_json) VALUES (?1,?2,?3,?4,?5,?6)",
             params![
                 stored.id.as_str(),
                 request.request_id.as_str(),
@@ -227,67 +228,73 @@ fn replan_conflict(
 }
 
 #[test]
-fn a_stricter_current_verdict_says_a_run_of_the_stored_plan_fails_with_it() {
-    let (request, current) = current_plan();
-    let gap_reason = current.admissions[0].reasons[0].clone();
-    let error = replan_conflict(
-        "stale-plan-stricter",
-        &request,
-        &admitted(&current),
-        &current,
-    );
-    let message = error.to_string();
-    assert!(
-        message.contains("a run of the stored plan fails with the current reason"),
-        "{message}"
-    );
-    assert!(
-        message.contains("change range or dataset_ids to plan again"),
-        "{message}"
-    );
-    assert!(message.contains(&gap_reason), "{message}");
-    let hint = error.actionable_hint();
-    let requested = hint.requested.expect("current verdict");
-    assert!(requested.contains("BLOCKED_DATA"), "{requested}");
-    assert!(requested.contains(&gap_reason), "{requested}");
-}
-
-#[test]
-fn a_looser_current_verdict_does_not_claim_the_stored_plan_fails() {
+fn the_conflict_names_how_the_stored_plan_differs_and_the_remedy_that_fits() {
     let (request, blocked) = current_plan();
-    let current = admitted(&blocked);
-    let error = replan_conflict("stale-plan-looser", &request, &blocked, &current);
-    let message = error.to_string();
-    assert!(!message.contains("fails"), "{message}");
-    assert!(
-        message.contains("blocks less than the stored plan"),
-        "{message}"
-    );
-    assert!(
-        message.contains("change range or dataset_ids to get a plan with the current verdict"),
-        "{message}"
-    );
-    assert_eq!(
-        error.actionable_hint().requested.as_deref(),
-        Some("all 1 model(s) ELIGIBLE")
-    );
-}
-
-#[test]
-fn a_difference_outside_the_verdict_says_the_stored_plan_runs_as_stored() {
-    let (request, current) = current_plan();
-    let mut stored = current.clone();
-    stored.estimated_events += 1;
-    stored.warnings.push("an earlier planner's note".into());
-    let error = replan_conflict("stale-plan-details", &request, &stored, &current);
-    let message = error.to_string();
-    assert!(!message.contains("fails"), "{message}");
-    assert!(
-        message.contains("only non-blocking details (warnings or estimates) differ"),
-        "{message}"
-    );
-    assert!(
-        message.contains("run the stored plan by plan_id"),
-        "{message}"
-    );
+    let gap_reason = blocked.admissions[0].reasons[0].clone();
+    let mut details = blocked.clone();
+    details.estimated_events += 1;
+    details.warnings.push("an earlier planner's note".into());
+    // (label, stored, current, phrases the message carries, phrases the requested verdict
+    // carries, the whole requested verdict where it is fixed)
+    let cases = [
+        (
+            "stale-plan-stricter",
+            admitted(&blocked),
+            blocked.clone(),
+            vec![
+                "a run of the stored plan fails with the current reason",
+                "change range or dataset_ids to plan again",
+                gap_reason.as_str(),
+            ],
+            vec!["BLOCKED_DATA", gap_reason.as_str()],
+            None,
+        ),
+        (
+            "stale-plan-looser",
+            blocked.clone(),
+            admitted(&blocked),
+            vec![
+                "blocks less than the stored plan",
+                "change range or dataset_ids to get a plan with the current verdict",
+            ],
+            Vec::new(),
+            Some("all 1 model(s) ELIGIBLE"),
+        ),
+        (
+            "stale-plan-details",
+            details,
+            blocked.clone(),
+            vec![
+                "only non-blocking details (warnings or estimates) differ",
+                "run the stored plan by plan_id",
+            ],
+            Vec::new(),
+            None,
+        ),
+    ];
+    for (label, stored, current, says, requests, requested_exactly) in cases {
+        let error = replan_conflict(label, &request, &stored, &current);
+        let message = error.to_string();
+        // Only a stricter current verdict may claim the stored plan fails.
+        assert_eq!(
+            message.contains("fails"),
+            label == "stale-plan-stricter",
+            "{label}: {message}"
+        );
+        for phrase in says {
+            assert!(message.contains(phrase), "{label}: {message}");
+        }
+        let requested = error.actionable_hint().requested;
+        for phrase in requests {
+            assert!(
+                requested
+                    .as_deref()
+                    .is_some_and(|verdict| verdict.contains(phrase)),
+                "{label}: {requested:?}"
+            );
+        }
+        if let Some(exact) = requested_exactly {
+            assert_eq!(requested.as_deref(), Some(exact), "{label}");
+        }
+    }
 }

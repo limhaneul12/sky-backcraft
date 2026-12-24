@@ -230,28 +230,24 @@ fn unparsable_arguments_name_the_field_and_the_schema_command() -> TestResult {
 }
 
 #[test]
-fn cursor_with_its_legacy_input_is_refused() -> TestResult {
+fn retired_legacy_paging_inputs_are_refused_as_unknown_fields() -> TestResult {
     with_fixture(|peer, sessions| async move {
         let paper = json!({"family": "paper", "session_id": sessions.paper});
         let period = json!({"start": "2026-01-01T00:00:00Z", "end": "2026-02-01T00:00:00Z"});
-        // One tool per family; every refusal is `invalid_params` with the standard
-        // hint, raised at the boundary before any database call.
         for (tool, arguments, legacy) in [
             (
                 "paper_session_query",
-                json!({"action": "events", "session_id": sessions.paper,
-                    "cursor": {"sequence": 1}, "after_sequence": 1}),
+                json!({"action": "events", "session_id": sessions.paper, "after_sequence": 1}),
                 "after_sequence",
             ),
             (
                 "automation_session_query",
-                json!({"action": "decisions", "session_id": sessions.automation,
-                    "cursor": 1, "offset": 1}),
+                json!({"action": "decisions", "session_id": sessions.automation, "offset": 1}),
                 "offset",
             ),
             (
                 "decision_analysis_query",
-                json!({"action": "decisions", "page": {"cursor": 1, "offset": 1},
+                json!({"action": "decisions", "page": {"offset": 1},
                     "selection": {
                         "population": {"source": paper, "period": period},
                         "fence": {"family": "paper", "as_of_sequence": 1}}}),
@@ -259,50 +255,44 @@ fn cursor_with_its_legacy_input_is_refused() -> TestResult {
             ),
             (
                 "dataset_query",
-                json!({"action": "list", "cursor": 1, "offset": 1}),
+                json!({"action": "list", "offset": 1}),
                 "offset",
             ),
             (
                 "portfolio_backtest",
-                json!({"action": "list", "cursor": 1, "offset": 1}),
+                json!({"action": "list", "offset": 1}),
                 "offset",
             ),
             (
                 "policy_query",
-                json!({"action": "list", "cursor": "policy-a", "after_policy_id": "policy-b"}),
+                json!({"action": "list", "after_policy_id": "policy-b"}),
                 "after_policy_id",
             ),
             (
                 "result_query",
-                json!({"action": "portfolio_equity", "run_id": "run-a",
-                    "cursor": 1, "offset": 1}),
+                json!({"action": "portfolio_equity", "run_id": "run-a", "offset": 1}),
                 "offset",
             ),
             (
                 "research_suite",
-                json!({"action": "list", "cursor": 1, "offset": 1}),
+                json!({"action": "list", "offset": 1}),
                 "offset",
             ),
             (
                 "collection_schedule",
-                json!({"action": "list", "cursor": 1, "offset": 1}),
+                json!({"action": "list", "offset": 1}),
                 "offset",
             ),
             (
                 "storage_maintenance",
                 json!({"action": "retention_candidates", "cutoff": "2026-01-01T00:00:00Z",
-                    "keep_recent": 1, "cursor": 1, "offset": 1}),
+                    "keep_recent": 1, "offset": 1}),
                 "offset",
             ),
         ] {
             let hint = protocol_hint(call(&peer, tool, arguments).await)?;
-            assert_eq!(hint["error_code"], "INVALID_CONFIG", "{tool}: {hint}");
-            assert_eq!(hint["offending_field"], "cursor", "{tool}: {hint}");
-            assert_eq!(
-                hint["requested"],
-                format!("cursor and {legacy}"),
-                "{tool}: {hint}"
-            );
+            assert_eq!(hint["error_code"], "CONTRACT_PARSE", "{tool}: {hint}");
+            assert_eq!(hint["offending_field"], legacy, "{tool}: {hint}");
         }
         Ok(())
     })

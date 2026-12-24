@@ -1,9 +1,12 @@
 use super::*;
+use backcraft_contracts::policy::{
+    BoolExpr, CompareOp, NumericExpr, PolicyIndicator, PolicyIndicatorKind, PolicyRule,
+    PolicySignalExpiry, PolicyTarget, RulesProgram,
+};
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, CandleRecord, CostPolicy, ExecutionPolicy, MarketId, ObservationId,
     PaperMarketRuleScenario, PolicyDefinition, PolicyOrigin, PolicyProgram, PolicyRevisionId,
-    PolicyRevisionRef, PriceKrw, QuoteAmount, StrategyKind, StrategySpec, TickBand, Weight,
-    observation_digest,
+    PolicyRevisionRef, PriceKrw, QuoteAmount, StrategyKind, TickBand, Weight, observation_digest,
 };
 
 fn time(value: &str) -> UtcTimestamp {
@@ -44,8 +47,32 @@ fn checkpoint(started_at: UtcTimestamp) -> Result<PaperMarketCheckpoint, LabErro
         schema_version: "1.0".into(),
         name: "shadow point-in-time fixture".into(),
         description: "SYNTHETIC_TEST_ONLY".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![PolicyIndicator {
+                    id: "close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: None,
+                    source_market: None,
+                }],
+                states: Vec::new(),
+                rules: vec![PolicyRule {
+                    id: "always_long".into(),
+                    condition: BoolExpr::Compare {
+                        comparison: CompareOp::Gt,
+                        left: NumericExpr::Indicator { id: "close".into() },
+                        right: NumericExpr::Constant { value: 0.0 },
+                    },
+                    target: PolicyTarget::Weight {
+                        value: NumericExpr::Constant { value: 1.0 },
+                    },
+                }],
+                fallback: PolicyTarget::Weight {
+                    value: NumericExpr::Constant { value: 0.0 },
+                },
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
         },
     };
     let policy = FrozenPolicyRevision {
@@ -56,7 +83,7 @@ fn checkpoint(started_at: UtcTimestamp) -> Result<PaperMarketCheckpoint, LabErro
         },
         revision_number: 1,
         parent_revision_id: None,
-        family: StrategyKind::BuyAndHold,
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
         definition,
     };

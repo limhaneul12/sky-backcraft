@@ -6,21 +6,33 @@ use std::time::{Duration, Instant};
 
 use crate::contracts::{
     DEFAULT_ORDERBOOK_MAX_AGE_SECONDS, LabError, MAX_ORDERBOOK_FUTURE_SKEW_SECONDS,
-    MarketCatalogQuery, MarketCatalogSnapshot, MarketDataOrigin, MarketId,
-    MarketMicrostructureQuery, MarketMicrostructureSnapshot, MicrostructureDataSource,
-    MicrostructureSourcePreference, OrderbookSnapshot, TradeTapeSummary, UpbitInstrumentRule,
-    UpbitKrwMarketEntry, UtcTimestamp, estimate_orderbook_execution,
+    MAX_SCREENER_ORDERBOOK_MARKETS, MarketCatalogQuery, MarketCatalogSnapshot, MarketDataOrigin,
+    MarketId, MarketMicrostructureQuery, MarketMicrostructureSnapshot, MarketScreenerEntry,
+    MarketScreenerQuery, MarketScreenerSnapshot, MarketScreenerSortBy, MicrostructureDataSource,
+    MicrostructureSourcePreference, OrderbookSnapshot, QuoteAmount, TradeTapeSummary,
+    UpbitInstrumentRule, UpbitKrwMarketEntry, UpbitTickerSnapshot, UtcTimestamp,
+    estimate_orderbook_execution,
 };
+use rust_decimal::Decimal;
 
 use super::JobService;
 
 const MARKET_CATALOG_CACHE_TTL: Duration = Duration::from_secs(60);
+const MARKET_TICKER_CACHE_TTL: Duration = Duration::from_secs(15);
 const INSTRUMENT_RULE_CACHE_TTL: Duration = Duration::from_secs(60);
 const MAX_INSTRUMENT_RULE_CACHE: usize = 256;
 
 #[derive(Clone)]
 pub(super) struct CachedMarketCatalog {
     entries: Vec<UpbitKrwMarketEntry>,
+    observed_at_utc: UtcTimestamp,
+    origin: MarketDataOrigin,
+    cached_at: Instant,
+}
+
+#[derive(Clone)]
+pub(super) struct CachedMarketTickers {
+    tickers: Vec<UpbitTickerSnapshot>,
     observed_at_utc: UtcTimestamp,
     origin: MarketDataOrigin,
     cached_at: Instant,
@@ -116,6 +128,24 @@ impl JobService {
             .as_ref()?
             .latest_ws_orderbook(market)
             .map(|book| (book, MicrostructureDataSource::RealtimeWebsocket))
+    }
+
+    /// Side-effect-free peek of the most recent cached realtime WebSocket trade
+    /// tick for `market` (checks test seeds first; never performs network I/O).
+    #[must_use]
+    pub fn peek_realtime_ws_trade(&self, market: &MarketId) -> Option<crate::contracts::TradeTick> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Ok(guard) = self.inner.seeded_trades.lock()
+            && let Some(tick) = guard.get(market).cloned()
+        {
+            return Some(tick);
+        }
+        self.inner
+            .public_market_feed
+            .as_ref()?
+            .recent_ws_trades(market, 1)
+            .into_iter()
+            .next()
     }
 
     /// Resolve an orderbook snapshot for `market` honoring the caller's source
@@ -309,9 +339,23 @@ impl JobService {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn clear_seeded_orderbooks_for_test(&self) {
+    #[cfg(test)]
+    pub(crate) fn clear_seeded_orderbooks_for_test(&self) {
         if let Ok(mut guard) = self.inner.seeded_orderbooks.lock() {
+            guard.clear();
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn seed_trade_for_test(&self, tick: crate::contracts::TradeTick) {
+        if let Ok(mut guard) = self.inner.seeded_trades.lock() {
+            guard.insert(tick.market.clone(), tick);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn clear_seeded_trades_for_test(&self) {
+        if let Ok(mut guard) = self.inner.seeded_trades.lock() {
             guard.clear();
         }
     }
@@ -550,6 +594,260 @@ impl JobService {
         Ok(resolved)
     }
 
+    fn build_screener_entries(
+        eligible_catalog: Vec<UpbitKrwMarketEntry>,
+        tickers: Vec<UpbitTickerSnapshot>,
+        min_acc_trade_price_24h_krw: Option<QuoteAmount>,
+    ) -> Result<Vec<MarketScreenerEntry>, LabError> {
+        let ticker_by_market: BTreeMap<MarketId, UpbitTickerSnapshot> = tickers
+            .into_iter()
+            .map(|snapshot| (snapshot.market.clone(), snapshot))
+            .collect();
+        let ten_thousand = Decimal::from(10_000);
+        let mut items = Vec::new();
+        for entry in eligible_catalog {
+            let Some(ticker) = ticker_by_market.get(&entry.market) else {
+                continue;
+            };
+            if let Some(min_turnover) = min_acc_trade_price_24h_krw
+                && ticker.acc_trade_price_24h_krw.get() < min_turnover.get()
+            {
+                continue;
+            }
+            let range_dec = ticker
+                .high_price_krw
+                .get()
+                .checked_sub(ticker.low_price_krw.get())
+                .and_then(|diff| diff.checked_mul(ten_thousand))
+                .and_then(|num| num.checked_div(ticker.low_price_krw.get()))
+                .ok_or_else(|| {
+                    LabError::AccountingInvariant("screener intraday_range_bps overflow".into())
+                })?;
+            let intraday_range_bps = QuoteAmount::new(range_dec.round_dp(4))?;
+            items.push(MarketScreenerEntry {
+                market: entry.market,
+                korean_name: entry.korean_name,
+                english_name: entry.english_name,
+                investment_warning: entry.investment_warning,
+                caution: entry.caution,
+                trade_price_krw: ticker.trade_price_krw,
+                signed_change_rate: ticker.signed_change_rate,
+                intraday_range_bps,
+                acc_trade_price_24h_krw: ticker.acc_trade_price_24h_krw,
+                acc_trade_volume_24h: ticker.acc_trade_volume_24h,
+                spread_bps: None,
+                best_bid_krw: None,
+                best_ask_krw: None,
+            });
+        }
+        Ok(items)
+    }
+
+    /// Query all listed Upbit `KRW-*` markets ranked by 24h quote turnover,
+    /// change rate, intraday volatility range, or optional top-of-book spread.
+    ///
+    /// # Errors
+    /// Rejects invalid query bounds and propagates REST, decode, or lock errors.
+    pub async fn query_market_screener(
+        &self,
+        query: &MarketScreenerQuery,
+    ) -> Result<MarketScreenerSnapshot, LabError> {
+        query.validate()?;
+        let (catalog, _, catalog_origin) = self.load_market_catalog().await?;
+        let eligible_catalog: Vec<UpbitKrwMarketEntry> = catalog
+            .into_iter()
+            .filter(|entry| {
+                query.include_caution || (!entry.investment_warning && !entry.caution.any_active())
+            })
+            .collect();
+        if eligible_catalog.is_empty() {
+            return Ok(MarketScreenerSnapshot {
+                observed_at_utc: UtcTimestamp::now(),
+                total_candidate_markets: 0,
+                returned_count: 0,
+                sort_by: query.sort_by,
+                items: Vec::new(),
+                origin: catalog_origin,
+            });
+        }
+        let all_markets: Vec<MarketId> = eligible_catalog
+            .iter()
+            .map(|entry| entry.market.clone())
+            .collect();
+        let (tickers, observed_at_utc, ticker_origin) =
+            self.load_market_tickers(&all_markets).await?;
+        let mut items = Self::build_screener_entries(
+            eligible_catalog,
+            tickers,
+            query.min_acc_trade_price_24h_krw,
+        )?;
+
+        let total_candidate_markets = u32::try_from(items.len()).map_err(|_| {
+            LabError::ResourceLimit("market screener candidate count exceeds u32".into())
+        })?;
+
+        if query.needs_orderbook_enrichment() && !items.is_empty() {
+            let pre_sort = match query.sort_by {
+                MarketScreenerSortBy::SpreadBpsAsc => MarketScreenerSortBy::AccTradePrice24hDesc,
+                other => other,
+            };
+            sort_screener_entries(&mut items, pre_sort);
+            items.truncate(MAX_SCREENER_ORDERBOOK_MARKETS);
+            let books = self.resolve_screener_orderbooks(&items).await?;
+            for item in &mut items {
+                if let Some(book) = books.get(&item.market) {
+                    item.spread_bps = Some(book.spread_bps);
+                    item.best_bid_krw = Some(book.best_bid_price);
+                    item.best_ask_krw = Some(book.best_ask_price);
+                }
+            }
+            if let Some(max_spread) = query.max_spread_bps {
+                items.retain(|item| {
+                    item.spread_bps
+                        .is_some_and(|spread| spread.get() <= max_spread.get())
+                });
+            }
+        }
+
+        sort_screener_entries(&mut items, query.sort_by);
+        let limit = usize::try_from(query.limit)
+            .map_err(|_| LabError::InvalidConfig("market screener limit out of range".into()))?;
+        items.truncate(limit);
+        let returned_count = u32::try_from(items.len()).map_err(|_| {
+            LabError::ResourceLimit("market screener returned count exceeds u32".into())
+        })?;
+        let origin = if catalog_origin == MarketDataOrigin::SyntheticTestOnly
+            || ticker_origin == MarketDataOrigin::SyntheticTestOnly
+        {
+            MarketDataOrigin::SyntheticTestOnly
+        } else {
+            MarketDataOrigin::ExchangeObserved
+        };
+        Ok(MarketScreenerSnapshot {
+            observed_at_utc,
+            total_candidate_markets,
+            returned_count,
+            sort_by: query.sort_by,
+            items,
+            origin,
+        })
+    }
+
+    fn read_fresh_market_tickers(
+        &self,
+    ) -> Result<Option<(Vec<UpbitTickerSnapshot>, UtcTimestamp, MarketDataOrigin)>, LabError> {
+        let now = Instant::now();
+        let cache = self
+            .inner
+            .market_ticker_cache
+            .lock()
+            .map_err(|_| LabError::Internal("market ticker cache lock poisoned".into()))?;
+        Ok(cache.as_ref().and_then(|cached| {
+            (now.saturating_duration_since(cached.cached_at) < MARKET_TICKER_CACHE_TTL).then(|| {
+                (
+                    cached.tickers.clone(),
+                    cached.observed_at_utc,
+                    cached.origin,
+                )
+            })
+        }))
+    }
+
+    async fn load_market_tickers(
+        &self,
+        markets: &[MarketId],
+    ) -> Result<(Vec<UpbitTickerSnapshot>, UtcTimestamp, MarketDataOrigin), LabError> {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            let seeded = self
+                .inner
+                .seeded_market_tickers
+                .lock()
+                .map_err(|_| LabError::Internal("seeded market tickers lock poisoned".into()))?
+                .clone();
+            if let Some((tickers, observed_at_utc)) = seeded {
+                return Ok((
+                    tickers,
+                    observed_at_utc,
+                    MarketDataOrigin::SyntheticTestOnly,
+                ));
+            }
+        }
+        if let Some(cached) = self.read_fresh_market_tickers()? {
+            let cached_codes: BTreeSet<String> = cached
+                .0
+                .iter()
+                .map(|snapshot| snapshot.market.code())
+                .collect();
+            if markets
+                .iter()
+                .all(|market| cached_codes.contains(&market.code()))
+            {
+                return Ok(cached);
+            }
+        }
+        let _refresh_guard = self.inner.market_ticker_refresh_gate.lock().await;
+        if let Some(cached) = self.read_fresh_market_tickers()? {
+            let cached_codes: BTreeSet<String> = cached
+                .0
+                .iter()
+                .map(|snapshot| snapshot.market.code())
+                .collect();
+            if markets
+                .iter()
+                .all(|market| cached_codes.contains(&market.code()))
+            {
+                return Ok(cached);
+            }
+        }
+        let (tickers, observed_at_utc) = self.inner.upbit.fetch_krw_tickers(markets).await?;
+        let origin = MarketDataOrigin::ExchangeObserved;
+        let cached = CachedMarketTickers {
+            tickers: tickers.clone(),
+            observed_at_utc,
+            origin,
+            cached_at: Instant::now(),
+        };
+        {
+            let mut cache = self
+                .inner
+                .market_ticker_cache
+                .lock()
+                .map_err(|_| LabError::Internal("market ticker cache lock poisoned".into()))?;
+            *cache = Some(cached);
+        }
+        Ok((tickers, observed_at_utc, origin))
+    }
+
+    async fn resolve_screener_orderbooks(
+        &self,
+        items: &[MarketScreenerEntry],
+    ) -> Result<BTreeMap<MarketId, OrderbookSnapshot>, LabError> {
+        let mut resolved = BTreeMap::new();
+        let mut missing = Vec::new();
+        let now = UtcTimestamp::now();
+        let max_age = i64::from(DEFAULT_ORDERBOOK_MAX_AGE_SECONDS);
+        for item in items {
+            if let Some((book, _)) = self.peek_realtime_orderbook(&item.market)
+                && is_ws_orderbook_fresh(&book, now, max_age)
+            {
+                resolved.insert(item.market.clone(), book);
+            } else {
+                missing.push(item.market.clone());
+            }
+        }
+        if !missing.is_empty() {
+            let fetched = self.inner.upbit.fetch_orderbooks(&missing).await?;
+            for book in fetched {
+                if let Some(feed) = &self.inner.public_market_feed {
+                    feed.record_rest_orderbook(book.clone());
+                }
+                resolved.insert(book.market.clone(), book);
+            }
+        }
+        Ok(resolved)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn seed_market_catalog_for_test(&self, mut entries: Vec<UpbitKrwMarketEntry>) {
         entries.sort_by_key(|entry| entry.market.code());
@@ -559,9 +857,10 @@ impl JobService {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn clear_seeded_market_catalog_for_test(&self) {
-        if let Ok(mut guard) = self.inner.seeded_market_catalog.lock() {
-            *guard = None;
+    pub fn seed_market_tickers_for_test(&self, mut tickers: Vec<UpbitTickerSnapshot>) {
+        tickers.sort_by_key(|ticker| ticker.market.code());
+        if let Ok(mut guard) = self.inner.seeded_market_tickers.lock() {
+            *guard = Some((tickers, UtcTimestamp::now()));
         }
     }
 
@@ -571,11 +870,34 @@ impl JobService {
             guard.insert(rule.market.clone(), rule);
         }
     }
+}
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn clear_seeded_instrument_rules_for_test(&self) {
-        if let Ok(mut guard) = self.inner.seeded_instrument_rules.lock() {
-            guard.clear();
-        }
-    }
+fn sort_screener_entries(items: &mut [MarketScreenerEntry], sort_by: MarketScreenerSortBy) {
+    items.sort_by(|left, right| {
+        let primary = match sort_by {
+            MarketScreenerSortBy::AccTradePrice24hDesc => right
+                .acc_trade_price_24h_krw
+                .get()
+                .cmp(&left.acc_trade_price_24h_krw.get()),
+            MarketScreenerSortBy::ChangeRateDesc => right
+                .signed_change_rate
+                .get()
+                .cmp(&left.signed_change_rate.get()),
+            MarketScreenerSortBy::ChangeRateAsc => left
+                .signed_change_rate
+                .get()
+                .cmp(&right.signed_change_rate.get()),
+            MarketScreenerSortBy::IntradayRangeBpsDesc => right
+                .intraday_range_bps
+                .get()
+                .cmp(&left.intraday_range_bps.get()),
+            MarketScreenerSortBy::SpreadBpsAsc => match (left.spread_bps, right.spread_bps) {
+                (Some(a), Some(b)) => a.get().cmp(&b.get()),
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
+            },
+        };
+        primary.then_with(|| left.market.code().cmp(&right.market.code()))
+    });
 }

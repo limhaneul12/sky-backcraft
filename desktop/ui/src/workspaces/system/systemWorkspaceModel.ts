@@ -9,7 +9,7 @@ export const TRANSPORT_LABEL_KO: Record<string, string> = {
   OFFLINE_DISCONNECTED: '연결 안 됨',
 };
 
-export const RUNTIME_STATE_LABEL_KO: Record<string, string> = {
+const RUNTIME_STATE_LABEL_KO: Record<string, string> = {
   running: '실행 중',
   stopped: '중지됨',
   starting: '시작 중',
@@ -21,7 +21,6 @@ export const RUNTIME_STATE_LABEL_KO: Record<string, string> = {
 export const SYSTEM_PANEL_ANCHORS: ReadonlyArray<readonly [string, string]> = [
   ['set-upbit', '업비트 키'],
   ['set-data-root', '데이터 루트'],
-  ['sys-oauth', 'AI 연결'],
   ['sys-host', '로컬 서버'],
   ['sys-storage', '저장소 · 백업'],
   ['sys-collection', '수집 · 스케줄'],

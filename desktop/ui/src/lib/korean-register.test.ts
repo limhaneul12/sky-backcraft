@@ -17,6 +17,7 @@ const ALLOW: string[] = [];
 
 describe('Korean register', () => {
   it('has no 해요체 or 반말 sentence endings in the UI source', () => {
+    expect(Object.keys(sources).length).toBeGreaterThan(50);
     const offenders: string[] = [];
     for (const [file, text] of Object.entries(sources)) {
       text.split('\n').forEach((line, index) => {
@@ -26,9 +27,5 @@ describe('Korean register', () => {
       });
     }
     expect(offenders).toEqual([]);
-  });
-
-  it('scans the source tree', () => {
-    expect(Object.keys(sources).length).toBeGreaterThan(50);
   });
 });

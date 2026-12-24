@@ -254,22 +254,16 @@ def suite(client, action, timeout=300):
     return created, wait_for(f"suite {suite_id}", observe, timeout, 0.2)
 
 
-def revised_policy(client, policy_id, definition, request_id):
-    policies = client.call(
-        "policy_query", {"action": "list", "after_policy_id": None, "limit": 20}
-    )
-    head = next(item["head"] for item in policies["items"] if item["policy_id"] == policy_id)
-    revision = client.call(
+def created_policy(client, definition, request_id):
+    created = client.call(
         "policy_write",
         {
-            "action": "revise",
+            "action": "create",
             "request_id": request_id,
-            "policy_id": policy_id,
-            "expected_parent_revision_id": head["revision_id"],
             "definition": definition,
         },
     )
-    return revision["snapshot"]["reference"]
+    return created["snapshot"]["reference"]
 
 
 def experiment(dataset_id, policy_refs, start, end):
@@ -282,7 +276,6 @@ def experiment(dataset_id, policy_refs, start, end):
         "dataset_ids": [dataset_id],
         "markets": ["KRW-BTC", "KRW-ETH", "KRW-XRP"],
         "range": {"start": start, "end": end},
-        "strategies": [],
         "policy_selections": policy_refs,
         "causal_execution": "DECLARED_POLICY_WARMUP",
         "decision_interval": "h1",
@@ -311,9 +304,6 @@ def experiment(dataset_id, policy_refs, start, end):
             "ticks": [{"lower_bound": "0", "tick": "0.00000001"}],
         },
         "terminal_policy": "MARK_TO_MARKET",
-        "evidence_snapshot_id": None,
-        "pit_policy": "STRICT_PIT",
-        "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
         "report_clock": {
             "timezone": "UTC",
             "min_annualization_days": 1,
@@ -326,7 +316,7 @@ def experiment(dataset_id, policy_refs, start, end):
 def compare_contract(client, suite_id, expected_phases):
     page = client.call(
         "research_suite",
-        {"action": "comparisons", "suite_id": suite_id, "offset": 0, "limit": 100},
+        {"action": "comparisons", "suite_id": suite_id, "cursor": 0, "limit": 100},
     )
     if not page["items"]:
         raise RuntimeError(f"suite {suite_id} produced no comparison rows")
@@ -408,36 +398,94 @@ def run(binary, evidence_root):
             result["steps"]["public_upbit_collection"] = "PASS"
 
             refs = [
-                revised_policy(
+                created_policy(
                     client,
-                    "builtin-s1",
                     {
                         "schema_version": "1.0",
-                        "name": "E2E S1 short warmup",
-                        "description": "Exact S1 candidate for bounded live research E2E.",
+                        "name": "E2E RULES EMA trend short warmup",
+                        "description": "Exact RULES EMA trend candidate for bounded live research E2E.",
                         "program": {
-                            "kind": "BUILTIN",
-                            "strategy": {
-                                "kind": "S1",
-                                "state": {"ema_length": 4, "vol_length": 3, "k": 0.5},
+                            "kind": "RULES",
+                            "program": {
+                                "indicators": [
+                                    {"id": "px", "indicator": {"kind": "CLOSE"}},
+                                    {"id": "ema4", "indicator": {"kind": "EMA", "window": 4}},
+                                ],
+                                "states": [],
+                                "rules": [
+                                    {
+                                        "id": "entry",
+                                        "condition": {
+                                            "op": "COMPARE",
+                                            "comparison": "GT",
+                                            "left": {"op": "INDICATOR", "id": "px"},
+                                            "right": {"op": "INDICATOR", "id": "ema4"},
+                                        },
+                                        "target": {"kind": "WEIGHT", "value": {"op": "CONSTANT", "value": 1.0}},
+                                    }
+                                ],
+                                "fallback": {"kind": "WEIGHT", "value": {"op": "CONSTANT", "value": 0.0}},
+                                "signal_expiry": {"kind": "END_OF_RANGE"},
                             },
                         },
                     },
-                    f"research-e2e-policy-s1-{stamp}",
+                    f"research-e2e-policy-ema-{stamp}",
                 ),
-                revised_policy(
+                created_policy(
                     client,
-                    "builtin-s2",
                     {
                         "schema_version": "1.0",
-                        "name": "E2E S2 short warmup",
-                        "description": "Exact S2 candidate for bounded live research E2E.",
+                        "name": "E2E RULES Donchian short warmup",
+                        "description": "Exact RULES Donchian candidate for bounded live research E2E.",
                         "program": {
-                            "kind": "BUILTIN",
-                            "strategy": {"kind": "S2", "entry_length": 4, "exit_length": 3},
+                            "kind": "RULES",
+                            "program": {
+                                "indicators": [
+                                    {"id": "px", "indicator": {"kind": "CLOSE"}},
+                                    {"id": "hi4", "indicator": {"kind": "PRIOR_HIGH", "window": 4}},
+                                    {"id": "lo3", "indicator": {"kind": "PRIOR_LOW", "window": 3}},
+                                ],
+                                "states": [],
+                                "rules": [
+                                    {
+                                        "id": "exit",
+                                        "condition": {
+                                            "op": "AND",
+                                            "conditions": [
+                                                {"op": "POSITION_IS", "state": "LONG"},
+                                                {
+                                                    "op": "COMPARE",
+                                                    "comparison": "LT",
+                                                    "left": {"op": "INDICATOR", "id": "px"},
+                                                    "right": {"op": "INDICATOR", "id": "lo3"},
+                                                },
+                                            ],
+                                        },
+                                        "target": {"kind": "WEIGHT", "value": {"op": "CONSTANT", "value": 0.0}},
+                                    },
+                                    {
+                                        "id": "entry",
+                                        "condition": {
+                                            "op": "AND",
+                                            "conditions": [
+                                                {"op": "POSITION_IS", "state": "CASH"},
+                                                {
+                                                    "op": "COMPARE",
+                                                    "comparison": "GT",
+                                                    "left": {"op": "INDICATOR", "id": "px"},
+                                                    "right": {"op": "INDICATOR", "id": "hi4"},
+                                                },
+                                            ],
+                                        },
+                                        "target": {"kind": "WEIGHT", "value": {"op": "CONSTANT", "value": 1.0}},
+                                    },
+                                ],
+                                "fallback": {"kind": "HOLD"},
+                                "signal_expiry": {"kind": "END_OF_RANGE"},
+                            },
                         },
                     },
-                    f"research-e2e-policy-s2-{stamp}",
+                    f"research-e2e-policy-donchian-{stamp}",
                 ),
             ]
             template = experiment(dataset_id, refs, start, end)
@@ -471,11 +519,11 @@ def run(binary, evidence_root):
                 raise RuntimeError("independent identical suite did not complete with a new identity")
             original_cases = client.call(
                 "research_suite",
-                {"action": "cases", "suite_id": batch_created["id"], "offset": 0, "limit": 100},
+                {"action": "cases", "suite_id": batch_created["id"], "cursor": 0, "limit": 100},
             )
             reused_cases = client.call(
                 "research_suite",
-                {"action": "cases", "suite_id": reused_created["id"], "offset": 0, "limit": 100},
+                {"action": "cases", "suite_id": reused_created["id"], "cursor": 0, "limit": 100},
             )
             original_plans = {case["plan_id"] for case in original_cases["items"]}
             reused_plans = {case["plan_id"] for case in reused_cases["items"]}
@@ -515,7 +563,7 @@ def run(binary, evidence_root):
             completed_before_restart = before_pause["completed_runs"]
             cases_before = client.call(
                 "research_suite",
-                {"action": "cases", "suite_id": walk_id, "offset": 0, "limit": 100},
+                {"action": "cases", "suite_id": walk_id, "cursor": 0, "limit": 100},
             )
             completed_ids = {
                 item["id"] for item in cases_before["items"] if item["status"] == "completed"
@@ -531,7 +579,7 @@ def run(binary, evidence_root):
                 raise RuntimeError(f"walk-forward did not complete two folds: {walk_done}")
             cases_after = client.call(
                 "research_suite",
-                {"action": "cases", "suite_id": walk_id, "offset": 0, "limit": 100},
+                {"action": "cases", "suite_id": walk_id, "cursor": 0, "limit": 100},
             )
             if not completed_ids.issubset({item["id"] for item in cases_after["items"]}):
                 raise RuntimeError("restart/resume replaced a completed suite case")
@@ -646,7 +694,7 @@ def run(binary, evidence_root):
                     "action": "retention_candidates",
                     "cutoff": "2999-01-01T00:00:00Z",
                     "keep_recent": 1,
-                    "offset": 0,
+                    "cursor": 0,
                     "limit": 100,
                 },
             )

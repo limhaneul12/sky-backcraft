@@ -1,5 +1,6 @@
 use super::*;
 
+use super::chaos_mock::{ChaosKnobs, ChaosMockVenue};
 use crate::contracts::venue::{
     VenueAccountBalance, VenueClientError, VenueOrderChance, VenueOrderDetail,
 };
@@ -38,7 +39,6 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::Notify;
 
 const LIVE_ACCOUNT_ID: &str =
     "live:upbit:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -92,6 +92,10 @@ struct SyntheticOrder {
     full_applied: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of one synthetic venue"
+)]
 struct SyntheticVenueState {
     quote_free: Decimal,
     /// KRW the venue holds locked (a pending withdrawal, say).
@@ -121,6 +125,9 @@ struct SyntheticVenueState {
     /// Market state returned by `order_chance` (default `"active"`).
     market_state: &'static str,
     order_chance_calls: usize,
+    /// The answer to a market buy the venue records is a refusal, not a lost
+    /// reply.
+    refuses_recorded_buy: bool,
     /// Every market-sell volume submitted; the venue loses each reply and
     /// never books the sell.
     sell_volumes: Vec<Decimal>,
@@ -163,6 +170,7 @@ impl SyntheticVenueState {
             fixed_fill_volume: None,
             market_state: "active",
             order_chance_calls: 0,
+            refuses_recorded_buy: false,
             sell_volumes: Vec::new(),
         }
     }
@@ -321,6 +329,12 @@ impl VenueAdapter for SyntheticLiveVenue {
                 partial_applied: false,
                 full_applied: false,
             });
+            if state.refuses_recorded_buy {
+                return Err(VenueClientError::Api {
+                    status: 400,
+                    body: r#"{"error":{"name":"synthetic_refusal"}}"#.into(),
+                });
+            }
             Err(VenueClientError::Network(
                 "synthetic venue accepted the order and lost the submit reply".into(),
             ))
@@ -556,123 +570,6 @@ fn live_service_over(
     Ok(service)
 }
 
-#[derive(Clone)]
-struct BlockingOrderChanceVenue {
-    inner: SyntheticLiveVenue,
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
-impl VenueAdapter for BlockingOrderChanceVenue {
-    fn is_live(&self) -> bool {
-        true
-    }
-
-    fn account_identity(&self) -> String {
-        self.inner.account_identity()
-    }
-
-    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
-        self.inner.account_balances()
-    }
-
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
-        let inner = self.inner.clone();
-        let market = market.clone();
-        let entered = Arc::clone(&self.entered);
-        let release = Arc::clone(&self.release);
-        Box::pin(async move {
-            entered.notify_one();
-            release.notified().await;
-            inner.order_chance(&market).await
-        })
-    }
-
-    fn submit_order<'a>(
-        &'a self,
-        request: &'a crate::contracts::AutomationOrderRequest,
-        decision_mark: PriceKrw,
-        send_generation: Option<u64>,
-    ) -> VenueFuture<'a, VenueOrderDetail> {
-        self.inner
-            .submit_order(request, decision_mark, send_generation)
-    }
-
-    fn order_by_identifier<'a>(
-        &'a self,
-        identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
-        self.inner.order_by_identifier(identifier)
-    }
-
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
-        self.inner.cancel_order(uuid)
-    }
-}
-
-#[derive(Clone)]
-struct BlockingAccountBalanceVenue {
-    inner: SyntheticLiveVenue,
-    block_next: Arc<AtomicBool>,
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
-impl BlockingAccountBalanceVenue {
-    fn arm(&self) {
-        self.block_next.store(true, Ordering::SeqCst);
-    }
-}
-
-impl VenueAdapter for BlockingAccountBalanceVenue {
-    fn is_live(&self) -> bool {
-        true
-    }
-
-    fn account_identity(&self) -> String {
-        self.inner.account_identity()
-    }
-
-    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
-        let inner = self.inner.clone();
-        let block_next = Arc::clone(&self.block_next);
-        let entered = Arc::clone(&self.entered);
-        let release = Arc::clone(&self.release);
-        Box::pin(async move {
-            if block_next.swap(false, Ordering::SeqCst) {
-                entered.notify_one();
-                release.notified().await;
-            }
-            inner.account_balances().await
-        })
-    }
-
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
-        self.inner.order_chance(market)
-    }
-
-    fn submit_order<'a>(
-        &'a self,
-        request: &'a crate::contracts::AutomationOrderRequest,
-        decision_mark: PriceKrw,
-        send_generation: Option<u64>,
-    ) -> VenueFuture<'a, VenueOrderDetail> {
-        self.inner
-            .submit_order(request, decision_mark, send_generation)
-    }
-
-    fn order_by_identifier<'a>(
-        &'a self,
-        identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
-        self.inner.order_by_identifier(identifier)
-    }
-
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
-        self.inner.cancel_order(uuid)
-    }
-}
-
 fn live_policy_definition() -> PolicyDefinition {
     live_policy_definition_at(TARGET_WEIGHT)
 }
@@ -736,6 +633,9 @@ fn live_risk() -> TestResult<crate::contracts::AutomationRiskPolicy> {
         max_estimated_slippage_bps: Some(30),
         max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
+        trailing_stop_bps: None,
+        breakeven_trigger_bps: None,
+        breakeven_offset_bps: None,
     })
 }
 
@@ -743,6 +643,29 @@ fn live_risk() -> TestResult<crate::contracts::AutomationRiskPolicy> {
 /// most `max_orderbook_age_seconds` old, so seed it just before the entry.
 fn seed_fresh_book(service: &JobService) -> TestResult {
     seed_book(service, UtcTimestamp::now(), "1000000")
+}
+
+/// Deep, tight `MARKET` book centered at 100,000,000 KRW (10 bps spread) for
+/// tests whose candles and fills are denominated at 100,000,000 KRW.
+fn seed_fresh_book_100m(service: &JobService) -> TestResult {
+    let size = AssetQuantity::new(Decimal::from_str_exact("1000000")?)?;
+    let unit = crate::contracts::OrderbookUnit {
+        ask_price: PriceKrw::new(Decimal::from(100_050_000))?,
+        bid_price: PriceKrw::new(Decimal::from(99_950_000))?,
+        ask_size: size,
+        bid_size: size,
+    };
+    let at = UtcTimestamp::now();
+    service.seed_orderbook_for_test(crate::contracts::OrderbookSnapshot::build_validated(
+        MarketId::parse_upbit(MARKET)?,
+        at,
+        at,
+        unit.ask_size,
+        unit.bid_size,
+        vec![unit],
+        crate::contracts::MarketDataOrigin::SyntheticTestOnly,
+    )?);
+    Ok(())
 }
 
 fn seed_book(service: &JobService, at: UtcTimestamp, bid_size: &str) -> TestResult {
@@ -816,7 +739,7 @@ async fn start_live_session(
     live: LiveStart<'_>,
 ) -> TestResult<(AutomationSessionId, AutomationSessionWrite)> {
     let account_identity = live.account;
-    let start = AutomationSessionWrite::Start {
+    let mut start = AutomationSessionWrite::Start {
         request_id: RequestId::new(live.request_id)?,
         policy_ref: policy.reference.clone(),
         market: MarketId::parse_upbit(live.market)?,
@@ -827,25 +750,33 @@ async fn start_live_session(
         active_until: None,
         approval_id: None,
     };
-    let start_for_begin = start.clone();
-    let start_for_write = start.clone();
     let frozen_policy = policy.clone();
-    let account_for_begin = account_identity.to_owned();
-    let account_for_write = account_identity.to_owned();
-    let response = database
+    let account_for_store = account_identity.to_owned();
+    let (response, start) = database
         .call("test_start_synthetic_live_session", move |store| {
-            store.automation_begin_request(
-                &start_for_begin,
-                Some(&account_for_begin),
-                started_at,
-            )?;
-            store.automation_write_with_policy(
-                &start_for_write,
+            let approval_id =
+                backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                    store,
+                    &account_for_store,
+                    &frozen_policy,
+                    &start,
+                    started_at,
+                )?;
+            if let AutomationSessionWrite::Start {
+                approval_id: slot, ..
+            } = &mut start
+            {
+                *slot = Some(approval_id);
+            }
+            store.automation_begin_request(&start, Some(&account_for_store), started_at)?;
+            let resp = store.automation_write_with_policy(
+                &start,
                 Some(frozen_policy),
-                Some(account_for_write),
+                Some(account_for_store),
                 started_at,
                 LiveExecutionPolicy::OperatorEnabled,
-            )
+            )?;
+            Ok((resp, start))
         })
         .await?;
     assert_eq!(response.session.mode, AutomationSessionMode::Live);
@@ -953,7 +884,6 @@ async fn read_ledger(
         .automation_session_query(AutomationSessionQuery::Ledger {
             cursor: None,
             session_id: session_id.clone(),
-            after_sequence: None,
             limit: 20,
         })
         .await?)
@@ -1028,17 +958,16 @@ fn assert_activation_projection(
     let day_baseline = account_risk
         .day_baseline
         .as_ref()
-        .ok_or("LIVE projection omitted the separately recorded UTC-day baseline")?;
+        .ok_or("LIVE projection omitted the auto-recorded UTC-day baseline")?;
     assert_eq!(
         day_baseline.verification_state,
-        crate::contracts::AutomationBaselineVerificationState::BlockedInsufficientEvidence
+        crate::contracts::AutomationBaselineVerificationState::Verified
     );
-    assert!(!day_baseline.sufficient_for_risk_admission);
-    assert!(
-        day_baseline
-            .block_reasons
-            .iter()
-            .any(|reason| reason == "LIVE_PROVIDER_AS_OF_UNAVAILABLE")
+    assert!(day_baseline.sufficient_for_risk_admission);
+    assert!(day_baseline.block_reasons.is_empty());
+    assert_eq!(
+        day_baseline.total_equity_krw,
+        Some(QuoteAmount::new(Decimal::from(INITIAL_KRW))?)
     );
 
     Ok(serde_json::to_value(effective_loss)?)
@@ -1158,29 +1087,36 @@ async fn seed_live_session_with_baseline_for_account(
         .refresh_account(AutomationSessionMode::Live, account_identity)
         .await?;
     let view_after_refresh = read_session(service, &session_id).await?;
-    let day = UtcTimestamp::now().0.format("%Y-%m-%d").to_string();
-    let midnight = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
-    let baseline = AutomationSessionWrite::RecordBaseline {
-        request_id: RequestId::new("live-order-switch-pending-baseline")?,
-        session_id: session_id.clone(),
-        expected_sequence: view_after_refresh.sequence,
-        baseline: AutomationAccountDayBaselineInput {
-            account_identity: account_identity.into(),
-            day_utc: day,
-            reference_time_utc: midnight,
-            source: AutomationBaselineSource::ExchangeObservedDayStart,
-            assets: vec![AutomationBaselineAssetInput {
-                currency: "KRW".into(),
-                free: AssetQuantity::new(Decimal::from(INITIAL_KRW))?,
-                locked: AssetQuantity::new(Decimal::ZERO)?,
-                valuation_basis:
-                    crate::contracts::AutomationAssetValuationBasis::QuoteCurrencyParity,
-                mark_price_krw: None,
-            }],
-            operator_note: None,
-        },
-    };
-    service.automation_session_write(baseline).await?;
+    if view_after_refresh
+        .account_risk
+        .as_ref()
+        .and_then(|risk| risk.day_baseline.as_ref())
+        .is_none()
+    {
+        let day = UtcTimestamp::now().0.format("%Y-%m-%d").to_string();
+        let midnight = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
+        let baseline = AutomationSessionWrite::RecordBaseline {
+            request_id: RequestId::new("live-order-switch-pending-baseline")?,
+            session_id: session_id.clone(),
+            expected_sequence: view_after_refresh.sequence,
+            baseline: AutomationAccountDayBaselineInput {
+                account_identity: account_identity.into(),
+                day_utc: day,
+                reference_time_utc: midnight,
+                source: AutomationBaselineSource::ExchangeObservedDayStart,
+                assets: vec![AutomationBaselineAssetInput {
+                    currency: "KRW".into(),
+                    free: AssetQuantity::new(Decimal::from(INITIAL_KRW))?,
+                    locked: AssetQuantity::new(Decimal::ZERO)?,
+                    valuation_basis:
+                        crate::contracts::AutomationAssetValuationBasis::QuoteCurrencyParity,
+                    mark_price_krw: None,
+                }],
+                operator_note: None,
+            },
+        };
+        service.automation_session_write(baseline).await?;
+    }
     Ok((session_id, policy, close_time))
 }
 
@@ -1202,7 +1138,6 @@ async fn assert_intent_rejected_event(
         .automation_session_query(AutomationSessionQuery::Events {
             cursor: None,
             session_id: session_id.clone(),
-            after_sequence: None,
             limit: 100,
             tail: false,
         })
@@ -1232,9 +1167,7 @@ async fn pending_intent_records_private_readiness_deferral_without_re_evaluation
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -1284,7 +1217,6 @@ async fn pending_intent_records_private_readiness_deferral_without_re_evaluation
                     AutomationSessionQuery::Events {
                         cursor: None,
                         session_id: id,
-                        after_sequence: None,
                         limit: 100,
                         tail: false,
                     },
@@ -1358,9 +1290,7 @@ async fn private_account_not_ready_releases_claimed_live_order_without_venue_eff
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -1452,9 +1382,7 @@ async fn a_paused_session_never_places_a_strategy_order() -> TestResult {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let (_, send_gate_control) = LiveOrderSendGate::new_disabled();
     let send_control = LiveOrderControlService::new(
@@ -1537,7 +1465,7 @@ async fn private_readback_rejection_closes_only_the_denied_generation() -> TestR
             owner.handle(),
             root.0.clone(),
             Arc::new(Mutex::new(SyntheticVenueState::new())),
-            RiskGuard::new(RiskConfig::default()).0,
+            RiskGuard::new().0,
             client,
         )?;
         let denied = r#"{"error":{"name":"out_of_scope","message":"private-marker"}}"#;
@@ -1621,7 +1549,7 @@ async fn duplicate_private_trade_is_durably_deduplicated_without_creating_manual
         database.clone(),
         root.0.clone(),
         Arc::clone(&venue_state),
-        RiskGuard::new(RiskConfig::default()).0,
+        RiskGuard::new().0,
         None,
     )?;
     let generation = service
@@ -1715,6 +1643,225 @@ async fn duplicate_private_trade_is_durably_deduplicated_without_creating_manual
     Ok(())
 }
 
+/// Owner decision 2026-12-22: an order released because the venue denied it
+/// can still turn up.
+#[tokio::test]
+async fn a_released_order_that_turns_up_filled_is_booked_once() -> TestResult {
+    Box::pin(a_closed_order_that_turns_up_is_booked_once(false)).await
+}
+
+#[tokio::test]
+async fn a_venue_refused_order_that_turns_up_filled_is_booked_once() -> TestResult {
+    Box::pin(a_closed_order_that_turns_up_is_booked_once(true)).await
+}
+
+/// The order was closed without a venue order: refused by the venue
+/// (`refused`), or released after it was not found. The private event books its
+/// fill once, the private lane stays ready and the session keeps running on
+/// the account it then reads.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one journey from a closed order to both of its late trades"
+)]
+async fn a_closed_order_that_turns_up_is_booked_once(refused: bool) -> TestResult {
+    let root = TestRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
+    let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
+    // The venue's REST answers: the order as last set here, and its account.
+    let order_body = Arc::new(Mutex::new(String::new()));
+    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let client = UpbitPrivateClient::loopback_fixture(
+        &format!("http://{}", listener.local_addr()?),
+        LiveExecutionPolicy::OperatorEnabled,
+    )?;
+    let app = axum::Router::new().fallback({
+        let order_body = Arc::clone(&order_body);
+        let venue_state = Arc::clone(&venue_state);
+        move |uri: axum::http::Uri| {
+            let body = if uri.path() == "/v1/accounts" {
+                serde_json::to_string(
+                    &synthetic_balances(
+                        &venue_state
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    )
+                    .into_iter()
+                    .map(UpbitAccountBalance::from)
+                    .collect::<Vec<_>>(),
+                )
+                .unwrap_or_default()
+            } else {
+                order_body
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            };
+            async move { ([("Remaining-Req", "group=default; min=1800; sec=59")], body) }
+        }
+    });
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+    let account = client.account_identity();
+    let fence = client.private_readiness_fence();
+    let service = live_service_with_private_client(
+        database.clone(),
+        root.0.clone(),
+        Arc::clone(&venue_state),
+        risk_guard,
+        client,
+    )?;
+    {
+        let mut venue = venue_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        venue.hide_order_readbacks = true;
+        venue.refuses_recorded_buy = refused;
+    }
+    let (session_id, policy, close_time) = seed_live_session_with_baseline_for_account(
+        &database,
+        &service,
+        first_post_start_close(UtcTimestamp::now()).1,
+        &account,
+    )
+    .await?;
+    seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
+    seed_fresh_book(&service)?;
+    // Send, then a first miss; the second miss comes after the wait.
+    for _ in 0..2 {
+        past_the_recorded_second().await;
+        service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+    }
+    backdate_events(&database, "NEEDS_RECONCILIATION", Some(NOT_FOUND)).await?;
+    for _ in 0..2 {
+        past_the_recorded_second().await;
+        service
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+    }
+    let ledger = read_ledger(&service, &session_id).await?;
+    assert_eq!(
+        ledger["orders"][0]["state"],
+        if refused { "REJECTED" } else { "CANCELLED" },
+        "{ledger}"
+    );
+    assert_eq!(
+        last_reservation_state(&database, &session_id).await?,
+        "RELEASED"
+    );
+    let released = read_session(&service, &session_id).await?;
+    assert_eq!(released.state, AutomationSessionState::Running);
+    assert_eq!(released.recovery_reason, None);
+
+    // The order turns up: half filled, then done, each event delivered twice.
+    past_the_recorded_second().await;
+    let generation = fence.generation();
+    for (sequence, trade, partial, state, reservation) in [
+        (1, "1", true, "PARTIALLY_FILLED", "ACTIVE"),
+        (2, "2", false, "FILLED", "RELEASED"),
+    ] {
+        let observation = {
+            let mut venue = venue_state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let order = venue.order.take().ok_or("the venue holds the order")?;
+            apply_synthetic_fill(&mut venue, &order);
+            let detail = synthetic_order_detail(&order, partial);
+            *order_body
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                serde_json::to_string(&detail)?;
+            let half = order.volume / Decimal::from(2);
+            let now = UtcTimestamp::now();
+            let observation = PrivateOrderObservation {
+                generation,
+                stream_sequence: sequence,
+                identity: PrivateOrderEventIdentity::Trade {
+                    trade_uuid: format!("synthetic-live-trade-{trade}"),
+                },
+                order_uuid: detail.uuid,
+                client_identifier: Some(order.identifier.clone()),
+                market: MarketId::parse_upbit(MARKET)?,
+                side: PrivateOrderSide::Bid,
+                order_type: "price".into(),
+                state: PrivateOrderState::Trade,
+                price: Some(order.mark),
+                average_price: Some(order.mark),
+                volume: Some(half),
+                remaining_volume: None,
+                executed_volume: detail.executed_volume,
+                trades_count: detail.trades_count,
+                reserved_fee: detail.reserved_fee,
+                remaining_fee: detail.remaining_fee,
+                paid_fee: detail.paid_fee,
+                locked: detail.locked,
+                executed_funds: Some(order.funds / Decimal::from(2)),
+                trade_fee: Some(order.fee / Decimal::from(2)),
+                is_maker: Some(false),
+                smp_type: None,
+                prevented_volume: None,
+                prevented_locked: None,
+                provider_order_at_utc: order.created_at,
+                provider_trade_at_utc: Some(order.created_at),
+                provider_at_utc: now,
+                received_at_utc: now,
+            };
+            venue.order = Some(order);
+            observation
+        };
+        let repeated = PrivateOrderObservation {
+            stream_sequence: sequence + 10,
+            ..observation.clone()
+        };
+        for event in [observation, repeated] {
+            service
+                .consume_private_stream_event(&PrivateAccountEvent::OrderObserved(Box::new(event)))
+                .await?;
+            let ledger = read_ledger(&service, &session_id).await?;
+            assert_eq!(ledger["orders"][0]["state"], state, "{ledger}");
+            assert_eq!(
+                last_reservation_state(&database, &session_id).await?,
+                reservation
+            );
+        }
+        past_the_recorded_second().await;
+    }
+    let ledger = read_ledger(&service, &session_id).await?;
+    assert_eq!(
+        ledger["fills"].as_array().map(Vec::len),
+        Some(2),
+        "{ledger}"
+    );
+    assert!(fence.is_ready(), "the private lane stays open");
+    assert_eq!(fence.generation(), generation);
+    // The account now holds the coins the ledger books: no external flow.
+    service
+        .refresh_account(AutomationSessionMode::Live, &account)
+        .await?;
+    let session = read_session(&service, &session_id).await?;
+    assert_eq!(session.state, AutomationSessionState::Running);
+    assert_eq!(session.recovery_reason, None);
+    assert_eq!(session.unresolved_order_count, 0);
+
+    let _ = stop.send(());
+    server.await??;
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 #[expect(
     clippy::too_many_lines,
@@ -1733,9 +1880,7 @@ async fn private_bootstrap_exact_reads_pending_orders_and_marks_only_bounded_cov
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -2226,9 +2371,7 @@ async fn run_initial_live_journey(
     serde_json::Value,
 )> {
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -2270,13 +2413,24 @@ async fn run_initial_live_journey(
 
     let day = UtcTimestamp::now().0.format("%Y-%m-%d").to_string();
     let midnight = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
-    let baseline_write = AutomationSessionWrite::RecordBaseline {
+    let today_baseline = view_after_anchor
+        .account_risk
+        .as_ref()
+        .and_then(|account| account.day_baseline.as_ref())
+        .ok_or("LIVE refresh did not auto-capture today's UTC day baseline")?;
+    assert_eq!(today_baseline.day_utc, day);
+    assert_eq!(
+        today_baseline.verification_state,
+        crate::contracts::AutomationBaselineVerificationState::Verified
+    );
+
+    let duplicate_baseline = AutomationSessionWrite::RecordBaseline {
         request_id: RequestId::new("synthetic-live-provider-asof-baseline")?,
         session_id: session_id.clone(),
         expected_sequence: view_after_anchor.sequence,
         baseline: AutomationAccountDayBaselineInput {
             account_identity: LIVE_ACCOUNT_ID.into(),
-            day_utc: day.clone(),
+            day_utc: day,
             reference_time_utc: midnight,
             source: AutomationBaselineSource::ExchangeObservedDayStart,
             assets: vec![AutomationBaselineAssetInput {
@@ -2290,15 +2444,13 @@ async fn run_initial_live_journey(
             operator_note: None,
         },
     };
-    let baseline = service.automation_session_write(baseline_write).await?;
-    assert_eq!(baseline.receipt.outcome, AutomationCommandOutcome::Applied);
-    assert_eq!(
-        baseline
-            .baseline
-            .as_ref()
-            .ok_or("baseline command omitted its verification projection")?
-            .verification_state,
-        crate::contracts::AutomationBaselineVerificationState::BlockedInsufficientEvidence
+    let duplicate_err = service
+        .automation_session_write(duplicate_baseline)
+        .await
+        .expect_err("duplicate same-day manual baseline must not overwrite auto day baseline");
+    assert!(
+        matches!(&duplicate_err, crate::contracts::LabError::Conflict(msg) if msg.contains("already has a recorded baseline")),
+        "{duplicate_err:?}"
     );
 
     seed_causal_live_buy(&database, &policy, &session_id, close_time).await?;
@@ -2307,7 +2459,7 @@ async fn run_initial_live_journey(
         .automation_session_write(AutomationSessionWrite::Pause {
             request_id: RequestId::new("synthetic-live-stale-pause")?,
             session_id: session_id.clone(),
-            expected_sequence: start_replay.session.sequence,
+            expected_sequence: start_replay.session.sequence + 1,
         })
         .await;
     assert!(matches!(
@@ -2396,7 +2548,6 @@ async fn run_initial_live_journey(
         .automation_session_query(AutomationSessionQuery::Events {
             cursor: None,
             session_id: session_id.clone(),
-            after_sequence: None,
             limit: 100,
             tail: false,
         })
@@ -2454,9 +2605,7 @@ fn synthetic_live_service_lifecycle_books_partial_fills_and_uses_activation_loss
         .enable_all()
         .build()?;
     let recovered = restored_runtime.block_on(async {
-        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-            backcraft_upbit::upbit::risk::RiskConfig::default(),
-        );
+        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
         let risk_guard_control = std::sync::Arc::new(risk_guard_control);
         let control = TradingControlService::production_with_policy(
             restored.handle(),
@@ -2504,110 +2653,11 @@ fn synthetic_live_service_lifecycle_books_partial_fills_and_uses_activation_loss
 }
 
 #[tokio::test]
-async fn live_order_disable_rejects_pending_live_intent_and_preserves_mock_reservation()
--> TestResult {
-    let root = TestRoot::new()?;
-    let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
-    let database = owner.handle();
-    crate::jobs::mock_venue::PersistentMockVenue::new(database.clone())
-        .initialize(UtcTimestamp::now())
-        .await?;
-
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
-    let risk_guard_control = std::sync::Arc::new(risk_guard_control);
-    let trading_control =
-        start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
-    let (gate, gate_control) = LiveOrderSendGate::new_disabled();
-    let gate_control = std::sync::Arc::new(gate_control);
-    let live_control = LiveOrderControlService::new(
-        database.clone(),
-        LiveExecutionPolicy::OperatorEnabled,
-        Some(std::sync::Arc::clone(&gate_control)),
-        ExchangeReadMode::Mock,
-    );
-    assert!(
-        set_live_order_sending(
-            &live_control,
-            LiveOrderControlAction::Enable,
-            "enable-pending-live"
-        )
-        .await?
-        .live_trading_enabled
-    );
-
-    let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
-    let adapter: Arc<dyn VenueAdapter> = Arc::new(SyntheticLiveVenue::new(venue_state));
-    let service = live_service_with_gate(
-        database.clone(),
-        root.0.clone(),
-        None,
-        adapter,
-        risk_guard,
-        gate,
-    )?;
-    let (live_session_id, live_intent_id) = seed_pending_live_intent(&database, &service).await?;
-
-    let (mock_risk_guard, _) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
-    let (mock_order, _) = super::seed_reserved_mock_order(&database, &mock_risk_guard).await?;
-    let disabled = set_live_order_sending(
-        &live_control,
-        LiveOrderControlAction::Disable,
-        "disable-pending-live",
-    )
-    .await?;
-    assert!(!disabled.live_trading_enabled);
-
-    let session_for_read = live_session_id.clone();
-    let pending = database
-        .call("test_read_live_pending_after_disable", move |store| {
-            store.automation_pending_intents(&session_for_read)
-        })
-        .await?;
-    assert!(
-        pending.is_empty(),
-        "OFF left a LIVE intent pending for replay"
-    );
-    assert_intent_rejected_event(
-        &service,
-        &live_session_id,
-        &live_intent_id,
-        "LIVE_ORDER_SENDING_DISABLED",
-    )
-    .await?;
-
-    let mock_identifier = mock_order.request.client_identifier.clone();
-    let mock_readback = database
-        .call(
-            "test_read_mock_reservation_after_live_disable",
-            move |store| store.automation_order_readback(&mock_identifier),
-        )
-        .await?
-        .ok_or("LIVE switch cleanup removed the MOCK order")?;
-    assert_eq!(
-        mock_readback.state,
-        crate::contracts::AutomationOrderState::Reserved
-    );
-
-    drop(service);
-    drop(live_control);
-    drop(trading_control);
-    drop(database);
-    owner.shutdown()?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn old_live_intent_cannot_be_reserved_after_disable_then_enable() -> TestResult {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let trading_control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -2630,13 +2680,12 @@ async fn old_live_intent_cannot_be_reserved_after_disable_then_enable() -> TestR
     );
 
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
-    let entered = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let adapter: Arc<dyn VenueAdapter> = Arc::new(BlockingOrderChanceVenue {
-        inner: SyntheticLiveVenue::new(venue_state.clone()),
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-    });
+    let knobs = ChaosKnobs::default();
+    knobs.hold_next_order_chance.store(true, Ordering::SeqCst);
+    let adapter: Arc<dyn VenueAdapter> = Arc::new(ChaosMockVenue::new(
+        SyntheticLiveVenue::new(venue_state.clone()),
+        knobs.clone(),
+    ));
     let service = Arc::new(live_service_with_gate(
         database.clone(),
         root.0.clone(),
@@ -2653,7 +2702,7 @@ async fn old_live_intent_cannot_be_reserved_after_disable_then_enable() -> TestR
             .process_due_automation_sessions(UtcTimestamp::now())
             .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified()).await?;
+    knobs.wait_for_held_read().await?;
 
     assert!(
         !set_live_order_sending(
@@ -2673,7 +2722,7 @@ async fn old_live_intent_cannot_be_reserved_after_disable_then_enable() -> TestR
         .await?
         .live_trading_enabled
     );
-    release.notify_one();
+    knobs.release_held_read.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(10), processing).await???;
 
     assert_eq!(
@@ -2720,9 +2769,7 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let trading_control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -2781,15 +2828,11 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
         backcraft_market::market_data::UpbitClient::synthetic_local(&format!("http://{address}"))?;
 
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
-    let entered = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let blocking_venue = BlockingAccountBalanceVenue {
-        inner: SyntheticLiveVenue::new(venue_state.clone()),
-        block_next: Arc::new(AtomicBool::new(false)),
-        entered: Arc::clone(&entered),
-        release: Arc::clone(&release),
-    };
-    let adapter: Arc<dyn VenueAdapter> = Arc::new(blocking_venue.clone());
+    let knobs = ChaosKnobs::default();
+    let adapter: Arc<dyn VenueAdapter> = Arc::new(ChaosMockVenue::new(
+        SyntheticLiveVenue::new(venue_state.clone()),
+        knobs.clone(),
+    ));
     let service = Arc::new(live_service_with_gate(
         database.clone(),
         root.0.clone(),
@@ -2801,14 +2844,14 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
     let (session_id, _policy, _) =
         seed_live_session_with_baseline(&database, &service, close_time).await?;
 
-    blocking_venue.arm();
+    knobs.hold_next_account_read.store(true, Ordering::SeqCst);
     let processing_service = Arc::clone(&service);
     let processing = tokio::spawn(async move {
         processing_service
             .process_due_automation_sessions(UtcTimestamp::now())
             .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(10), entered.notified()).await?;
+    knobs.wait_for_held_read().await?;
 
     assert!(
         !set_live_order_sending(
@@ -2828,7 +2871,7 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
         .await?
         .live_trading_enabled
     );
-    release.notify_one();
+    knobs.release_held_read.notify_one();
     tokio::time::timeout(std::time::Duration::from_secs(15), processing).await???;
 
     let session = read_session(&service, &session_id).await?;
@@ -2837,7 +2880,6 @@ async fn disable_then_enable_during_live_decision_account_read_rejects_old_decis
         .automation_session_query(AutomationSessionQuery::Decisions {
             cursor: None,
             session_id: session_id.clone(),
-            offset: Some(0),
             limit: 100,
         })
         .await?;
@@ -2890,9 +2932,7 @@ async fn acknowledged_external_deposit_reads_the_venue_and_leaves_sessions_pause
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -3012,9 +3052,7 @@ async fn a_divergent_read_with_only_stopped_sessions_succeeds_and_stays_visible(
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -3087,9 +3125,7 @@ async fn acknowledgement_refuses_a_venue_for_another_account() -> TestResult {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -3151,9 +3187,7 @@ async fn acknowledgement_retries_the_same_request_after_a_failed_venue_read() ->
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let risk_guard_control = std::sync::Arc::new(risk_guard_control);
     let control =
         start_live_control(database.clone(), std::sync::Arc::clone(&risk_guard_control)).await?;
@@ -3204,52 +3238,6 @@ async fn acknowledgement_retries_the_same_request_after_a_failed_venue_read() ->
     Ok(())
 }
 
-#[derive(Clone)]
-struct CancelCountingVenue {
-    inner: SyntheticLiveVenue,
-    cancel_calls: Arc<std::sync::atomic::AtomicUsize>,
-}
-
-impl VenueAdapter for CancelCountingVenue {
-    fn is_live(&self) -> bool {
-        true
-    }
-
-    fn account_identity(&self) -> String {
-        self.inner.account_identity()
-    }
-
-    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
-        self.inner.account_balances()
-    }
-
-    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
-        self.inner.order_chance(market)
-    }
-
-    fn submit_order<'a>(
-        &'a self,
-        request: &'a crate::contracts::AutomationOrderRequest,
-        decision_mark: PriceKrw,
-        send_generation: Option<u64>,
-    ) -> VenueFuture<'a, VenueOrderDetail> {
-        self.inner
-            .submit_order(request, decision_mark, send_generation)
-    }
-
-    fn order_by_identifier<'a>(
-        &'a self,
-        identifier: &'a crate::contracts::AutomationOrderIdentifier,
-    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
-        self.inner.order_by_identifier(identifier)
-    }
-
-    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
-        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
-        self.inner.cancel_order(uuid)
-    }
-}
-
 /// Cancelling a LIVE order that the venue holds open (it has a venue uuid and
 /// a partial fill) is refused by storage with `LIVE_CANCELLATION_UNSUPPORTED`
 /// before any venue call, and the refusal is recorded as the request's
@@ -3259,9 +3247,7 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let (_, send_gate_control) = LiveOrderSendGate::new_disabled();
     let send_control = LiveOrderControlService::new(
@@ -3279,12 +3265,12 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
         .await?
         .live_trading_enabled
     );
-    let cancel_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let knobs = ChaosKnobs::default();
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
-    let adapter: Arc<dyn VenueAdapter> = Arc::new(CancelCountingVenue {
-        inner: SyntheticLiveVenue::new(Arc::clone(&venue_state)),
-        cancel_calls: Arc::clone(&cancel_calls),
-    });
+    let adapter: Arc<dyn VenueAdapter> = Arc::new(ChaosMockVenue::new(
+        SyntheticLiveVenue::new(Arc::clone(&venue_state)),
+        knobs.clone(),
+    ));
     let mut service = make_service_with_live_override(
         database.clone(),
         backcraft_market::market_data::UpbitClient::synthetic_local("http://127.0.0.1:1")?,
@@ -3336,7 +3322,7 @@ async fn live_cancellation_is_refused_durably_without_a_venue_call() -> TestResu
         return Err(format!("LIVE cancellation was not refused: {refused:?}").into());
     };
     assert_eq!(reason, "LIVE_CANCELLATION_UNSUPPORTED");
-    assert_eq!(cancel_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(knobs.cancel_attempts.load(Ordering::SeqCst), 0);
     assert_eq!(venue_state_counts(&venue_state), (1, 1));
     let after = read_ledger(&service, &session_id).await?;
     assert_eq!(after["orders"], open["orders"]);
@@ -3370,9 +3356,7 @@ async fn live_order_in_flight() -> TestResult<LiveOrderInFlight> {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(
@@ -3432,14 +3416,6 @@ const FLOW_FENCE: &str = "LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION";
 fn is_flow_fence(result: &Result<(), crate::contracts::LabError>) -> bool {
     matches!(result, Err(crate::contracts::LabError::BlockedEvidence(reason))
         if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED"))
-}
-
-/// Wait until the wall clock is in a later whole second than every clock
-/// recorded so far, so the next account read is requested after them.
-async fn past_the_recorded_second() {
-    let now = UtcTimestamp::now().0;
-    let to_next_second = 1_000 - u64::from(now.timestamp_subsec_millis());
-    tokio::time::sleep(std::time::Duration::from_millis(to_next_second + 20)).await;
 }
 
 /// An account read whose balances were computed before our own fill, and
@@ -3784,9 +3760,7 @@ async fn a_bar_skipped_after_an_own_fill_in_the_same_second_is_redone_and_its_st
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     // Keep the whole journey on one UTC day: only in the first three minutes
     // of a day does this wait.
@@ -3935,9 +3909,7 @@ async fn acknowledgement_refuses_a_venue_that_serves_another_mode() -> TestResul
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(
@@ -4042,9 +4014,7 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     // Keep the journey on one UTC day.
     let into_day = UtcTimestamp::now().0.timestamp().rem_euclid(86_400);
@@ -4139,6 +4109,9 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
         max_estimated_slippage_bps: Some(30),
         max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
+        trailing_stop_bps: None,
+        breakeven_trigger_bps: None,
+        breakeven_offset_bps: None,
     };
 
     // Session A buys 0.002 BTC at 100,000,000 (fee 100) from 350,000 KRW.
@@ -4156,7 +4129,7 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
         .refresh_account(AutomationSessionMode::Live, LIVE_ACCOUNT_ID)
         .await?;
     seed_causal_buy_at(&database, &policy, &first, minutes(2), 100_000_000).await?;
-    seed_fresh_book(&service)?;
+    seed_fresh_book_100m(&service)?;
     let mut passes = Vec::new();
     for _ in 0..4 {
         past_the_recorded_second().await;
@@ -4331,7 +4304,7 @@ async fn a_new_session_after_a_hand_sale_and_release_recovers_through_an_acknowl
     assert_eq!(resumed.session.state, AutomationSessionState::Running);
     serve(&[latest, minutes(1)]);
     past_the_recorded_second().await;
-    seed_fresh_book(&service)?;
+    seed_fresh_book_100m(&service)?;
     let decided = service
         .process_due_automation_sessions(UtcTimestamp::now())
         .await;
@@ -4370,9 +4343,7 @@ async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> Tes
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     {
@@ -4427,7 +4398,7 @@ async fn a_live_start_waits_for_a_stopped_holders_release_on_its_market() -> Tes
     let mut passes = Vec::new();
     for _ in 0..4 {
         past_the_recorded_second().await;
-        seed_fresh_book(&service)?;
+        seed_fresh_book_100m(&service)?;
         passes.push(
             service
                 .process_due_automation_sessions(UtcTimestamp::now())
@@ -4519,9 +4490,7 @@ async fn a_deposit_does_not_change_an_allocated_sessions_size() -> TestResult {
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     venue_state
@@ -4600,7 +4569,7 @@ async fn a_deposit_does_not_change_an_allocated_sessions_size() -> TestResult {
     let mut passes = Vec::new();
     for _ in 0..4 {
         past_the_recorded_second().await;
-        seed_fresh_book(&service)?;
+        seed_fresh_book_100m(&service)?;
         passes.push(
             service
                 .process_due_automation_sessions(UtcTimestamp::now())
@@ -4645,19 +4614,13 @@ async fn a_deposit_does_not_change_an_allocated_sessions_size() -> TestResult {
 /// The recovery needs a fresh mark, and the fenced session neither reached the bar
 /// batch nor advanced its cursor, so it stayed fenced with the position held.
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one journey from a guarded entry through the readback fence to its clearing"
-)]
 async fn an_order_readback_fence_saves_new_bars_and_clears_once_the_order_is_read() -> TestResult {
     use axum::http::StatusCode;
 
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
 
     // The decision bar is one minute old; the provider already has the next one.
@@ -4772,9 +4735,7 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let service = live_service(
         database.clone(),
@@ -4822,9 +4783,30 @@ async fn a_live_start_is_admitted_while_private_recovery_is_closed_and_never_rep
         .await?;
     assert!(pending.is_empty());
 
-    let started = service
-        .write_automation_session(start("synthetic-start-during-recovery")?)
+    let mut recovery_start = start("synthetic-start-during-recovery")?;
+    let recovery_account = service
+        .automation_venue(AutomationSessionMode::Live)
+        .account_identity();
+    let policy_for_appr = policy.clone();
+    let start_for_appr = recovery_start.clone();
+    let approval_id = database
+        .call("test_reg_appr_during_recovery", move |store| {
+            backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                store,
+                &recovery_account,
+                &policy_for_appr,
+                &start_for_appr,
+                UtcTimestamp::now(),
+            )
+        })
         .await?;
+    if let AutomationSessionWrite::Start {
+        approval_id: slot, ..
+    } = &mut recovery_start
+    {
+        *slot = Some(approval_id);
+    }
+    let started = service.write_automation_session(recovery_start).await?;
     assert_eq!(started.session.state, AutomationSessionState::Running);
 
     drop(service);
@@ -4867,9 +4849,7 @@ impl ProtectionLiveFixture {
         let root = TestRoot::new()?;
         let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
         let database = owner.handle();
-        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-            backcraft_upbit::upbit::risk::RiskConfig::default(),
-        );
+        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
         let risk_guard_control = Arc::new(risk_guard_control);
         let control = start_live_control(database.clone(), Arc::clone(&risk_guard_control)).await?;
         let (gate, gate_control) = LiveOrderSendGate::new_disabled();
@@ -5231,9 +5211,7 @@ impl FencedHoldFixture {
         let root = TestRoot::new()?;
         let owner = DatabaseOwner::open_with_live_order_control(root.0.clone(), true)?;
         let database = owner.handle();
-        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-            backcraft_upbit::upbit::risk::RiskConfig::default(),
-        );
+        let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
         let control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
         let (gate, gate_control) = LiveOrderSendGate::new_disabled();
         let live_control = LiveOrderControlService::new(
@@ -5892,9 +5870,7 @@ async fn an_owner_account_refresh_reads_a_stopped_live_session_once_per_interval
     let root = TestRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (risk_guard, risk_guard_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let _control = start_live_control(database.clone(), Arc::new(risk_guard_control)).await?;
     let venue_state = Arc::new(Mutex::new(SyntheticVenueState::new()));
     let service = live_service(

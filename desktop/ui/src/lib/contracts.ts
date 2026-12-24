@@ -19,7 +19,6 @@ export type * from './contracts/automation-review';
 export type * from './contracts/decision';
 export type * from './contracts/liveops';
 export type * from './contracts/live-status';
-export type * from './contracts/upbit';
 export type * from './contracts/system';
 export type * from './contracts/portfolio-overview';
 export type * from './contracts/session-chart';

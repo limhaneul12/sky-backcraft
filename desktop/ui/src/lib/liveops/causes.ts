@@ -1,4 +1,4 @@
-import type { AutomationSessionView, EntryBlockCategory, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
+import type { EntryBlockCategory, AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import { formatKrw } from '@/lib/decimal';
 import { knownBlockCodeLabel, labelOfBlockReason } from './labels';
 import { describeRecoveryReason, recoveryRemedy } from './positionManagement';
@@ -51,8 +51,11 @@ export interface LadderContext {
   orderControlAvailable?: boolean | null;
   /** The session's `unresolved_order_count`; absent means not read (the generic code is then kept). */
   unresolvedOrderCount?: number | null;
+  sessionState?: string | null;
   /** The session's raw `recovery_reason`. */
   recoveryReason?: string | null;
+  /** Side of the refused order, when the refusal is one order's. */
+  side?: 'BID' | 'ASK' | null;
 }
 
 const ACCOUNT_FLOW_CODES: ReadonlySet<string> = new Set([
@@ -70,6 +73,185 @@ const exact = (...codes: string[]) => {
   return (code: string) => set.has(code);
 };
 
+/** `CODE: detail` is how an order refusal is stored; the code is the part before the colon. */
+const refusalHead = (code: string) => code.split(':', 1)[0] ?? code;
+
+/** The one stale-feed release, documented as a whole string in docs/mcp_guide/live-trading-mcp.md. */
+const STALE_RELEASE = 'BLOCKED_EVIDENCE: finalized feed became stale before send';
+
+/** Orderbook guard codes: what happened, and what to check. `EXIT_ESTIMATE_` wraps the same codes. */
+const BOOK_GUARD_KO: Readonly<Record<string, readonly [label: string, check: string]>> = {
+  ORDERBOOK_SPREAD_EXCEEDED: ['호가 스프레드가 한도를 넘었습니다', '호가창의 스프레드와 세션의 스프레드 한도를 확인하십시오'],
+  ORDERBOOK_SLIPPAGE_EXCEEDED: ['예상 슬리피지가 한도를 넘었습니다', '호가 잔량, 주문 금액, 세션의 슬리피지 한도를 확인하십시오'],
+  ORDERBOOK_STALE: ['호가가 너무 오래되었습니다', '실시간 시세 연결 상태를 확인하십시오'],
+  ORDERBOOK_UNAVAILABLE: ['호가를 받지 못했습니다', '실시간 시세 연결 상태를 확인하십시오'],
+  ORDERBOOK_INVALID_OR_CROSSED: ['호가가 비정상(역전 또는 마켓 불일치)입니다', '해당 마켓의 호가와 시세 연결 상태를 확인하십시오'],
+  INSUFFICIENT_ORDERBOOK_DEPTH: ['호가 잔량이 부족합니다', '호가 잔량과 주문 금액을 확인하십시오'],
+};
+
+const MARKET_GUARD_KO: Readonly<Record<string, readonly [label: string, check: string]>> = {
+  MARKET_INVESTMENT_WARNING_ACTIVE: ['투자 유의 종목이라 매수하지 않았습니다', '업비트 공지와 정책의 대상 마켓을 확인하십시오'],
+  MARKET_NOT_LISTED_IN_KRW_CATALOG: ['원화 마켓 목록에 없는 종목이라 매수하지 않았습니다', '정책의 대상 마켓이 업비트에서 거래 중인지 확인하십시오'],
+  MARKET_CATALOG_UNVERIFIED: ['마켓 목록을 확인하지 못해 매수하지 않았습니다', '업비트 공개 API 연결 상태를 확인하십시오'],
+};
+
+const UNPROTECTED_SELL = '매도 주문은 전송되지 않았고 이 포지션을 보호하는 주문이 없습니다';
+
+const sideWord = (side: LadderContext['side']) => (side === 'ASK' ? '매도 ' : side === 'BID' ? '매수 ' : '');
+
+/** Refusals of one LIVE order (`INTENT_REJECTED` reasons). Read by the gate ladder and the timeline. */
+const REFUSAL_RULES: readonly Rule[] = [
+  {
+    key: 'book_guard',
+    keyOf: (code) => `book_guard:${refusalHead(code)}`,
+    rank: 6,
+    match: (code) => refusalHead(code) in BOOK_GUARD_KO,
+    examples: Object.keys(BOOK_GUARD_KO).map((code) => `${code}: detail`),
+    label: (code) => `${BOOK_GUARD_KO[refusalHead(code)]![0]}. 매수하지 않았습니다`,
+    remedy: (code) => remedy('none', BOOK_GUARD_KO[refusalHead(code)]![1]),
+  },
+  {
+    // The entry was sized for its exit and the bid side could not take it back.
+    key: 'exit_estimate',
+    keyOf: (code) => `exit_estimate:${refusalHead(code)}`,
+    rank: 6,
+    match: (code) => refusalHead(code).startsWith('EXIT_ESTIMATE_'),
+    examples: ['EXIT_ESTIMATE_ORDERBOOK_SLIPPAGE_EXCEEDED: detail', 'EXIT_ESTIMATE_VOLUME_OVERFLOW'],
+    label: (code) => {
+      const inner = BOOK_GUARD_KO[refusalHead(code).slice('EXIT_ESTIMATE_'.length)]?.[0];
+      return `산 뒤 전량을 되팔 때의 조건을 맞추지 못해 매수하지 않았습니다${inner ? ` (${inner})` : ''}`;
+    },
+    remedy: () => remedy('none', '매수호가 잔량, 보유 수량과 주문 금액, 세션의 호가 조건을 확인하십시오'),
+  },
+  {
+    key: 'market_guard',
+    keyOf: (code) => `market_guard:${refusalHead(code)}`,
+    rank: 6,
+    match: (code) => refusalHead(code) in MARKET_GUARD_KO,
+    examples: Object.keys(MARKET_GUARD_KO).map((code) => `${code}: detail`),
+    label: (code) => MARKET_GUARD_KO[refusalHead(code)]![0],
+    remedy: (code) => remedy('none', MARKET_GUARD_KO[refusalHead(code)]![1]),
+  },
+  {
+    key: 'stale_release',
+    rank: 5,
+    match: exact(STALE_RELEASE),
+    examples: [STALE_RELEASE],
+    label: (_code, context) => `확정 시세가 늦어져 예약한 ${sideWord(context.side)}주문을 보내지 않고 해제했습니다`,
+    remedy: (_code, context) =>
+      remedy(
+        'none',
+        context.side === 'ASK'
+          ? `${UNPROTECTED_SELL}. 보유 수량, 시세 연결, 세션 상태를 확인하십시오`
+          : '시세 연결과 세션 상태를 확인하십시오',
+      ),
+  },
+  {
+    key: 'sending_disabled',
+    rank: 1,
+    match: exact('LIVE_ORDER_SENDING_DISABLED'),
+    examples: ['LIVE_ORDER_SENDING_DISABLED'],
+    label: (_code, context) => `실주문 전송이 꺼져 있어 ${sideWord(context.side)}주문을 보내지 않았습니다`,
+    remedy: (_code, context) =>
+      remedy(
+        'none',
+        context.side === 'ASK'
+          ? `${UNPROTECTED_SELL}. 상단의 실주문 전송 상태와 보유 수량을 확인하십시오`
+          : '상단의 실주문 전송 상태를 확인하십시오',
+      ),
+  },
+];
+
+/** Reasons the server writes before it sends an order: what blocked it, and what to check. */
+const BEFORE_SEND_KO: Readonly<Record<string, readonly [why: string, check: string]>> = {
+  LIVE_TRADING_DISABLED: ['서버에서 실거래 실행이 꺼져 있습니다', '상단의 실주문 전송 상태와 서버 시작 설정을 확인하십시오'],
+  PRIVATE_ACCOUNT_RECOVERY_REQUIRED: ['계좌 연결이 복구되지 않았습니다', '계좌 연결 상태를 확인하십시오'],
+  VENUE_ACCOUNT_SCOPE_MISMATCH: ['주문의 계좌가 연결된 업비트 계좌와 다릅니다', '연결된 업비트 API 키의 계좌를 확인하십시오'],
+  EMERGENCY_STOP_BLOCKS_ORDER_CLAIM: ['긴급 정지가 걸려 있습니다', '긴급 정지 상태를 확인하십시오'],
+  TRADING_PAUSE_BLOCKS_ORDER_CLAIM: ['거래 제어가 일시정지 상태입니다', '거래 제어 상태를 확인하십시오'],
+  VENUE_REQUEST_THROTTLED_BEFORE_SEND: ['업비트 요청 한도에 걸렸습니다', '잠시 뒤 주문 내역과 요청 상태를 확인하십시오'],
+  VENUE_REQUESTS_BLOCKED_BEFORE_SEND: ['업비트 요청이 차단된 상태입니다', '업비트 API 연결 상태를 확인하십시오'],
+  ORDER_REQUEST_SIGNING_FAILED: ['주문 요청에 서명하지 못했습니다', '업비트 API 키 설정을 확인하십시오'],
+  ORDER_REQUEST_INVALID: ['주문 요청 값이 올바르지 않습니다', '주문 금액, 수량과 서버 로그를 확인하십시오'],
+  SESSION_FENCED_BEFORE_SEND: ['세션이 실행 상태를 벗어나(복구 대기 등) 예약한 주문을 해제했습니다', '세션 상태를 확인하십시오'],
+};
+
+/**
+ * Outcomes of one order, kept out of the gate ladder: several codes mean something else as an
+ * admission block (`LIVE_TRADING_DISABLED`, `PRIVATE_ACCOUNT_RECOVERY_REQUIRED`).
+ */
+const ORDER_OUTCOME_RULES: readonly Rule[] = [
+  {
+    key: 'before_send',
+    rank: 0,
+    match: (code) => refusalHead(code) in BEFORE_SEND_KO,
+    examples: Object.keys(BEFORE_SEND_KO),
+    label: (code, context) => `${BEFORE_SEND_KO[refusalHead(code)]![0]}. ${sideWord(context.side)}주문은 전송되지 않았습니다`,
+    remedy: (code, context) => {
+      const check = BEFORE_SEND_KO[refusalHead(code)]![1];
+      return remedy('none', context.side === 'ASK' ? `${UNPROTECTED_SELL}. ${check}` : check);
+    },
+  },
+  {
+    key: 'venue_rejected',
+    rank: 0,
+    match: (code) => code.startsWith('VENUE_REJECTED:'),
+    examples: ['VENUE_REJECTED:insufficient_funds_ask'],
+    label: (_code, context) => `거래소가 ${sideWord(context.side)}주문을 거부했습니다`,
+    remedy: (_code, context) =>
+      remedy(
+        'none',
+        context.side === 'ASK'
+          ? '거부 이름, 업비트 주문 내역, 보유 수량을 확인하십시오'
+          : '거부 이름, 업비트 주문 내역, 주문 가능 잔고, 주문 금액을 확인하십시오',
+      ),
+  },
+  {
+    key: 'not_found_released',
+    rank: 0,
+    match: exact('VENUE_ORDER_NOT_FOUND_RELEASED'),
+    examples: ['VENUE_ORDER_NOT_FOUND_RELEASED'],
+    label: (_code, context) => `거래소에 닿지 않은 ${sideWord(context.side)}주문이라 서버가 취소 처리했습니다`,
+    remedy: (_code, context) =>
+      remedy(
+        'none',
+        context.side === 'ASK'
+          ? '예약이 풀렸습니다. 매도는 실행되지 않았고 포지션을 그대로 보유하고 있습니다. 업비트 주문 내역에 실제로 없는지와 보유 수량을 확인하십시오'
+          : '예약금이 풀렸습니다. 업비트 주문 내역에 실제로 없는지와 보유 수량을 확인하십시오',
+      ),
+  },
+  {
+    key: 'exit_waiting',
+    rank: 0,
+    match: exact('RESERVED_EXIT_AWAITING_SEND'),
+    examples: ['RESERVED_EXIT_AWAITING_SEND'],
+    label: () => '예약한 매도 주문이 전송을 기다리고 있습니다',
+    remedy: () =>
+      remedy(
+        'none',
+        '봉은 저장하지만 이 주문이 나가기 전에는 새로 판단하지 않습니다. 실주문 전송 상태, 계좌 연결, 세션 상태를 확인하십시오',
+      ),
+  },
+];
+
+/**
+ * The Korean sentence for a stored order reason, or `null` when this build has no name for it.
+ * `venueError` is the exchange's own error name, shown as it came.
+ */
+export function describeOrderRefusal(
+  reason: string,
+  side: LadderContext['side'],
+): { label: string; action: string; venueError: string | null } | null {
+  const rule = [...REFUSAL_RULES, ...ORDER_OUTCOME_RULES].find((candidate) => candidate.match(reason));
+  if (!rule) return null;
+  const context = { side };
+  return {
+    label: rule.label!(reason, context),
+    action: renderRemedy(rule.remedy!(reason, context))!,
+    venueError: reason.startsWith('VENUE_REJECTED:') ? reason.slice('VENUE_REJECTED:'.length) : null,
+  };
+}
+
 /**
  * Lower rank is read first, root cause before consequence:
  * emergency stop, then the send switch / trading control / grant, then the account-flow
@@ -82,6 +264,7 @@ const READBACK_RECOVERY_HEADS: ReadonlySet<string> = new Set([
 ]);
 
 const RULES: readonly Rule[] = [
+  ...REFUSAL_RULES,
   {
     key: 'emergency',
     rank: 0,
@@ -175,8 +358,7 @@ const RULES: readonly Rule[] = [
     rank: 4,
     match: exact('RECONCILIATION_REQUIRED', 'UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED'),
     examples: ['RECONCILIATION_REQUIRED', 'UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED'],
-    remedy: () =>
-      remedy('wait-server', '미확정 주문의 대조가 끝나면 풀립니다. 결과는 실계좌 조회·대조 탭에서 볼 수 있습니다'),
+    remedy: () => remedy('wait-server', '미확정 주문의 대조가 끝나면 풀립니다'),
   },
   {
     key: 'account_recovery',
@@ -274,19 +456,12 @@ const RULES: readonly Rule[] = [
 ];
 
 /**
- * The codes each rule is exercised with, for the structural table in `remedies.test.ts`: a rule
- * that names a step must list a code there, so a market-affecting remedy cannot live outside it.
+ * The codes each rule is exercised with: `remedies.test.ts` renders every rule's text from them, so
+ * a rule's step cannot escape the wording checks there.
  */
 export const CAUSE_RULE_EXAMPLES: ReadonlyArray<{ key: string; examples: readonly string[] }> = RULES.map(
   ({ key, examples }) => ({ key, examples }),
 );
-
-/** The step a code carries on the cause ladder, rendered from its typed remedy. */
-export function causeRemedyOf(code: string, context: LadderContext = {}): Remedy {
-  const rule = RULES.find((candidate) => candidate.match(code));
-  if (rule) return rule.remedy?.(code, context) ?? remedy('none');
-  return knownBlockCodeLabel(code) === null ? remedy('none', UNKNOWN_DESCRIPTION) : remedy('none');
-}
 
 /**
  * A code this build cannot name is read right after the emergency stop and the control and
@@ -305,26 +480,6 @@ function normalize(reason: EntryBlockCategory | string): { code: string; label: 
   if ('DATA_BLOCKED_OR_STALE' in reason) return { code: reason.DATA_BLOCKED_OR_STALE.detail, label: null };
   if ('INSUFFICIENT_RISK_BUDGET' in reason) return { code: reason.INSUFFICIENT_RISK_BUDGET.reason, label: null };
   return { code: Object.keys(reason as object)[0] ?? 'UNKNOWN', label: null };
-}
-
-/**
- * BUY refusals storage applies at admission that the readiness projection does not report: a LIVE
- * session with no bound capital allocation, or one whose frozen risk lacks the hard stop or an
- * entry book guard (an exit-only session). Port of `buy_refusals` in `live_status_builder.rs`.
- */
-export function buyRefusals(session: AutomationSessionView | null | undefined): string[] {
-  if (!session || session.mode !== 'LIVE') return [];
-  const risk = session.risk;
-  const unguarded =
-    risk.hard_stop_loss_bps == null ||
-    risk.max_orderbook_age_seconds == null ||
-    risk.max_spread_bps == null ||
-    risk.max_estimated_slippage_bps == null;
-  const unallocated = session.account_risk != null && session.account_risk.capital_allocation == null;
-  return [
-    ...(unguarded ? ['LIVE_ENTRY_EXIT_GUARANTEE_MISSING'] : []),
-    ...(unallocated ? ['CAPITAL_ALLOCATION_REQUIRED'] : []),
-  ];
 }
 
 /**

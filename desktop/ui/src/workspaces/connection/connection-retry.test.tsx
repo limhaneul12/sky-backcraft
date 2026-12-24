@@ -5,6 +5,7 @@ import { McpToolError, type McpDesktopClient } from '@/lib/api';
 import type { RealtimeStatus } from '@/lib/contracts';
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
 import { ConnectionWorkspace } from './ConnectionWorkspace';
+import { formatAgeFromUtc } from './format';
 import { restartCooldownMs } from './useRestartPrivateFeed';
 
 const overrides = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
@@ -130,4 +131,14 @@ describe('account sync', () => {
     fireEvent.click(button);
     await waitFor(() => expect(readAccount).toHaveBeenCalledWith({ session_id: 's1' }));
   });
+});
+
+it('carries 119.6 seconds into 2분 0초 instead of printing 1분 60초', () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+  try {
+    expect(formatAgeFromUtc(new Date(NOW - 119_600).toISOString()).text).toBe('2분 0초 전');
+  } finally {
+    vi.useRealTimers();
+  }
 });

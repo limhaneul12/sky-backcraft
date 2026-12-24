@@ -1,4 +1,4 @@
 interface:
-  display_name: "Backcraft connection, OAuth & governance"
-  short_description: "MCP/CLI routing, OAuth scopes, realtime readiness, LIVE protection and governance"
-  default_prompt: "Use $backcraft-connect to check the MCP/CLI endpoint split, OAuth scopes, and realtime/LIVE readiness before acting."
+  display_name: "Backcraft connection, local MCP & governance"
+  short_description: "Loopback MCP/CLI routing, read/control roles, realtime readiness, LIVE protection and governance"
+  default_prompt: "Use $backcraft-connect to check the loopback MCP/CLI endpoint split, local trading role, and realtime/LIVE readiness before acting."

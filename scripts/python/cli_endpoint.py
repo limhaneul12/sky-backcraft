@@ -3,7 +3,7 @@
 `backcraft mcp-serve` (every exposure) publishes
 `<data-root>/.cli-endpoint.json`: a 0600 file naming its 127.0.0.1-only CLI
 listener and a per-process bearer token. The authoring and maintenance tools
-that the Local/OAuth MCP endpoints no longer serve are reached by sending
+that the Local/Trading MCP endpoints no longer serve are reached by sending
 the same JSON-RPC to that URL with `Authorization: Bearer <token>`.
 """
 

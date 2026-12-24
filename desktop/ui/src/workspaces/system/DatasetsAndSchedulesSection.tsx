@@ -66,7 +66,7 @@ export const DatasetsAndSchedulesSection = memo(function DatasetsAndSchedulesSec
       if (!client) {
         throw new Error('MCP client unavailable');
       }
-      return client.collectionSchedule({ action: 'list', offset: 0, limit: 50 }, signal);
+      return client.collectionSchedule({ action: 'list', cursor: 0, limit: 50 }, signal);
     },
     enabled: Boolean(client),
     retry: retryStartupRead,

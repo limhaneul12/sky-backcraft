@@ -69,22 +69,6 @@
     },
     {
       "properties": {
-        "kind": {
-          "const": "evidence_snapshot",
-          "type": "string"
-        },
-        "snapshot_id": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "snapshot_id"
-      ],
-      "type": "object"
-    },
-    {
-      "properties": {
         "artifact_id": {
           "type": "string"
         },
@@ -196,10 +180,6 @@
           "type": "string"
         },
         {
-          "const": "evidence_snapshot",
-          "type": "string"
-        },
-        {
           "const": "artifact",
           "type": "string"
         },
@@ -231,9 +211,6 @@
       "type": "string"
     },
     "session_id": {
-      "type": "string"
-    },
-    "snapshot_id": {
       "type": "string"
     },
     "suite_id": {

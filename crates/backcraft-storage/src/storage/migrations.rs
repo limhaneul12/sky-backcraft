@@ -167,6 +167,21 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0033_strategy_capital_allocations",
         include_str!("migrations/0033_strategy_capital_allocations.sql"),
     ),
+    (
+        34,
+        "0034_hot_read_indexes",
+        include_str!("migrations/0034_hot_read_indexes.sql"),
+    ),
+    (
+        35,
+        "0035_automation_tactical_order",
+        include_str!("migrations/0035_automation_tactical_order.sql"),
+    ),
+    (
+        36,
+        "0036_drop_retired_tables",
+        include_str!("migrations/0036_drop_retired_tables.sql"),
+    ),
 ];
 
 pub(super) fn apply(connection: &mut Connection) -> Result<(), LabError> {
@@ -240,6 +255,37 @@ pub(super) fn apply(connection: &mut Connection) -> Result<(), LabError> {
         return Err(LabError::DataCorrupt(format!(
             "foreign key check failed: table={table} rowid={rowid} parent={parent} key={key}"
         )));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn apply_through(
+    connection: &mut Connection,
+    max_version: usize,
+) -> Result<(), LabError> {
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys=ON; \
+             CREATE TABLE IF NOT EXISTS schema_migrations (\
+                 version INTEGER PRIMARY KEY, \
+                 name TEXT NOT NULL UNIQUE, \
+                 checksum TEXT NOT NULL, \
+                 applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\
+             ) STRICT;",
+        )
+        .map_err(sql_error)?;
+    for &(version, name, sql) in &MIGRATIONS[..max_version] {
+        let checksum = ContentHash::of_bytes(sql.as_bytes()).to_string();
+        let transaction = connection.transaction().map_err(sql_error)?;
+        transaction.execute_batch(sql).map_err(sql_error)?;
+        transaction
+            .execute(
+                "INSERT INTO schema_migrations(version,name,checksum) VALUES (?1,?2,?3)",
+                params![version, name, checksum],
+            )
+            .map_err(sql_error)?;
+        transaction.commit().map_err(sql_error)?;
     }
     Ok(())
 }

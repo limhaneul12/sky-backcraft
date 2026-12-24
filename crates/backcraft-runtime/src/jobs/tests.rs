@@ -2,8 +2,8 @@ use super::*;
 use crate::contracts::{
     AssetQuantity, BasisPoints, CandleInterval, CandleObservation, CandleRecord, CostPolicy,
     ExecutionPolicy, MarketDataOrigin, MarketId, PaperEventKind, PaperMarketRuleScenario,
-    PaperMarketStart, PaperSessionState, PaperSessionWrite, QuoteAmount, RequestId, StrategyKind,
-    TickBand, Weight,
+    PaperMarketStart, PaperSessionState, PaperSessionWrite, QuoteAmount, RequestId, TickBand,
+    Weight,
 };
 use backcraft_storage::storage::RawObjectInput;
 use backcraft_storage::storage::owner::{DatabaseHandle, DatabaseOwner};
@@ -25,9 +25,7 @@ fn saved_paper_review_job_path_is_passive_and_shares_bounded_capacity()
         .build()?;
     let result = runtime.block_on(async {
         let now = UtcTimestamp::now();
-        let session_id =
-            start_paper_test_session(&database, "saved-review-job", StrategyKind::BuyAndHold, now)
-                .await?;
+        let session_id = start_paper_test_session(&database, "saved-review-job", 0, now).await?;
         let sid = session_id.clone();
         database
             .call("pause_review_fixture", move |store| {
@@ -147,13 +145,7 @@ fn paper_review_query_does_not_drive_a_stopped_runtime() -> Result<(), Box<dyn s
         // Keep a RUNNING fixture after the producer has stopped. A query must not
         // reconcile it just because its logical candle boundary is in the past.
         let now = paper_test_time("2025-01-02T00:00:00Z");
-        let session_id = start_paper_test_session(
-            &database,
-            "query-only-review",
-            StrategyKind::BuyAndHold,
-            now,
-        )
-        .await?;
+        let session_id = start_paper_test_session(&database, "query-only-review", 0, now).await?;
         let id = session_id.clone();
         let before = database
             .call("review_before", move |store| {
@@ -168,7 +160,6 @@ fn paper_review_query_does_not_drive_a_stopped_runtime() -> Result<(), Box<dyn s
                 .paper_session_query(crate::contracts::PaperSessionQuery::ReviewEvents {
                     cursor: None,
                     session_id: session_id.clone(),
-                    after_sequence: None,
                     as_of_sequence: None,
                     limit: 1,
                 })
@@ -425,6 +416,7 @@ fn paper_test_start(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: MarketId::parse_upbit("KRW-BTC")?,
             initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,
@@ -458,20 +450,39 @@ async fn publish_paper_test_batch(
 async fn start_paper_test_session(
     database: &DatabaseHandle,
     request_id: &'static str,
-    family: StrategyKind,
+    warmup_bars: usize,
     started_at: UtcTimestamp,
 ) -> Result<crate::contracts::PaperSessionId, LabError> {
     database
         .call("paper_test_start_session", move |store| {
+            let definition = if warmup_bars == 0 {
+                backcraft_engine::engine::test_support::always_long_policy(request_id).definition
+            } else {
+                backcraft_engine::engine::test_support::ema_vol_rules_policy(
+                    warmup_bars,
+                    warmup_bars.saturating_sub(1).max(1),
+                    request_id,
+                )
+                .definition
+            };
+            let created = store.write_policy(
+                &crate::contracts::PolicyWrite::Create {
+                    request_id: RequestId::from_seed(&format!("policy:{request_id}")),
+                    definition,
+                },
+                started_at,
+            )?;
             let options = store.paper_start_options()?;
             let option = options
                 .policy_options
                 .iter()
-                .find(|option| option.family == family && option.supported)
+                .find(|option| option.reference == created.snapshot.reference && option.supported)
                 .ok_or_else(|| LabError::InvalidConfig("test policy unavailable".into()))?;
-            if family == StrategyKind::S1 && option.decision_warmup_bars != 100 {
+            if warmup_bars > 0
+                && usize::try_from(option.decision_warmup_bars).ok() != Some(warmup_bars)
+            {
                 return Err(LabError::Internal(format!(
-                    "fixture expects S1 100-bar warmup, got {}",
+                    "fixture expects {warmup_bars}-bar warmup, got {}",
                     option.decision_warmup_bars
                 )));
             }
@@ -521,16 +532,9 @@ fn paper_data_gap_is_session_local_and_runtime_keeps_typed_stop_available()
         let local_only = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
         let jobs = JobRuntime::start(database.clone(), local_only, root.clone(), None).await?;
         let service = jobs.service();
-        let s1 =
-            start_paper_test_session(&database, "s1-gap-session", StrategyKind::S1, started_at)
-                .await?;
-        let buy_hold = start_paper_test_session(
-            &database,
-            "buy-hold-gap-session",
-            StrategyKind::BuyAndHold,
-            started_at,
-        )
-        .await?;
+        let s1 = start_paper_test_session(&database, "s1-gap-session", 100, started_at).await?;
+        let buy_hold =
+            start_paper_test_session(&database, "buy-hold-gap-session", 0, started_at).await?;
 
         let gap_start = UtcTimestamp(boundary.0 + chrono::Duration::minutes(1));
         let post_start = vec![
@@ -646,104 +650,6 @@ async fn wait_terminal_attempt(
 }
 
 #[test]
-fn queued_job_cancellation_and_recovery() -> Result<(), Box<dyn std::error::Error>> {
-    let (root, _guard) = temp_root("queued-cancel");
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        let jobs = JobRuntime::start(
-            database.clone(),
-            UpbitClient::synthetic_local("http://127.0.0.1:9")?,
-            root.clone(),
-            None,
-        )
-        .await?;
-        let service = jobs.service();
-
-        // 1. Occupy the single running slot with a blocker claimed attempt
-        let blocker_sub = queue_test_submission("blocker-job-1")?;
-        let blocker = database
-            .call("submit_blocker", move |store| {
-                let job = store.submit_job(&blocker_sub, UtcTimestamp::now())?;
-                let claimed = store.claim_next(UtcTimestamp::now())?;
-                assert!(claimed.is_some());
-                Ok::<_, LabError>(job)
-            })
-            .await?;
-
-        // 2. Submit the target job - it must stay Queued because running == 1
-        let submission = queue_test_submission("queued-job-1")?;
-        let admitted = database
-            .call("submit_queued", move |store| {
-                store.submit_job(&submission, UtcTimestamp::now())
-            })
-            .await?;
-
-        let mid_status = service.status().await?;
-        assert_eq!(mid_status.queued_attempts, 1);
-        assert_eq!(mid_status.running_attempts, 1);
-
-        // 3. Cancel the queued job via service control
-        let cancelled = service
-            .control(JobControl::Cancel {
-                job_id: admitted.id.clone(),
-            })
-            .await?;
-        assert!(
-            cancelled
-                .attempts
-                .last()
-                .is_some_and(|a| matches!(a.state, AttemptState::Cancelled { .. }))
-        );
-
-        // 4. Release the blocker
-        let blocker_attempt_id = blocker.attempts[0].id.clone();
-        database
-            .call("release_blocker", move |store| {
-                store.finish_attempt(
-                    &blocker_attempt_id,
-                    AttemptState::Cancelled {
-                        ended_at: UtcTimestamp::now(),
-                        reason: "blocker done".into(),
-                    },
-                )
-            })
-            .await?;
-
-        // 5. Verify runner status is completely recovered and admission is open
-        let status = service.status().await?;
-        assert!(status.admission_open);
-        assert!(status.runner_available);
-        assert_eq!(status.active_job_id, None);
-        assert_eq!(status.queued_attempts, 0);
-        assert_eq!(status.running_attempts, 0);
-
-        // 6. Submit a new job through service and verify normal processing
-        let next_submission = queue_test_submission("next-job-after-cancel")?;
-        let next_job = service.submit(next_submission).await?;
-        let observed = wait_terminal_attempt(&service, next_job.id, 1).await?;
-        assert!(matches!(
-            observed.attempts[0].state,
-            AttemptState::Failed { .. }
-        ));
-
-        let final_status = service.status().await?;
-        assert!(final_status.admission_open);
-        assert!(final_status.runner_available);
-        assert_eq!(final_status.active_job_id, None);
-
-        jobs.shutdown().await?;
-        Ok::<(), Box<dyn std::error::Error>>(())
-    });
-    drop(runtime);
-    let _ = owner.shutdown();
-    result
-}
-
-#[test]
 fn status_self_heals_stale_active_when_running_attempts_is_zero()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, _guard) = temp_root("status-heal");
@@ -797,61 +703,8 @@ fn status_self_heals_stale_active_when_running_attempts_is_zero()
 }
 
 #[test]
-fn restart_recovers_interrupted_attempts() -> Result<(), Box<dyn std::error::Error>> {
-    let (root, _guard) = temp_root("restart-recovery");
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    // 1. Submit a job and claim it directly to put it into Running state in SQLite
-    let submission = queue_test_submission("unrecovered-job")?;
-    let unrecovered_id = runtime.block_on(async {
-        let job = database
-            .call("submit_unrecovered", move |store| {
-                store.submit_job(&submission, UtcTimestamp::now())
-            })
-            .await?;
-        let claimed = database
-            .call("claim_unrecovered", |store| {
-                store.claim_next(UtcTimestamp::now())
-            })
-            .await?;
-        assert!(claimed.is_some());
-        Ok::<_, LabError>(job.id)
-    })?;
-
-    // 2. Start a fresh JobRuntime - this must recover interrupted attempts
-    let result = runtime.block_on(async {
-        let jobs = JobRuntime::start(
-            database.clone(),
-            UpbitClient::synthetic_local("http://127.0.0.1:9")?,
-            root.clone(),
-            None,
-        )
-        .await?;
-        let service = jobs.service();
-
-        let status = service.status().await?;
-        assert!(status.admission_open);
-        assert!(status.runner_available);
-        assert_eq!(status.active_job_id, None);
-        assert_eq!(status.running_attempts, 0);
-
-        let recovered_job = service.get(unrecovered_id).await?;
-        assert!(recovered_job.attempts[0].state.is_terminal());
-
-        jobs.shutdown().await?;
-        Ok::<(), Box<dyn std::error::Error>>(())
-    });
-    drop(runtime);
-    let _ = owner.shutdown();
-    result
-}
-
-#[test]
-fn cancelled_job_can_be_retried_and_processed() -> Result<(), Box<dyn std::error::Error>> {
+fn queued_job_cancellation_frees_the_runner_and_the_job_can_be_retried()
+-> Result<(), Box<dyn std::error::Error>> {
     let (root, _guard) = temp_root("cancel-retry");
     let owner = DatabaseOwner::open(root.clone())?;
     let database = owner.handle();
@@ -887,6 +740,10 @@ fn cancelled_job_can_be_retried_and_processed() -> Result<(), Box<dyn std::error
             })
             .await?;
 
+        let mid_status = service.status().await?;
+        assert_eq!(mid_status.queued_attempts, 1);
+        assert_eq!(mid_status.running_attempts, 1);
+
         // 3. Cancel target job while queued
         let cancelled = service
             .control(JobControl::Cancel {
@@ -913,6 +770,13 @@ fn cancelled_job_can_be_retried_and_processed() -> Result<(), Box<dyn std::error
                 )
             })
             .await?;
+        let released = service.status().await?;
+        assert!(released.admission_open && released.runner_available);
+        assert_eq!(released.active_job_id, None);
+        assert_eq!(
+            (released.queued_attempts, released.running_attempts),
+            (0, 0)
+        );
 
         // 5. Retry target job via service control
         let retried = service

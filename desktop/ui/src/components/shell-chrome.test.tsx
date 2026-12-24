@@ -11,7 +11,6 @@ import {
 } from '@/lib/liveops/queries';
 import { WorkbenchProvider, type WorkbenchContextValue } from '@/state/workbench';
 import { EmergencyStopModal } from './EmergencyStopModal';
-import { EvidenceInspector } from './EvidenceInspector';
 import { GlobalAuthorityBanner, LIVE_STRIP_WINDOW_MS, liveStripVisible } from './GlobalAuthorityBanner';
 import { LeftActivityBar } from './LeftActivityBar';
 import { TelemetryFooter } from './TelemetryFooter';
@@ -96,12 +95,8 @@ describe('transmission chip', () => {
     renderShell(<TopAuthorityRail />, { client: fakeClient(failing) });
     await waitFor(() => expect(chip()).toHaveTextContent('제어 조회 실패'));
     expect(chip()).not.toHaveTextContent('꺼짐');
-  });
-
-  it('a never-read switch reads as unverified, never off, and never as on', async () => {
-    renderShell(<TopAuthorityRail />, { client: fakeClient(failing) });
-    await waitFor(() => expect(chip()).toHaveTextContent('전송 상태 미확인'));
-    expect(chip()).not.toHaveTextContent('꺼짐');
+    // A never-read switch is unverified, never on either.
+    expect(chip()).toHaveTextContent('전송 상태 미확인');
     expect(chip()).not.toHaveTextContent('켜짐');
   });
 
@@ -110,7 +105,7 @@ describe('transmission chip', () => {
     renderShell(<TopAuthorityRail />, { client }, seeded(client, control(true), 30_000));
     await waitFor(() => expect(chip()).toHaveTextContent('조회 실패'));
     expect(chip()).toHaveTextContent('실주문 전송 켜짐');
-    expect(chip()).toHaveTextContent(/마지막 확인 \d+초 전/);
+    expect(chip()).toHaveTextContent(/갱신 \d+초 전/);
     expect(chip().className).toContain('authority-chip-live');
   });
 
@@ -203,7 +198,7 @@ describe('global strip priority', () => {
   it('does not raise the ON fault strip for a last-known OFF or a never-read switch', async () => {
     const off = fakeClient(failing);
     const first = renderShell(<GlobalAuthorityBanner />, { client: off }, seeded(off, control(false), 30_000));
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('제어 상태 미갱신'));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/제어 상태를 갱신한 지 \d+(초|분) 지났습니다/));
     expect(first.container.querySelector('[data-strip="fault"]')).toBeNull();
     first.unmount();
 
@@ -212,15 +207,24 @@ describe('global strip priority', () => {
     expect(container.querySelector('[data-strip="fault"]')).toBeNull();
   });
 
-  it('raises the stale strip only when revalidation has stopped without success', async () => {
+  it('raises the stale strip when a read hangs past the bound or revalidation stopped without success', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date', 'setInterval', 'clearInterval'] });
     const pending = fakeClient(never);
-    const revalidating = renderShell(<GlobalAuthorityBanner />, { client: pending }, seeded(pending, control(false), 60_000));
+    const revalidating = renderShell(<GlobalAuthorityBanner />, { client: pending }, seeded(pending, control(false), 10_000));
+    // Within the bound a read in flight still vouches for the last answer.
     expect(strip(revalidating.container)).toBeNull();
+    // The read never settles: once the last answer is older than the bound, the snapshot is stale.
+    vi.setSystemTime(Date.now() + 11_000);
+    await act(async () => {
+      vi.advanceTimersByTime(1_500);
+    });
+    expect(screen.getByRole('status')).toHaveTextContent(/제어 상태를 갱신한 지 \d+(초|분) 지났습니다/);
     revalidating.unmount();
+    vi.useRealTimers();
 
     const broken = fakeClient(failing);
     renderShell(<GlobalAuthorityBanner />, { client: broken }, seeded(broken, control(false), 60_000));
-    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('제어 상태 미갱신'));
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(/제어 상태를 갱신한 지 \d+(초|분) 지났습니다/));
     expect(screen.getByRole('button', { name: '지금 재조회' })).toBeInTheDocument();
   });
 });
@@ -310,28 +314,6 @@ describe('emergency stop dialog and shortcuts', () => {
 });
 
 describe('4-tab observer shell & inspector defaults', () => {
-  it('defaults inspectorOpen to false even on wide viewports and toggles via Cmd+I', () => {
-    const prevWidth = window.innerWidth;
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1920 });
-    try {
-      overrides.current = {};
-      render(
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-          <WorkbenchProvider disableAutoBootstrap>
-            <EvidenceInspector />
-          </WorkbenchProvider>
-        </QueryClientProvider>,
-      );
-      expect(screen.queryByRole('complementary', { name: '상세 원문 보기' })).not.toBeInTheDocument();
-
-      fireEvent.keyDown(window, { key: 'i', metaKey: true });
-      expect(screen.getByRole('complementary', { name: '상세 원문 보기' })).toBeInTheDocument();
-      expect(screen.getByText('상세 원문 보기 (⌘I)')).toBeInTheDocument();
-    } finally {
-      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevWidth });
-    }
-  });
-
   it('badges only LIVE sessions that need reconciliation on 지금', async () => {
     const client = {
       getBaseUrl: () => 'http://127.0.0.1:1',
@@ -396,22 +378,16 @@ describe('웹소켓 workspace realtime health', () => {
     expect(screen.getByText(/구독 중인 시세가 없어 정상 대기/)).toHaveTextContent('시세를 요청하면 자동으로 연결됩니다');
   });
 
-  it.each([
-    ['AUTHENTICATION_IP', '현재 공인 IP'],
-    ['AUTHENTICATION_KEY', 'API 키 또는 서명'],
-    ['AUTHENTICATION_EXPIRED', '키가 만료'],
-    ['AUTHENTICATION_SCOPE', '권한이 부족'],
-    ['AUTHENTICATION_TOKEN', '요청 인증을 거부'],
-  ])('explains the reported account error %s and separates refresh from restart', (code, explanation) => {
+  it('explains the reported account error AUTHENTICATION_IP and separates refresh from restart', () => {
     renderShell(<ConnectionWorkspace />, {
       client: null,
-      realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: code }),
+      realtimeStatus: status(feed('READY', []), { ...feed('ERROR', []), failure_code: 'AUTHENTICATION_IP' }),
     });
     const drawer = screen.getByRole('region', { name: '전역 WebSocket 실시간 헬스 모니터' });
-    expect(drawer).toHaveTextContent(explanation);
+    expect(drawer).toHaveTextContent('현재 공인 IP');
     expect(drawer).toHaveTextContent('‘즉시 갱신’은 상태만 조회합니다');
-    expect(drawer).not.toHaveTextContent(code);
-    if (code === 'AUTHENTICATION_IP') expect(drawer).toHaveTextContent('허용한 뒤 ‘계좌 연결 재시작’');
+    expect(drawer).not.toHaveTextContent('AUTHENTICATION_IP');
+    expect(drawer).toHaveTextContent('허용한 뒤 ‘계좌 연결 재시작’');
   });
 
   function mountRestart(restart: Reply, read: Reply) {

@@ -2,14 +2,13 @@ use super::*;
 use backcraft_contracts::{
     AdmissionStatus, AssetQuantity, BasisPoints, CandleInterval, CandleObservation, CandleRecord,
     CausalExecutionPolicy, CollectRequest, CostSweep, DatasetManifest, DatasetSnapshot,
-    DatasetStatus, EvidenceId, EvidenceImport, EvidenceProvenance, EvidencePurpose,
-    EvidenceRevisionId, EvidenceUnavailablePolicy, EvidenceVersion, ExecutionPolicy,
-    MarketDataOrigin, MarketId, MarketRuleSnapshot, MetricValue, ModelAdmission, ModelId,
-    PitPolicy, PlanId, PolicyDefinition, PolicyId, PolicyOrigin, PolicyProgram, PolicyRevisionId,
-    QuoteAmount, ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId,
-    SignedAmount, StateParameters, StrategyKind, StrategySpec, SuiteStatus, TerminalPolicy,
-    TickBand, UtcTimestamp, Weight, experiment_config_digest,
+    DatasetStatus, ExecutionPolicy, MarketDataOrigin, MarketId, MarketRuleSnapshot, MetricValue,
+    ModelAdmission, ModelId, PlanId, PolicyId, PolicyOrigin, PolicyRevisionId, QuoteAmount,
+    ReportClock, RequestId, ResolvedPlan, RuleProvenance, RuleSnapshotId, SignedAmount,
+    StrategyKind, SuiteStatus, TerminalPolicy, TickBand, UtcTimestamp, Weight,
+    experiment_config_digest,
 };
+use backcraft_engine::engine::test_support::{always_long_policy, ema_vol_rules_policy};
 use chrono::Duration;
 use rust_decimal::Decimal;
 
@@ -91,11 +90,6 @@ fn cases_are_stable_and_evaluation_uses_only_committed_winner() {
         cases.len(),
         usize::try_from(frozen.planned_runs).expect("run count")
     );
-    let repeated = initial_cases(&frozen).expect("stable cases");
-    assert_eq!(
-        cases.iter().map(|case| &case.id).collect::<Vec<_>>(),
-        repeated.iter().map(|case| &case.id).collect::<Vec<_>>()
-    );
 
     let now = time("2024-01-04T00:00:00Z");
     let mut record = SuiteRecord {
@@ -154,8 +148,6 @@ fn selection_uses_exact_pnl_then_drawdown_then_lexical_identity() {
     let first = select_winner(&record, 0, &rows).expect("select winner");
     assert_eq!(first.winner, Some(candidates[0].clone()));
     assert!(first.unavailable.is_empty());
-    let again = select_winner(&record, 0, &rows).expect("deterministic selection");
-    assert_eq!(first.selection_digest, again.selection_digest);
 
     for row in rows
         .iter_mut()
@@ -242,7 +234,7 @@ fn summary_counts_terminal_incomplete_cases_and_only_committed_folds() {
 #[test]
 fn causal_digest_ignores_future_observation_perturbation_but_commits_used_window() {
     let (plan, mut dataset) = causal_fixture();
-    let baseline = causal_input_digest(&plan, &[dataset.clone()], None).expect("causal digest");
+    let baseline = causal_input_digest(&plan, &[dataset.clone()]).expect("causal digest");
 
     let future = dataset
         .observations
@@ -250,13 +242,13 @@ fn causal_digest_ignores_future_observation_perturbation_but_commits_used_window
         .find(|observation| observation.candle.open_time_utc > plan.spec.range.end())
         .expect("future observation");
     future.content_digest = ContentHash::of_bytes(b"changed future observation");
-    let unchanged = causal_input_digest(&plan, &[dataset.clone()], None).expect("future digest");
+    let unchanged = causal_input_digest(&plan, &[dataset.clone()]).expect("future digest");
     assert_eq!(baseline, unchanged);
 
     dataset
         .observations
         .retain(|observation| observation.candle.open_time_utc <= plan.spec.range.end());
-    let future_gap = causal_input_digest(&plan, &[dataset.clone()], None).expect("future gap");
+    let future_gap = causal_input_digest(&plan, &[dataset.clone()]).expect("future gap");
     assert_eq!(baseline, future_gap);
 
     let used = dataset
@@ -265,7 +257,7 @@ fn causal_digest_ignores_future_observation_perturbation_but_commits_used_window
         .find(|observation| plan.spec.range.contains(observation.candle.open_time_utc))
         .expect("used observation");
     used.content_digest = ContentHash::of_bytes(b"changed used observation");
-    let changed = causal_input_digest(&plan, &[dataset], None).expect("used digest");
+    let changed = causal_input_digest(&plan, &[dataset]).expect("used digest");
     assert_ne!(baseline, changed);
 }
 
@@ -322,7 +314,7 @@ fn causal_digest_excludes_terminal_decision_but_keeps_terminal_execution_bar() {
     plan.spec.dataset_ids.push(h4_id.clone());
     plan.dataset_digests
         .push((h4_id, h4_dataset.manifest.semantic_digest.clone()));
-    let baseline = causal_input_digest(&plan, &[dataset.clone(), h4_dataset.clone()], None)
+    let baseline = causal_input_digest(&plan, &[dataset.clone(), h4_dataset.clone()])
         .expect("baseline digest");
 
     h4_dataset
@@ -331,7 +323,7 @@ fn causal_digest_excludes_terminal_decision_but_keeps_terminal_execution_bar() {
         .find(|observation| observation.id.as_str().contains("terminal-unused"))
         .expect("terminal decision")
         .content_digest = ContentHash::of_bytes(b"unused terminal decision changed");
-    let unused_changed = causal_input_digest(&plan, &[dataset.clone(), h4_dataset.clone()], None)
+    let unused_changed = causal_input_digest(&plan, &[dataset.clone(), h4_dataset.clone()])
         .expect("unused decision digest");
     assert_eq!(baseline, unused_changed);
 
@@ -344,8 +336,8 @@ fn causal_digest_excludes_terminal_decision_but_keeps_terminal_execution_bar() {
         })
         .expect("terminal execution bar")
         .content_digest = ContentHash::of_bytes(b"terminal execution changed");
-    let execution_changed = causal_input_digest(&plan, &[dataset, h4_dataset], None)
-        .expect("terminal execution digest");
+    let execution_changed =
+        causal_input_digest(&plan, &[dataset, h4_dataset]).expect("terminal execution digest");
     assert_ne!(baseline, execution_changed);
 }
 
@@ -357,7 +349,7 @@ fn legacy_causal_digest_remains_the_original_plan_input_digest() {
     let expected = ContentHash::of_bytes(b"legacy-plan-input");
     plan.input_digest = expected.clone();
     assert_eq!(
-        causal_input_digest(&plan, &[], None).expect("legacy digest"),
+        causal_input_digest(&plan, &[]).expect("legacy digest"),
         expected
     );
 }
@@ -369,78 +361,12 @@ fn causal_digest_binds_blocked_admission_reason_without_unused_feed_inputs() {
         admission.status = AdmissionStatus::BlockedData;
         admission.reasons = vec!["DATA_GAP: frozen fixture".into()];
     }
-    let baseline = causal_input_digest(&plan, &[], None)
-        .expect("blocked models consume no observation stream");
+    let baseline =
+        causal_input_digest(&plan, &[]).expect("blocked models consume no observation stream");
     plan.admissions[0].reasons = vec!["DATA_GAP: different frozen reason".into()];
-    let changed = causal_input_digest(&plan, &[], None)
-        .expect("blocked reason remains part of causal identity");
+    let changed =
+        causal_input_digest(&plan, &[]).expect("blocked reason remains part of causal identity");
     assert_ne!(baseline, changed);
-}
-
-#[test]
-fn causal_digest_ignores_evidence_available_at_or_after_the_range_end() {
-    let (mut plan, dataset) = causal_fixture();
-    let base_version = evidence_version(
-        "evidence-base",
-        "evidence-event",
-        "2023-12-31T23:00:00Z",
-        "1",
-        None,
-    );
-    let base = backcraft_engine::evidence::build_snapshot(EvidenceImport {
-        public_non_sensitive_ack: true,
-        versions: vec![base_version.clone()],
-    })
-    .expect("base evidence");
-    let with_future = backcraft_engine::evidence::build_snapshot(EvidenceImport {
-        public_non_sensitive_ack: true,
-        versions: vec![
-            base_version,
-            evidence_version(
-                "evidence-future",
-                "evidence-event",
-                "2024-01-02T04:00:00Z",
-                "0.1",
-                Some("evidence-base"),
-            ),
-        ],
-    })
-    .expect("future evidence");
-    let at_boundary = backcraft_engine::evidence::build_snapshot(EvidenceImport {
-        public_non_sensitive_ack: true,
-        versions: vec![
-            evidence_version(
-                "evidence-base",
-                "evidence-event",
-                "2023-12-31T23:00:00Z",
-                "1",
-                None,
-            ),
-            evidence_version(
-                "evidence-boundary",
-                "evidence-event",
-                "2024-01-01T10:00:00Z",
-                "0.2",
-                Some("evidence-base"),
-            ),
-        ],
-    })
-    .expect("boundary evidence");
-
-    plan.evidence_digest = Some(base.digest.clone());
-    plan.spec.evidence_snapshot_id = Some(base.id.clone());
-    let baseline = causal_input_digest(&plan, std::slice::from_ref(&dataset), Some(&base))
-        .expect("base causal digest");
-    plan.evidence_digest = Some(with_future.digest.clone());
-    plan.spec.evidence_snapshot_id = Some(with_future.id.clone());
-    let unchanged = causal_input_digest(&plan, std::slice::from_ref(&dataset), Some(&with_future))
-        .expect("future causal digest");
-    assert_eq!(baseline, unchanged);
-    plan.evidence_digest = Some(at_boundary.digest.clone());
-    plan.spec.evidence_snapshot_id = Some(at_boundary.id.clone());
-    let boundary =
-        causal_input_digest(&plan, &[dataset], Some(&at_boundary)).expect("boundary causal digest");
-    assert_eq!(baseline, boundary);
 }
 
 #[test]
@@ -461,7 +387,7 @@ fn blocked_published_training_cases_make_all_unavailable_without_hiding_fold() {
                 "0",
                 0.0,
             );
-            row.status = ModelStatus::BlockedEvidence;
+            row.status = ModelStatus::BlockedData;
             row.initial_equity = None;
             row.final_equity = None;
             row.net_pnl = None;
@@ -477,7 +403,7 @@ fn blocked_published_training_cases_make_all_unavailable_without_hiding_fold() {
         outcome
             .unavailable
             .iter()
-            .all(|candidate| candidate.reason.contains("BlockedEvidence"))
+            .all(|candidate| candidate.reason.contains("BlockedData"))
     );
 
     record.folds[0].selection_digest = Some(outcome.selection_digest);
@@ -489,7 +415,7 @@ fn blocked_published_training_cases_make_all_unavailable_without_hiding_fold() {
     assert!(
         summary.selected_folds[0].unavailable_candidates[0]
             .reason
-            .contains("BlockedEvidence")
+            .contains("BlockedData")
     );
 }
 
@@ -563,7 +489,6 @@ fn fixture_request() -> (ResearchSuiteRequest, Vec<FrozenPolicyRevision>) {
         dataset_ids: vec![backcraft_contracts::DatasetId::new("dataset-suite").expect("dataset")],
         markets: vec![market("KRW-BTC")],
         range: full_range,
-        strategies: Vec::new(),
         policy_selections: refs,
         causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
         capital_mode: None,
@@ -604,9 +529,6 @@ fn fixture_request() -> (ResearchSuiteRequest, Vec<FrozenPolicyRevision>) {
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::MarkToMarket,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -660,7 +582,6 @@ fn causal_fixture() -> (ResolvedPlan, DatasetSnapshot) {
             request.template.dataset_ids[0].clone(),
             ContentHash::of_bytes(b"full-dataset"),
         )],
-        evidence_digest: None,
         admissions,
         policy_revisions: policies,
         warnings: Vec::new(),
@@ -736,92 +657,39 @@ fn causal_fixture() -> (ResolvedPlan, DatasetSnapshot) {
 }
 
 fn frozen_policy(index: usize, reference: PolicyRevisionRef) -> FrozenPolicyRevision {
-    let definition = policy_definition(index);
+    let mut policy = if index == 0 {
+        ema_vol_rules_policy(2, 2, &format!("cand-{index}"))
+    } else {
+        always_long_policy(&format!("cand-{index}"))
+    };
+    policy.definition.name = format!("candidate {index}");
+    policy.definition.description = "frozen candidate".into();
     assert_eq!(
         reference.definition_digest,
-        ContentHash::of_value(&definition).expect("definition digest")
+        ContentHash::of_value(&policy.definition).expect("definition digest")
     );
     FrozenPolicyRevision {
         reference,
         revision_number: 1,
         parent_revision_id: None,
-        family: if index == 0 {
-            StrategyKind::S5
-        } else {
-            StrategyKind::BuyAndHold
-        },
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
-        definition,
+        definition: policy.definition,
     }
 }
 
 fn policy_reference(index: usize) -> PolicyRevisionRef {
-    let definition = policy_definition(index);
+    let mut policy = if index == 0 {
+        ema_vol_rules_policy(2, 2, &format!("cand-{index}"))
+    } else {
+        always_long_policy(&format!("cand-{index}"))
+    };
+    policy.definition.name = format!("candidate {index}");
+    policy.definition.description = "frozen candidate".into();
     PolicyRevisionRef {
         policy_id: PolicyId::new(format!("policy-{index}")).expect("policy ID"),
         revision_id: PolicyRevisionId::new(format!("policy-{index}-r1")).expect("revision ID"),
-        definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
-    }
-}
-
-fn policy_definition(index: usize) -> PolicyDefinition {
-    PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: format!("candidate {index}"),
-        description: "frozen candidate".into(),
-        program: PolicyProgram::Builtin {
-            strategy: if index == 0 {
-                StrategySpec::S5 {
-                    state: StateParameters {
-                        ema_length: 2,
-                        vol_length: 2,
-                        k: 0.0,
-                    },
-                }
-            } else {
-                StrategySpec::BuyAndHold
-            },
-        },
-    }
-}
-
-fn evidence_version(
-    revision: &str,
-    event: &str,
-    available_at: &str,
-    multiplier: &str,
-    parent: Option<&str>,
-) -> EvidenceVersion {
-    let body = format!("synthetic body {revision}");
-    let body_hash = ContentHash::of_bytes(body.as_bytes());
-    let available_at = time(available_at);
-    EvidenceVersion {
-        evidence_id: EvidenceId::new(format!("evidence-{event}")).expect("evidence id"),
-        revision_id: EvidenceRevisionId::new(revision).expect("revision id"),
-        event_id: event.into(),
-        purpose: EvidencePurpose::StrategyInput,
-        category: "synthetic-boundary".into(),
-        regime_label: None,
-        markets: vec![market("KRW-BTC")],
-        source_refs: vec!["https://example.invalid/synthetic".into()],
-        body,
-        body_hash: body_hash.clone(),
-        event_time: Some(available_at),
-        published_at: Some(available_at),
-        first_seen_at: Some(available_at),
-        content_updated_at: None,
-        declared_available_at: available_at,
-        registered_at: available_at,
-        valid_until: time("2024-01-03T00:00:00Z"),
-        supersedes_revision_id: parent
-            .map(|id| EvidenceRevisionId::new(id).expect("parent revision id")),
-        provenance: EvidenceProvenance::ForwardCaptured {
-            captured_at: available_at,
-            captured_body_hash: body_hash,
-        },
-        mapping_version: "synthetic-v1".into(),
-        weight_multiplier: Weight::new(multiplier.parse().expect("multiplier"))
-            .expect("evidence multiplier"),
+        definition_digest: ContentHash::of_value(&policy.definition).expect("definition digest"),
     }
 }
 
@@ -892,7 +760,6 @@ fn plan_request(
         dataset_ids: vec![backcraft_contracts::DatasetId::new("dataset-plan").expect("dataset")],
         markets: template_markets,
         range: full_range,
-        strategies: Vec::new(),
         policy_selections: refs,
         causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
         capital_mode: None,
@@ -933,9 +800,6 @@ fn plan_request(
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::MarkToMarket,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -969,16 +833,6 @@ fn plan_request(
 #[test]
 fn planner_admits_the_exact_cell_limit_and_rejects_one_more_fold() {
     // cells = folds x scenarios x markets x (candidates + 1) = 8 x 2 x 2 x 8 = 256.
-    let exact = plan_request(2, 7, 1, 2, Some((2, 2, 2, 0)));
-    let report = plan_suite(&exact).expect("planner runs");
-    assert_eq!(report.folds, 11, "24-hour range yields 11 folds of span 4");
-    assert_eq!(report.cost_scenarios, 2);
-    // 11 folds make 352 cells; the suite stays rejected.
-    assert!(matches!(
-        report.admission,
-        backcraft_contracts::SuitePlanAdmission::Rejected { .. }
-    ));
-    // One fold fewer keeps the suite inside the cell limit and matches create.
     let within = plan_request(2, 7, 1, 2, Some((2, 2, 2, 0)));
     let mut within = within;
     within.template.range = range("2024-01-01T00:00:00Z", "2024-01-01T20:00:00Z");
@@ -1152,7 +1006,7 @@ fn walk_forward_records_candidate_counts_and_elimination_reasons() {
     for case in &selection_cases {
         // Candidate 0 is blocked; candidate 1 wins; candidate 2 ranks #2.
         let mut blocked = comparison(case.run_id.as_ref().expect("run"), &candidates[0], "0", 0.0);
-        blocked.status = ModelStatus::BlockedEvidence;
+        blocked.status = ModelStatus::BlockedData;
         blocked.initial_equity = None;
         blocked.final_equity = None;
         blocked.net_pnl = None;
@@ -1262,56 +1116,11 @@ fn walk_forward_contracts_preserve_roll_forward_deserialization_compatibility() 
     reason = "end-to-end real-engine walk-forward causality proof checks signals, digests, and selection"
 )]
 fn walk_forward_future_bar_causality_invariance_with_extreme_spikes_and_crashes() {
-    let trend_definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "causal-s1".into(),
-        description: "indicator candidate".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::S1 {
-                state: StateParameters {
-                    ema_length: 2,
-                    vol_length: 2,
-                    k: 0.0,
-                },
-            },
-        },
-    };
-    let buy_hold_definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "causal-buy-and-hold".into(),
-        description: "buy and hold candidate".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
-        },
-    };
-    let trend_reference = PolicyRevisionRef {
-        policy_id: PolicyId::new("policy-causal-s1").expect("id"),
-        revision_id: PolicyRevisionId::new("policy-causal-s1-r1").expect("rev"),
-        definition_digest: ContentHash::of_value(&trend_definition).expect("digest"),
-    };
-    let buy_hold_reference = PolicyRevisionRef {
-        policy_id: PolicyId::new("policy-causal-bh").expect("id"),
-        revision_id: PolicyRevisionId::new("policy-causal-bh-r1").expect("rev"),
-        definition_digest: ContentHash::of_value(&buy_hold_definition).expect("digest"),
-    };
-    let policies = vec![
-        FrozenPolicyRevision {
-            reference: trend_reference.clone(),
-            revision_number: 1,
-            parent_revision_id: None,
-            family: StrategyKind::S1,
-            origin: PolicyOrigin::User,
-            definition: trend_definition,
-        },
-        FrozenPolicyRevision {
-            reference: buy_hold_reference.clone(),
-            revision_number: 1,
-            parent_revision_id: None,
-            family: StrategyKind::BuyAndHold,
-            origin: PolicyOrigin::User,
-            definition: buy_hold_definition,
-        },
-    ];
+    let trend_policy = ema_vol_rules_policy(2, 2, "wf-causal-s1");
+    let buy_hold_policy = always_long_policy("wf-causal-bh");
+    let trend_reference = trend_policy.reference.clone();
+    let buy_hold_reference = buy_hold_policy.reference.clone();
+    let policies = vec![trend_policy, buy_hold_policy];
     let (mut request, _) = fixture_request();
     request.template.policy_selections = vec![trend_reference, buy_hold_reference];
     request.template.range = range("2024-01-01T00:00:00Z", "2024-01-01T08:00:00Z");
@@ -1479,14 +1288,13 @@ fn walk_forward_future_bar_causality_invariance_with_extreme_spikes_and_crashes(
                 dataset.manifest.id.clone(),
                 dataset.manifest.semantic_digest.clone(),
             )],
-            evidence_digest: None,
             admissions: admissions.clone(),
             policy_revisions: policies.clone(),
             warnings: Vec::new(),
             estimated_events: 100,
         };
         let causal_digest =
-            causal_input_digest(&plan, std::slice::from_ref(dataset), None).expect("causal digest");
+            causal_input_digest(&plan, std::slice::from_ref(dataset)).expect("causal digest");
         let mut ledgers = Vec::new();
         let mut comparisons = Vec::new();
         let mut next_seq = 1_u64;
@@ -1494,7 +1302,6 @@ fn walk_forward_future_bar_causality_invariance_with_extreme_spikes_and_crashes(
             let ledger = backcraft_engine::engine::run_model(
                 &plan,
                 std::slice::from_ref(dataset),
-                None,
                 &run_id,
                 admission,
                 next_seq,

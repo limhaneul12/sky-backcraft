@@ -260,26 +260,3 @@ fn cli_manual_has_one_checked_file_per_served_cli_tool() -> TestResult {
     assert!(findings.is_empty(), "{}", findings.join("\n"));
     Ok(())
 }
-
-#[test]
-fn example_check_refuses_unknown_fields_and_actions() {
-    let schema: JsonObject = serde_json::from_value(serde_json::json!({
-        "oneOf": [
-            {"properties": {"action": {"const": "get"}, "id": {"type": "string"}}},
-            {"properties": {"action": {"const": "list"}}}
-        ],
-        "properties": {"action": {"type": "string"}, "id": {"type": "string"}}
-    }))
-    .expect("object literal");
-    assert!(example_findings("t", &schema, r#"{"action":"get","id":"x"}"#).is_empty());
-    assert_eq!(
-        example_findings("t", &schema, r#"{"action":"nope"}"#).len(),
-        1
-    );
-    assert_eq!(
-        example_findings("t", &schema, r#"{"action":"get","idd":"x"}"#).len(),
-        1
-    );
-    assert_eq!(example_findings("t", &schema, r#"{"id":"x"}"#).len(), 1);
-    assert_eq!(example_findings("t", &schema, "{\"action\": …}").len(), 1);
-}

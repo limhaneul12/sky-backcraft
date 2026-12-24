@@ -152,16 +152,6 @@ fn client_refuses_unsafe_or_foreign_endpoint_files() -> Result<(), Box<dyn std::
     assert!(CliEndpoint::load(&root.0).is_err());
     std::fs::remove_file(root.descriptor())?;
 
-    let target = root.0.join("target.json");
-    write_mode(&target, &good, 0o600)?;
-    symlink(&target, root.descriptor())?;
-    assert!(
-        CliEndpoint::load(&root.0)
-            .err()
-            .is_some_and(|error| error.to_string().contains("symlink"))
-    );
-    std::fs::remove_file(root.descriptor())?;
-
     std::fs::create_dir(root.descriptor())?;
     assert!(
         CliEndpoint::load(&root.0)

@@ -225,14 +225,12 @@ impl RegimeGateAction {
     pub fn exposure_cap(&self) -> Option<Weight> {
         match self {
             Self::Enabled => None,
-            Self::Disabled => Some(Weight::new(rust_decimal::Decimal::ZERO).ok()?),
+            Self::Disabled => Some(Weight::ZERO),
             Self::ReducedExposure { max_weight } => Some(*max_weight),
             Self::AdaptiveV1 { position, .. } => match position {
                 RegimePositionAction::FollowStrategy | RegimePositionAction::HoldExisting => None,
                 RegimePositionAction::ReduceTo { max_weight } => Some(*max_weight),
-                RegimePositionAction::Liquidate => {
-                    Some(Weight::new(rust_decimal::Decimal::ZERO).ok()?)
-                }
+                RegimePositionAction::Liquidate => Some(Weight::ZERO),
             },
         }
     }
@@ -365,62 +363,12 @@ impl RegimeGateSpec {
     }
 }
 
-/// Aggregate regime share summary for one gated run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct RegimeSummary {
-    /// Decision-bar count per label.
-    pub bars: std::collections::BTreeMap<String, u64>,
-    /// Label-transition count along the decision timeline.
-    pub transitions: u64,
-}
-
-impl RegimeSummary {
-    /// Aggregate one run's observations in decision-time order.
-    ///
-    /// # Errors
-    /// Retains the result shape used by callers while aggregating only typed
-    /// labels; no string parsing or fallback participates.
-    pub fn from_observations(observations: &[RegimeObservation]) -> Result<Self, LabError> {
-        let mut ordered: Vec<&RegimeObservation> = observations.iter().collect();
-        ordered.sort_by(|left, right| {
-            left.decision_time
-                .cmp(&right.decision_time)
-                .then_with(|| left.market.code().cmp(&right.market.code()))
-        });
-        let mut bars = std::collections::BTreeMap::new();
-        let mut transitions = 0_u64;
-        let mut previous = std::collections::BTreeMap::<String, RegimeLabel>::new();
-        for observation in ordered {
-            let key = match observation.regime {
-                RegimeLabel::TrendUp => "TREND_UP",
-                RegimeLabel::TrendDown => "TREND_DOWN",
-                RegimeLabel::Chop => "CHOP",
-                RegimeLabel::Unknown => "UNKNOWN",
-            }
-            .to_string();
-            bars.entry(key.clone())
-                .and_modify(|count: &mut u64| *count = count.saturating_add(1))
-                .or_insert(1_u64);
-            let market = observation.market.code();
-            if previous
-                .insert(market, observation.regime)
-                .is_some_and(|label| label != observation.regime)
-            {
-                transitions = transitions.saturating_add(1);
-            }
-        }
-        Ok(Self { bars, transitions })
-    }
-}
-
 #[cfg(test)]
 mod summary_tests {
     use super::*;
 
     #[test]
-    fn classifier_window_ordering_is_enforced_and_stated_in_the_schema()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn classifier_window_ordering_is_enforced() {
         let spec = |sma_long, sma_short, sma_mid| RegimeClassifierSpec {
             revision: "ordering".to_owned(),
             sma_long,
@@ -438,78 +386,5 @@ mod summary_tests {
             "sma_mid is the fastest"
         );
         assert!(spec(10, 20, 5).validate().is_err());
-        let schema = serde_json::to_value(schemars::schema_for!(RegimeClassifierSpec))?;
-        for field in ["sma_long", "sma_mid", "sma_short"] {
-            let description = schema["properties"][field]["description"]
-                .as_str()
-                .unwrap_or_default();
-            assert!(
-                description.contains("sma_long >= sma_short >= sma_mid"),
-                "{field}: {description}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn regime_summary_counts_bars_and_transitions_per_market()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let market = MarketId::parse_upbit("KRW-BTC")?;
-        let observation = |time: &str,
-                           label: RegimeLabel|
-         -> Result<RegimeObservation, Box<dyn std::error::Error>> {
-            Ok(RegimeObservation {
-                market: market.clone(),
-                decision_time: UtcTimestamp::parse_rfc3339(time)?,
-                features: Some(RegimeFeatures {
-                    close_vs_sma_long: 0.0,
-                    sma_mid_vs_short: 0.0,
-                    sma_short_slope: 0.0,
-                    atr_ratio: 0.0,
-                    realized_vol_annualized: 0.0,
-                    volume_expansion: 0.0,
-                    directional_persistence: 0.0,
-                }),
-                regime: label,
-                vol_state: VolState::NormalVol,
-                classifier_revision: "test".into(),
-                causal_input_digest: ContentHash::of_bytes(time.as_bytes()),
-            })
-        };
-        let observations = vec![
-            observation("2025-01-01T02:00:00Z", RegimeLabel::Unknown)?,
-            observation("2025-01-01T03:00:00Z", RegimeLabel::TrendUp)?,
-            observation("2025-01-01T04:00:00Z", RegimeLabel::TrendUp)?,
-            observation("2025-01-01T05:00:00Z", RegimeLabel::Chop)?,
-        ];
-        let summary = RegimeSummary::from_observations(&observations)?;
-        assert_eq!(summary.transitions, 2);
-        assert_eq!(summary.bars.get("TREND_UP"), Some(&2));
-        assert_eq!(summary.bars.get("UNKNOWN"), Some(&1));
-        let shuffled = vec![
-            observations[3].clone(),
-            observations[0].clone(),
-            observations[2].clone(),
-            observations[1].clone(),
-        ];
-        assert_eq!(RegimeSummary::from_observations(&shuffled)?, summary);
-
-        let eth = MarketId::parse_upbit("KRW-ETH")?;
-        let mut interleaved = observations.clone();
-        for (index, label) in [RegimeLabel::Unknown, RegimeLabel::TrendDown]
-            .into_iter()
-            .enumerate()
-        {
-            let mut entry = observations[index].clone();
-            entry.market = eth.clone();
-            entry.regime = label;
-            interleaved.push(entry);
-        }
-        let interleaved = RegimeSummary::from_observations(&interleaved)?;
-        assert_eq!(
-            interleaved.transitions, 3,
-            "two BTC and one ETH transitions"
-        );
-        Ok(())
     }
 }

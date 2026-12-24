@@ -1,5 +1,5 @@
 use super::{
-    CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, apply_tool_exposure_policy, result_text,
+    LabMcpService, McpExposure, apply_tool_exposure_policy, result_text,
     tool_minimal_invocation_example,
 };
 use crate::contracts::LabError;
@@ -47,6 +47,7 @@ const CLI_TOOLS: &[&str] = &[
     "lab_status",
     "market_catalog_query",
     "market_microstructure_query",
+    "market_screener_query",
     "paper_review_query",
     "paper_session_query",
     "paper_session_write",
@@ -84,9 +85,9 @@ const AUTHORING_TOOLS: &[&str] = &[
     "storage_maintenance",
 ];
 
-/// The OAuth lane with remote trading enabled, named literally: only the tools that
-/// need the verified trading grant or show the private feed. Local and OAuth
-/// without remote trading list only `realtime_status`.
+/// The Trading lane with local trading enabled, named literally: only the tools that
+/// need the local trading role or show the private feed. Local and Trading
+/// without local trading list only `realtime_status`.
 const MCP_TOOLS: &[&str] = &[
     "automation_adoption_write",
     "automation_capital_write",
@@ -125,28 +126,28 @@ fn authenticated_mcp_lanes_and_the_cli_lane_split_the_registry() {
     };
     let hidden = literal(HIDDEN_OFF_DESKTOP);
     let cli = exposed_names(McpExposure::Cli);
-    let mcp = lane_names(McpExposure::OAuth, true);
-    assert_eq!(mcp, literal(MCP_TOOLS), "OAuth lane with remote trading");
+    let mcp = lane_names(McpExposure::Trading, true);
+    assert_eq!(mcp, literal(MCP_TOOLS), "Trading lane with local trading");
     let shared = mcp.intersection(&cli).collect::<Vec<_>>();
-    assert!(shared.is_empty(), "OAuth and CLI both list {shared:?}");
+    assert!(shared.is_empty(), "Trading and CLI both list {shared:?}");
     assert!(mcp.union(&cli).all(|name| !hidden.contains(name)));
     let covered = mcp
         .union(&cli)
         .cloned()
         .chain(hidden.iter().cloned())
         .collect::<BTreeSet<_>>();
-    assert_eq!(covered, registry, "OAuth + CLI + desktop-only");
-    // Without remote trading every grant tool would always refuse, so none is listed.
+    assert_eq!(covered, registry, "Trading + CLI + desktop-only");
+    // Without local trading every trading tool would always refuse, so none is listed.
     // Owner rule (2026-12-21): Local follows the same rule; its research tools are
     // CLI-only because a Local server publishes the CLI endpoint.
-    for exposure in [McpExposure::Local, McpExposure::OAuth] {
+    for exposure in [McpExposure::Local, McpExposure::Trading] {
         assert_eq!(
             exposed_names(exposure),
             literal(&["realtime_status"]),
             "{exposure:?} lane"
         );
     }
-    // Lane sizes as the owner reviewed them (2026-12-21); the desktop serves the
+    // Lane sizes (Phase 2 added `market_screener_query` to CLI/Desktop); the desktop serves the
     // whole registry.
     assert_eq!(
         [
@@ -155,15 +156,15 @@ fn authenticated_mcp_lanes_and_the_cli_lane_split_the_registry() {
             exposed_names(McpExposure::Desktop).len(),
             registry.len(),
         ],
-        [14, 31, 47, 47]
+        [14, 32, 48, 48]
     );
 }
 
-const PUBLIC_EXPOSURES: [McpExposure; 2] = [McpExposure::Local, McpExposure::OAuth];
+const PUBLIC_EXPOSURES: [McpExposure; 2] = [McpExposure::Local, McpExposure::Trading];
 
-fn lane_names(exposure: McpExposure, remote_trading: bool) -> BTreeSet<String> {
+fn lane_names(exposure: McpExposure, trading_enabled: bool) -> BTreeSet<String> {
     let mut router = LabMcpService::tool_router();
-    apply_tool_exposure_policy(exposure, remote_trading, &mut router);
+    apply_tool_exposure_policy(exposure, trading_enabled, &mut router);
     router.map.keys().map(ToString::to_string).collect()
 }
 
@@ -174,35 +175,15 @@ fn exposed_names(exposure: McpExposure) -> BTreeSet<String> {
 #[test]
 fn cli_exposure_omits_every_private_trading_tool_and_keeps_the_rest() {
     let cli = exposed_names(McpExposure::Cli);
-    for private in PRIVATE_TOOLS
-        .iter()
-        .chain(super::TRADING_READ_TOOL_NAMES)
-        .chain(super::TRADING_CONTROL_TOOL_NAMES)
-    {
-        assert!(!cli.contains(*private), "CLI exposure lists {private}");
-    }
-
     let expected = CLI_TOOLS
         .iter()
         .map(ToString::to_string)
         .collect::<BTreeSet<_>>();
     assert_eq!(cli, expected);
-    for kept in [
-        "decision_analysis_query",
-        "lab_status",
-        "paper_session_write",
-        "policy_write",
-        "research_suite",
-        "resource_hard_delete",
-    ] {
-        assert!(cli.contains(kept), "CLI exposure omitted {kept}");
-    }
-    assert_eq!(McpExposure::Cli.auth_name(), "cli_bearer");
 }
 
 #[tokio::test]
-async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
--> Result<(), Box<dyn std::error::Error>> {
+async fn cli_exposure_cannot_call_private_tools() -> Result<(), Box<dyn std::error::Error>> {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();
@@ -251,19 +232,6 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
             );
         }
 
-        let mut analysis = CallToolRequestParams::default();
-        analysis.name = "decision_analysis_query".into();
-        analysis.arguments = Some(object(serde_json::json!({
-            "action": "overview",
-            "population": {
-                "source": {"family": "automation", "session_id": "analysis-private-fixture"},
-                "period": {"start": "2026-10-01T00:00:00Z", "end": "2026-11-01T00:00:00Z"}
-            }
-        })));
-        let denied = client.call_tool(analysis).await?;
-        assert_eq!(denied.is_error, Some(true));
-        assert!(result_text(denied).contains(super::TRADING_ACCESS_DENIED_MESSAGE));
-
         let mut status = CallToolRequestParams::default();
         status.name = "lab_status".into();
         let status: serde_json::Value =
@@ -300,9 +268,6 @@ async fn cli_exposure_cannot_call_private_tools_or_read_automation_analysis()
 )]
 async fn authoring_tools_are_unlisted_and_unroutable_on_public_exposures()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut constant = CLI_ONLY_TOOL_NAMES.to_vec();
-    constant.sort_unstable();
-    assert_eq!(constant, AUTHORING_TOOLS);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
         .as_nanos();

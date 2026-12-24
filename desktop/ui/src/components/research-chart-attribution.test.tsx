@@ -1,6 +1,8 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { ChartAttribution, TRADINGVIEW_URL } from './ResearchMultiPaneChart';
+import { ChartAttribution } from './ResearchMultiPaneChart';
+
+const TRADINGVIEW_URL = 'https://www.tradingview.com/';
 
 describe('chart attribution', () => {
   it('prints the notice the library ships, with its year, and the URL as visible selectable text', () => {

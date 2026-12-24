@@ -4,10 +4,9 @@ mod live_send;
 mod roster_scan;
 
 use super::{
-    ConditionOutcomeStatusDto, ConditionOutcomeToneDto, GateCellIdDto, GateRawReasonDto,
-    InequalityNotationMode, LIVEOPS_DECISION_LIMIT, LiveOpsGlyphDto, build_gate_model,
-    build_live_roster, format_evidence, normalize_outcome, project_session_decisions,
-    resolve_builtin_condition, resolve_condition_rows, session_status_view,
+    GateCellIdDto, GateRawReasonDto, HardStopRunsDto, LIVEOPS_DECISION_LIMIT, LiveOpsGlyphDto,
+    PositionHoldingDto, TradingControlPermitDeniedDto, build_gate_model, build_live_roster,
+    evaluate_trading_control_permits, project_session_decisions, resolve_condition_rows,
 };
 use crate::contracts::{
     AssetQuantity, AutomationAccountRiskProjection, AutomationBalanceProjection,
@@ -24,13 +23,11 @@ use crate::contracts::{
     FrozenPolicyRevision, MarketId, NumericExpr, PolicyConditionEvidence, PolicyConditionOutcome,
     PolicyConditionReason, PolicyConditionRole, PolicyConditionRoleDeclaration,
     PolicyConditionScope, PolicyConditionTrace, PolicyDefinition, PolicyId, PolicyIndicator,
-    PolicyIndicatorKind, PolicyOperandPair, PolicyOrigin, PolicyProgram, PolicyRevision,
-    PolicyRevisionId, PolicyRevisionRef, PolicyRule, PolicySignalExpiry, PolicyState,
-    PolicyStateScope, PolicyTarget, PolicyWrite, PositionState, QuoteAmount,
-    RealtimeConnectionState, RealtimeFeedStatus, RealtimeStatus, RecordedDecisionAction,
-    RecordedDecisionExplanation, RecordedExecutionState, RequestId, RulesProgram,
-    SavedFactCaptureStatus, StateParameters, StrategyKind, StrategySpec,
-    TradableReadinessBreakdown, UtcTimestamp, Weight,
+    PolicyIndicatorKind, PolicyOrigin, PolicyProgram, PolicyRevision, PolicyRevisionId,
+    PolicyRevisionRef, PolicyRule, PolicySignalExpiry, PolicyState, PolicyStateScope, PolicyTarget,
+    PolicyWrite, QuoteAmount, RealtimeConnectionState, RealtimeFeedStatus, RealtimeStatus,
+    RecordedDecisionAction, RecordedDecisionExplanation, RecordedExecutionState, RequestId,
+    RulesProgram, SavedFactCaptureStatus, StrategyKind, TradableReadinessBreakdown, UtcTimestamp,
 };
 use axum::http::StatusCode;
 use backcraft_reporting::reporting::decision_analysis::{
@@ -80,10 +77,6 @@ fn qty(text: &str) -> AssetQuantity {
     AssetQuantity::new(dec(text)).expect("valid qty")
 }
 
-fn weight(text: &str) -> Weight {
-    Weight::new(dec(text)).expect("valid weight")
-}
-
 fn fnum(val: f64) -> FinitePolicyNumber {
     FinitePolicyNumber::new(val).expect("finite policy number")
 }
@@ -117,6 +110,9 @@ fn sample_risk_policy() -> AutomationRiskPolicy {
         max_estimated_slippage_bps: Some(30),
         max_orderbook_age_seconds: Some(5),
         block_warning_market_entries: false,
+        trailing_stop_bps: None,
+        breakeven_trigger_bps: None,
+        breakeven_offset_bps: None,
     }
 }
 
@@ -249,6 +245,42 @@ fn make_realtime(
     }
 }
 
+fn sample_rules_indicators() -> Vec<PolicyIndicator> {
+    let close = crate::contracts::PolicySeries::Close;
+    let ind = |id: &str, indicator: PolicyIndicatorKind, source_interval| PolicyIndicator {
+        id: id.to_owned(),
+        indicator,
+        source_interval,
+        source_market: None,
+    };
+    vec![
+        ind(
+            "ema20",
+            PolicyIndicatorKind::Ema {
+                window: 20,
+                series: close,
+            },
+            None,
+        ),
+        ind(
+            "ema60_h4",
+            PolicyIndicatorKind::Ema {
+                window: 60,
+                series: close,
+            },
+            Some(CandleInterval::H4),
+        ),
+        ind(
+            "rsi14",
+            PolicyIndicatorKind::Rsi {
+                window: 14,
+                series: close,
+            },
+            None,
+        ),
+    ]
+}
+
 fn sample_rules_revision() -> PolicyRevision {
     PolicyRevision {
         snapshot: FrozenPolicyRevision {
@@ -263,26 +295,7 @@ fn sample_rules_revision() -> PolicyRevision {
                 description: String::new(),
                 program: PolicyProgram::Rules {
                     program: RulesProgram {
-                        indicators: vec![
-                            PolicyIndicator {
-                                id: "ema20".to_owned(),
-                                indicator: PolicyIndicatorKind::Ema { window: 20 },
-                                source_interval: None,
-                                source_market: None,
-                            },
-                            PolicyIndicator {
-                                id: "ema60_h4".to_owned(),
-                                indicator: PolicyIndicatorKind::Ema { window: 60 },
-                                source_interval: Some(CandleInterval::H4),
-                                source_market: None,
-                            },
-                            PolicyIndicator {
-                                id: "rsi14".to_owned(),
-                                indicator: PolicyIndicatorKind::Rsi { window: 14 },
-                                source_interval: None,
-                                source_market: None,
-                            },
-                        ],
+                        indicators: sample_rules_indicators(),
                         states: vec![PolicyState {
                             id: "entries".to_owned(),
                             initial: 0.0,
@@ -345,8 +358,10 @@ fn sample_rules_revision() -> PolicyRevision {
     }
 }
 
+/// Condition rows keep the comparison direction, negate unmet comparisons and
+/// mark short-circuited conditions as not evaluated under their declared role.
 #[test]
-fn rules_ast_expressions_and_short_circuit_labels() {
+fn condition_rows_keep_direction_and_short_circuit() {
     let revision = sample_rules_revision();
     let scope = PolicyConditionScope::RuleCondition {
         rule_id: "entry_momentum".to_owned(),
@@ -394,124 +409,22 @@ fn rules_ast_expressions_and_short_circuit_labels() {
         },
     ];
 
-    let rows = resolve_condition_rows(
-        &traces,
-        Some(&revision),
-        InequalityNotationMode::NegatedSymbol,
-    );
+    let rows = resolve_condition_rows(&traces, Some(&revision));
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].tier, 1);
     assert_eq!(rows[0].expression.as_deref(), Some("EMA(20) > EMA(60)[h4]"));
-    assert_eq!(rows[0].evidence.text, "142,500,000 > 139,800,000");
-    assert_eq!(rows[0].evidence.sr_text, "142,500,000, 139,800,000 초과");
-    assert_eq!(rows[0].evidence.kind_label, "값 비교");
-    assert_eq!(rows[0].outcome.tone, ConditionOutcomeToneDto::Ok);
+    assert_eq!(rows[0].raw_trace.outcome, PolicyConditionOutcome::True);
+    assert_eq!(rows[0].role_ordinal, 1);
 
     assert_eq!(rows[1].expression.as_deref(), Some("RSI(14) < 68"));
-    assert_eq!(rows[1].evidence.text, "71.2 ≮ 68.0");
-    assert_eq!(rows[1].evidence.sr_text, "71.2, 68.0 미만 아님");
-    assert_eq!(rows[1].outcome.status, ConditionOutcomeStatusDto::False);
+    assert_eq!(rows[1].raw_trace.outcome, PolicyConditionOutcome::False);
 
     assert_eq!(rows[2].ast_path, "rule:entry_momentum:when:and:2:not");
     assert_eq!(rows[2].role, PolicyConditionRole::EntryQuota);
-    assert_eq!(rows[2].role_label, "진입 한도");
-    assert_eq!(rows[2].display_name, "진입 한도 (누적 상태값 < 3)");
-    assert!(rows[2].outcome.is_short_circuited);
     assert_eq!(
-        rows[2].outcome.detail_label,
-        "평가 안 함 (앞 조건에서 결정)"
+        rows[2].raw_trace.outcome,
+        PolicyConditionOutcome::NotEvaluated(PolicyConditionReason::AndShortCircuit)
     );
-    assert_eq!(rows[2].evidence.text, "—");
-}
-
-#[test]
-fn korean_evidence_formatting_all_six_kinds_and_tier2_fallback() {
-    let ok = normalize_outcome(&PolicyConditionOutcome::True);
-    let fail = normalize_outcome(&PolicyConditionOutcome::False);
-
-    let unmet_gt = format_evidence(
-        Some(&PolicyConditionEvidence::Comparison {
-            left: fnum(90.0),
-            comparison: CompareOp::Gt,
-            right: fnum(100.0),
-        }),
-        &fail,
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(unmet_gt.text, "90 ≯ 100");
-    assert_eq!(unmet_gt.sr_text, "90, 100 초과 아님");
-
-    let observed_clause = format_evidence(
-        Some(&PolicyConditionEvidence::Comparison {
-            left: fnum(71.2),
-            comparison: CompareOp::Lt,
-            right: fnum(68.0),
-        }),
-        &fail,
-        InequalityNotationMode::ObservedClause,
-    );
-    assert_eq!(observed_clause.text, "관측 71.2 · 조건 < 68.0");
-
-    let count_ev = format_evidence(
-        Some(&PolicyConditionEvidence::CountComparison {
-            left: 2,
-            comparison: CompareOp::Gte,
-            right: 2,
-        }),
-        &ok,
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(count_ev.text, "2 ≥ 2");
-    assert_eq!(count_ev.kind_label, "횟수 비교");
-
-    let weight_ev = format_evidence(
-        Some(&PolicyConditionEvidence::WeightComparison {
-            left: weight("1"),
-            comparison: CompareOp::Eq,
-            right: weight("0"),
-        }),
-        &fail,
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(weight_ev.text, "1 ≠ 0");
-
-    let pos_ev = format_evidence(
-        Some(&PolicyConditionEvidence::Position {
-            expected: PositionState::Cash,
-            actual: PositionState::Long,
-        }),
-        &fail,
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(pos_ev.text, "기대 현금 · 실제 보유");
-
-    let band_ev = format_evidence(
-        Some(&PolicyConditionEvidence::WeightBand {
-            target: weight("0.5"),
-            actual: weight("0.48"),
-            difference: weight("0.02"),
-            band: weight("0.05"),
-        }),
-        &ok,
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(band_ev.text, "목표 0.5 · 실제 0.48 (차이 0.02 / 허용 0.05)");
-
-    let crossing_ev = format_evidence(
-        Some(&PolicyConditionEvidence::Crossing {
-            previous: Some(PolicyOperandPair {
-                left: fnum(99.5),
-                right: fnum(100.0),
-            }),
-            current: PolicyOperandPair {
-                left: fnum(101.2),
-                right: fnum(100.0),
-            },
-        }),
-        &ok,
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(crossing_ev.text, "직전 99.5/100 · 현재 101.2/100");
 }
 
 #[test]
@@ -542,108 +455,13 @@ fn tier2_fallback_uses_role_ordinals_without_leaking_ast_path() {
             },
         ],
         None,
-        InequalityNotationMode::NegatedSymbol,
     );
     assert_eq!(tier2_rows[0].tier, 2);
     assert_eq!(tier2_rows[0].expression, None);
-    assert_eq!(tier2_rows[0].display_name, "진입 1 · 값 비교");
-    assert_eq!(tier2_rows[1].display_name, "조건 1");
-}
-
-#[test]
-fn builtin_s1_through_s5_formula_synthesis_and_tier2_degradation() {
-    let s1 = StrategySpec::S1 {
-        state: StateParameters {
-            ema_length: 20,
-            vol_length: 20,
-            k: 1.5,
-        },
-    };
-    let s1_entry = resolve_builtin_condition("builtin:entry:close_gt_upper_band", Some(&s1))
-        .expect("S1 entry resolves");
-    assert_eq!(s1_entry.tier, 1);
-    assert_eq!(
-        s1_entry.expression.as_deref(),
-        Some("종가 > EMA(20) × (1 + 1.5 × 변동성(20))")
-    );
-
-    let s1_exit = resolve_builtin_condition("builtin:exit:close_lt_lower_band", Some(&s1))
-        .expect("S1 exit resolves");
-    assert_eq!(s1_exit.tier, 1);
-    assert_eq!(
-        s1_exit.expression.as_deref(),
-        Some("종가 < EMA(20) × (1 − 1.5 × 변동성(20))")
-    );
-
-    let s3 = StrategySpec::S3 {
-        trend_length: 50,
-        rsi_length: 14,
-        entry_threshold: 35.0,
-        exit_threshold: 65.0,
-        max_holding_bars: 12,
-        signal_expiry_bars: 3,
-    };
-    let s3_rsi = resolve_builtin_condition("builtin:entry:rsi_lt_entry_threshold", Some(&s3))
-        .expect("S3 RSI resolves");
-    assert_eq!(s3_rsi.tier, 1);
-    assert_eq!(s3_rsi.expression.as_deref(), Some("RSI(14) < 35"));
-
-    let s3_hold = resolve_builtin_condition("builtin:exit:held_bars_gte_maximum", Some(&s3))
-        .expect("S3 max hold resolves");
-    assert_eq!(s3_hold.tier, 1);
-    assert_eq!(s3_hold.expression.as_deref(), Some("보유 봉 수 ≥ 12"));
-
-    // Mismatched strategy spec degrades cleanly to Tier 2 without inventing numbers.
-    let degraded = resolve_builtin_condition("builtin:entry:rsi_lt_entry_threshold", Some(&s1))
-        .expect("known path degrades to tier 2");
-    assert_eq!(degraded.tier, 2);
-    assert_eq!(degraded.expression, None);
-    assert!(!degraded.display_name.chars().any(|ch| ch.is_ascii_digit()));
-
-    // Unregistered builtin path returns None.
-    assert!(resolve_builtin_condition("builtin:entry:unknown_future_guard", Some(&s1)).is_none());
-
-    // End-to-end Tier 1 Builtin trace resolution via PolicyRevision.
-    let s3_revision = PolicyRevision {
-        snapshot: FrozenPolicyRevision {
-            reference: sample_policy_ref("pol-s3"),
-            revision_number: 1,
-            parent_revision_id: None,
-            family: StrategyKind::S3,
-            origin: PolicyOrigin::Builtin,
-            definition: PolicyDefinition {
-                schema_version: "1.0".to_owned(),
-                name: "S3 Mean Reversion".to_owned(),
-                description: String::new(),
-                program: PolicyProgram::Builtin { strategy: s3 },
-            },
-        },
-        request_id: RequestId::new("req-s3").expect("req id"),
-        created_at: sample_ts(),
-    };
-    let rows = resolve_condition_rows(
-        &[PolicyConditionTrace {
-            scope: PolicyConditionScope::BuiltinStrategy {
-                strategy: StrategyKind::S3,
-            },
-            ast_path: "builtin:entry:rsi_lt_entry_threshold".to_owned(),
-            role: PolicyConditionRole::Unspecified,
-            outcome: PolicyConditionOutcome::True,
-            engine_result: Some(true),
-            evidence: Some(PolicyConditionEvidence::Comparison {
-                left: fnum(31.4),
-                comparison: CompareOp::Lt,
-                right: fnum(35.0),
-            }),
-        }],
-        Some(&s3_revision),
-        InequalityNotationMode::NegatedSymbol,
-    );
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].tier, 1);
-    assert_eq!(rows[0].role, PolicyConditionRole::Entry);
-    assert_eq!(rows[0].display_name, "RSI 눌림목 진입 (RSI(14) < 35)");
-    assert_eq!(rows[0].evidence.text, "31.4 < 35.0");
+    assert_eq!(tier2_rows[0].role, PolicyConditionRole::Entry);
+    assert_eq!(tier2_rows[0].role_ordinal, 1);
+    assert_eq!(tier2_rows[1].role, PolicyConditionRole::Unspecified);
+    assert_eq!(tier2_rows[1].role_ordinal, 1);
 }
 
 #[test]
@@ -696,12 +514,11 @@ fn anomaly_first_live_only_roster_excludes_mock_and_preserves_global_switch_inva
             mock_running,
             stopped,
             paused,
-            running_global_off.clone(),
+            running_global_off,
             warn_running,
             recon,
         ],
         &policy_names,
-        super::LiveSendStateDto::Off,
     );
 
     let ids = roster
@@ -719,32 +536,28 @@ fn anomaly_first_live_only_roster_excludes_mock_and_preserves_global_switch_inva
         ]
     );
     assert_eq!(roster[0].sort_rank, 0);
-    assert_eq!(roster[0].status_view.glyph, Some(LiveOpsGlyphDto::Error));
-    assert_eq!(roster[0].status_view.state_label, "대조 필요 · 종료만 가능");
+    assert!(roster[0].status_view.has_error);
     assert!(roster[0].status_view.stop_only);
-    assert_eq!(roster[0].status_view.mode_label, "LIVE · 전송 OFF");
     assert_eq!(roster[0].strategy_name, "Momentum Breakout Rules");
+    assert_eq!(roster[0].holding, PositionHoldingDto::None);
+    assert_eq!(roster[0].hard_stop_runs, HardStopRunsDto::Unknown);
 
     assert_eq!(roster[1].sort_rank, 1);
-    assert_eq!(roster[1].status_view.glyph, Some(LiveOpsGlyphDto::Warn));
     assert!(roster[1].status_view.has_row_warning);
+    assert!(!roster[1].status_view.has_error);
 
     // Global switch OFF does NOT promote running LIVE session to warn.
     assert_eq!(roster[2].sort_rank, 2);
-    assert_eq!(roster[2].status_view.glyph, Some(LiveOpsGlyphDto::Ok));
     assert!(!roster[2].status_view.has_row_warning);
-    assert_eq!(roster[2].status_view.mode_glyph, None);
+    assert!(!roster[2].status_view.has_error);
+    assert_eq!(roster[2].hard_stop_runs, HardStopRunsDto::Runs);
 
     assert_eq!(roster[3].sort_rank, 3);
-    assert_eq!(roster[3].status_view.glyph, Some(LiveOpsGlyphDto::Off));
+    assert_eq!(roster[3].hard_stop_runs, HardStopRunsDto::Runs);
 
     assert_eq!(roster[4].sort_rank, 4);
-    assert_eq!(roster[4].status_view.glyph, None);
-    assert_eq!(roster[4].status_view.state_label, "종료됨");
-
-    let live_on = session_status_view(&running_global_off, super::LiveSendStateDto::On);
-    assert_eq!(live_on.mode_label, "LIVE · 전송 ON");
-    assert_eq!(live_on.mode_glyph, Some(LiveOpsGlyphDto::Live));
+    assert!(!roster[4].status_view.has_error);
+    assert!(!roster[4].status_view.has_row_warning);
 }
 
 #[test]
@@ -783,8 +596,12 @@ fn six_cell_gate_model_ready_and_transmission_off() {
         Some(&ready_rt),
     );
     assert_eq!(ready_gate.headline.glyph, LiveOpsGlyphDto::Ok);
-    assert_eq!(ready_gate.headline.text_with_glyph, "● 신규 진입 가능");
+    assert_eq!(ready_gate.headline.text, "신규 진입 가능");
     assert!(ready_gate.headline.can_enter);
+    assert_eq!(
+        ready_gate.buy_refusals,
+        vec!["CAPITAL_ALLOCATION_REQUIRED".to_owned()]
+    );
     let cell_ids = ready_gate
         .cells
         .iter()
@@ -834,8 +651,8 @@ fn six_cell_gate_model_ready_and_transmission_off() {
     );
     assert_eq!(tx_off_gate.headline.glyph, LiveOpsGlyphDto::Off);
     assert_eq!(
-        tx_off_gate.headline.text_with_glyph,
-        "○ 신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐"
+        tx_off_gate.headline.text,
+        "신규 진입 보류 · 사유 1건 — 실주문 전송 꺼짐"
     );
     assert_eq!(tx_off_gate.cells[0].glyph, Some(LiveOpsGlyphDto::Off));
     assert_eq!(tx_off_gate.cells[0].headline, "LIVE · 전송 OFF");
@@ -893,8 +710,8 @@ fn six_cell_gate_model_estop_and_idle_ws() {
     );
     assert_eq!(estop_gate.headline.glyph, LiveOpsGlyphDto::Estop);
     assert_eq!(
-        estop_gate.headline.text_with_glyph,
-        "■ 신규 진입 차단 · 사유 1건 — 긴급 정지 걸림"
+        estop_gate.headline.text,
+        "신규 진입 차단 · 사유 1건 — 긴급 정지 걸림"
     );
     assert_eq!(estop_gate.headline.reason_count, 1);
     assert_eq!(estop_gate.cells[1].glyph, Some(LiveOpsGlyphDto::Off));
@@ -903,6 +720,80 @@ fn six_cell_gate_model_estop_and_idle_ws() {
         estop_gate
             .raw_reasons
             .contains(&GateRawReasonDto::Code("EMERGENCY_STOP_LATCHED".to_owned()))
+    );
+}
+
+#[test]
+fn trading_control_permits_mirror_server_transition_table() {
+    let tc = |state, live_trading_enabled, emergency_latched| TradingControlStatus {
+        exchange_read_mode: ExchangeReadMode::LiveRead,
+        live_trading_enabled,
+        state,
+        sequence: 1,
+        observed_at_utc: "2026-12-07T10:00:00Z".to_owned(),
+        order_admission_blocked: state != TradingControlState::Running,
+        emergency_latched,
+        denied_code: None,
+        receipt: None,
+    };
+
+    let standby = evaluate_trading_control_permits(
+        Some(&tc(TradingControlState::Standby, true, false)),
+        None,
+    )
+    .expect("standby permits");
+    assert!(standby.start.allowed);
+    assert_eq!(
+        standby.resume.denied_code,
+        Some(TradingControlPermitDeniedDto::StateRefused)
+    );
+    assert_eq!(
+        standby.pause.denied_code,
+        Some(TradingControlPermitDeniedDto::StateRefused)
+    );
+
+    let running = evaluate_trading_control_permits(
+        Some(&tc(TradingControlState::Running, true, false)),
+        None,
+    )
+    .expect("running permits");
+    assert!(running.pause.allowed);
+    assert!(!running.start.allowed);
+    assert!(!running.resume.allowed);
+
+    let paused =
+        evaluate_trading_control_permits(Some(&tc(TradingControlState::Paused, true, false)), None)
+            .expect("paused permits");
+    assert!(paused.resume.allowed);
+    assert!(!paused.start.allowed);
+    assert!(!paused.pause.allowed);
+
+    let estop = evaluate_trading_control_permits(
+        Some(&tc(TradingControlState::EmergencyStopActive, false, true)),
+        None,
+    )
+    .expect("estop permits");
+    assert_eq!(
+        estop.start.denied_code,
+        Some(TradingControlPermitDeniedDto::EmergencyLatched)
+    );
+    assert_eq!(
+        estop.pause.denied_code,
+        Some(TradingControlPermitDeniedDto::EmergencyLatched)
+    );
+
+    let policy_off = evaluate_trading_control_permits(
+        Some(&tc(TradingControlState::DisabledByConfig, false, false)),
+        None,
+    )
+    .expect("policy off permits");
+    assert_eq!(
+        policy_off.start.denied_code,
+        Some(TradingControlPermitDeniedDto::PolicyOff)
+    );
+    assert_eq!(
+        policy_off.pause.denied_code,
+        Some(TradingControlPermitDeniedDto::PolicyOff)
     );
 }
 
@@ -1045,11 +936,8 @@ async fn seed_bundle_test_policy(
     name: &str,
     now: UtcTimestamp,
 ) -> (PolicyRevisionRef, FrozenPolicyRevision) {
-    let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()
-        .expect("builtin defs")
-        .into_iter()
-        .next()
-        .expect("at least one builtin");
+    let mut definition =
+        backcraft_engine::engine::test_support::always_long_policy(request_id).definition;
     definition.name = name.to_owned();
     let req_id = RequestId::new(request_id).expect("req id");
     let revision = owner
@@ -1086,22 +974,34 @@ async fn seed_bundle_test_session(
     owner
         .handle()
         .call("seed_liveops_session", move |store| {
-            store.automation_write(
-                &AutomationSessionWrite::Start {
-                    request_id: req_id,
-                    policy_ref: policy.0,
-                    market: market_id,
-                    decision_interval: CandleInterval::H1,
-                    mode,
-                    risk,
-                    active_from: None,
-                    active_until: None,
-                    approval_id: None,
-                },
-                Some(policy.1),
-                Some(account),
-                now,
-            )
+            let mut start = AutomationSessionWrite::Start {
+                request_id: req_id,
+                policy_ref: policy.0,
+                market: market_id,
+                decision_interval: CandleInterval::H1,
+                mode,
+                risk,
+                active_from: None,
+                active_until: None,
+                approval_id: None,
+            };
+            if mode == AutomationSessionMode::Live {
+                let approval_id =
+                    backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                        store,
+                        &account,
+                        &policy.1,
+                        &start,
+                        now,
+                    )?;
+                if let AutomationSessionWrite::Start {
+                    approval_id: slot, ..
+                } = &mut start
+                {
+                    *slot = Some(approval_id);
+                }
+            }
+            store.automation_write(&start, Some(policy.1), Some(account), now)
         })
         .await
         .expect("seed session");
@@ -1170,7 +1070,7 @@ async fn live_ops_bundle_endpoint_filters_mock_resolves_strategy_name_and_valida
     )
     .await;
 
-    let app = super::super::router(owner.handle(), None);
+    let app = super::super::router(owner.handle());
 
     // Unknown request field rejected fail-closed with 400.
     let (bad_status, _) = post_live_ops(app.clone(), br#"{"unknown_field": true}"#).await;
@@ -1229,7 +1129,6 @@ async fn live_ops_bundle_with_runtime_executes_typed_dashboard_baseline_and_deta
 
     let app = super::super::router_with_runtime(
         owner.handle(),
-        None,
         runtime.service(),
         exchange,
         controls,
@@ -1268,6 +1167,15 @@ async fn live_ops_bundle_with_runtime_executes_typed_dashboard_baseline_and_deta
     );
     assert!(live_body["dashboard"].is_object(), "{live_body}");
     assert!(live_body["baseline"].is_object(), "{live_body}");
+    assert!(live_body["position_management"].is_object(), "{live_body}");
+    assert!(
+        live_body["trading_control_permits"].is_object(),
+        "{live_body}"
+    );
+    assert!(
+        live_body["gate_model"]["buy_refusals"].is_array(),
+        "{live_body}"
+    );
     assert_eq!(
         live_body["gate_model"]["cells"]
             .as_array()

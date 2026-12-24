@@ -703,32 +703,6 @@
         {
           "type": "object",
           "properties": {
-            "op": {
-              "type": "string",
-              "const": "EVIDENCE_MULTIPLIER"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "op": {
-              "type": "string",
-              "const": "EVIDENCE_COVERAGE"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "op"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
             "left": {
               "$ref": "#/$defs/NumericExpr"
             },
@@ -1083,6 +1057,9 @@
               "type": "string",
               "const": "SMA"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1101,6 +1078,9 @@
             "kind": {
               "type": "string",
               "const": "EMA"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -1121,6 +1101,9 @@
               "type": "string",
               "const": "RSI"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1139,6 +1122,9 @@
             "kind": {
               "type": "string",
               "const": "SAMPLE_VOL"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -1159,6 +1145,9 @@
               "type": "string",
               "const": "ANNUAL_VOL"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1178,6 +1167,9 @@
               "type": "string",
               "const": "PRIOR_HIGH"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1196,6 +1188,9 @@
             "kind": {
               "type": "string",
               "const": "PRIOR_LOW"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -1233,11 +1228,33 @@
           "properties": {
             "kind": {
               "type": "string",
+              "const": "VWAP"
+            },
+            "window": {
+              "type": "integer",
+              "format": "uint",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "window"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
               "const": "BOLLINGER_UPPER"
             },
             "multiplier": {
               "type": "number",
               "format": "double"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -1263,6 +1280,9 @@
               "type": "number",
               "format": "double"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1287,6 +1307,9 @@
               "type": "number",
               "format": "double"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1310,6 +1333,9 @@
             "multiplier": {
               "type": "number",
               "format": "double"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -1336,6 +1362,9 @@
               "type": "string",
               "const": "MACD_LINE"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "slow_window": {
               "type": "integer",
               "format": "uint",
@@ -1360,6 +1389,9 @@
             "kind": {
               "type": "string",
               "const": "MACD_SIGNAL"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "signal_window": {
               "type": "integer",
@@ -1392,6 +1424,9 @@
               "type": "string",
               "const": "MACD_HISTOGRAM"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "signal_window": {
               "type": "integer",
               "format": "uint",
@@ -1418,6 +1453,9 @@
               "type": "string",
               "const": "Z_SCORE"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1436,6 +1474,9 @@
             "kind": {
               "type": "string",
               "const": "ROC"
+            },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
             },
             "window": {
               "type": "integer",
@@ -1456,6 +1497,9 @@
               "type": "string",
               "const": "DRAWDOWN_FROM_HIGH"
             },
+            "series": {
+              "$ref": "#/$defs/PolicySeries"
+            },
             "window": {
               "type": "integer",
               "format": "uint",
@@ -1472,23 +1516,6 @@
     },
     "PolicyProgram": {
       "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUILTIN"
-            },
-            "strategy": {
-              "$ref": "#/$defs/StrategySpec"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "strategy"
-          ]
-        },
         {
           "type": "object",
           "properties": {
@@ -1526,6 +1553,18 @@
         "id",
         "condition",
         "target"
+      ]
+    },
+    "PolicySeries": {
+      "description": "Input candle series fed into a single-series rolling indicator.\n\nSerialized only when it differs from the indicator's legacy default\n(`Close`, or `High`/`Low` for `PriorHigh`/`PriorLow`) so existing policy\ndefinitions retain byte-identical JSON and SHA-256 digests.",
+      "type": "string",
+      "enum": [
+        "OPEN",
+        "HIGH",
+        "LOW",
+        "CLOSE",
+        "VOLUME",
+        "QUOTE_TURNOVER"
       ]
     },
     "PolicySignalExpiry": {
@@ -1687,206 +1726,6 @@
         "fallback",
         "signal_expiry"
       ]
-    },
-    "StateParameters": {
-      "type": "object",
-      "properties": {
-        "ema_length": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "k": {
-          "type": "number",
-          "format": "double"
-        },
-        "vol_length": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "ema_length",
-        "vol_length",
-        "k"
-      ]
-    },
-    "StrategySpec": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S1"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "entry_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "exit_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "kind": {
-              "type": "string",
-              "const": "S2"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "entry_length",
-            "exit_length"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "entry_threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "exit_threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "kind": {
-              "type": "string",
-              "const": "S3"
-            },
-            "max_holding_bars": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "rsi_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "signal_expiry_bars": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "trend_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "trend_length",
-            "rsi_length",
-            "entry_threshold",
-            "exit_threshold",
-            "max_holding_bars",
-            "signal_expiry_bars"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S4"
-            },
-            "rebalance_band": {
-              "$ref": "#/$defs/Weight"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            },
-            "target_annual_vol": {
-              "type": "number",
-              "format": "double"
-            },
-            "vol_floor": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state",
-            "target_annual_vol",
-            "vol_floor",
-            "rebalance_band"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S5"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUY_AND_HOLD"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S1_COVERAGE_CONTROL"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        }
-      ]
-    },
-    "Weight": {
-      "description": "Portfolio target weight in `[0, 1]`. Long/cash only.",
-      "type": "string"
     }
   }
 }

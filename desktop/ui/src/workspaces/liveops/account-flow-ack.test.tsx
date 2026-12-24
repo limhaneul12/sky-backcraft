@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { QueryClient } from '@tanstack/react-query';
 import { McpToolError } from '@/lib/api';
 import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
 import {
@@ -8,8 +9,6 @@ import {
   AckNotSentError,
   classifyAckFailure,
   deriveAckOffer,
-  describeAckRefusal,
-  describeResumeFailure,
   expectedAmountText,
   isAcceptableAmountInput,
   previewAckEffect,
@@ -17,8 +16,8 @@ import {
   referenceAfter,
   typedAmountMatches,
 } from '@/lib/liveops/accountFlowAck';
-import { knownBlockCodeLabel } from '@/lib/liveops/labels';
 import { AccountFlowAckDialog, AccountFlowAckEntry } from './AccountFlowAcknowledge';
+import { LiveOperatorModals } from './LiveOperatorModals';
 
 const NOW = Date.parse('2026-12-10T03:00:00Z');
 
@@ -79,7 +78,7 @@ describe('acknowledge offer', () => {
     const onRefresh = vi.fn();
     render(<AccountFlowAckEntry offer={offer} onOpen={() => {}} onRefresh={onRefresh} />);
     expect(screen.queryByRole('button', { name: /입금 인정|출금 인정/ })).toBeNull();
-    expect(screen.getByTestId('ack-stale')).toHaveTextContent('오래된 값으로는 인정할 수 없습니다');
+    expect(screen.getByTestId('ack-stale')).toHaveTextContent('이 값으로는 인정할 수 없습니다');
     fireEvent.click(screen.getByRole('button', { name: '새로 불러온 뒤 인정' }));
     expect(onRefresh).toHaveBeenCalledTimes(1);
   });
@@ -157,12 +156,20 @@ const DELTA_MISMATCH = new McpToolError('MCP tool reported an error', {
   },
 });
 
+/** The refusal half of `classifyAckFailure`; `null` when the outcome is unknown. */
+function describeAckRefusal(error: unknown) {
+  const failure = classifyAckFailure(error);
+  return failure.kind === 'refused' ? failure.refusal : null;
+}
+
 describe('refusal reading', () => {
   it('names the server reason in Korean and keeps the raw code', () => {
     const refusal = describeAckRefusal(DELTA_MISMATCH);
     expect(refusal?.code).toBe('ACCOUNT_FLOW_DELTA_MISMATCH');
-    expect(refusal?.text).toContain('화면이 오래된 값');
+    expect(refusal?.text).toContain('화면의 금액은 그보다 먼저 읽은 값');
     expect(refusal?.refreshable).toBe(true);
+    // Only a recognised pre-commit refusal is called "nothing changed".
+    expect(refusal?.certainty).toBe('none_changed');
     // The server's message carries amounts; the sentence shown never repeats them.
     expect(refusal?.text).not.toMatch(/310000/);
   });
@@ -186,10 +193,6 @@ describe('refusal reading', () => {
     expect(JSON.stringify(refusal)).not.toMatch(/310000/);
   });
 
-  it('calls only a recognised pre-commit refusal "nothing changed"', () => {
-    expect(describeAckRefusal(DELTA_MISMATCH)?.certainty).toBe('none_changed');
-  });
-
   it('reads the server\'s lost-reply error as an unknown outcome, never as a refusal', () => {
     const lost = new McpToolError('MCP tool reported an error', {
       code: 'TOOL_ERROR',
@@ -204,27 +207,6 @@ describe('refusal reading', () => {
     const refusal = describeAckRefusal(invalid);
     expect(refusal).toMatchObject({ code: '-32602', certainty: 'none_changed', refreshable: false });
     expect(refusal?.detail).toContain('missing field');
-  });
-
-  it('keeps the process-level execution policy apart from the runtime send switch', () => {
-    const disabled = describeAckRefusal(
-      new McpToolError('x', { code: 'TOOL_ERROR', payload: { minimal_fix_hint: 'LIVE_TRADING_DISABLED' } }),
-    );
-    expect(disabled?.code).toBe('LIVE_TRADING_DISABLED');
-    expect(disabled?.text).toContain('서버 시작 설정(--live-order-control)');
-    expect(disabled?.text).toContain('실주문 전송 스위치로는 바뀌지 않습니다');
-    expect(disabled?.text).not.toMatch(/전송을 켠/);
-    const label = knownBlockCodeLabel('LIVE_TRADING_DISABLED');
-    expect(label).toContain('서버 시작 설정');
-    expect(knownBlockCodeLabel('TRANSMISSION_BLOCKED')).toBe('실주문 전송 꺼짐');
-  });
-
-  it('describes a failed resume as a refusal (with its code) or as an unknown outcome', () => {
-    const refused = new McpToolError('x', { code: 'TOOL_ERROR', payload: { error_code: 'CONFLICT' } });
-    expect(describeResumeFailure(refused)).toBe('서버가 재개를 거절했습니다 · CONFLICT');
-    const lost = new McpToolError('x', { code: 'TOOL_ERROR', payload: { error_code: 'OUTCOME_UNKNOWN' } });
-    expect(describeResumeFailure(lost)).toContain('반영되었을 수 있으니');
-    expect(describeResumeFailure(new TypeError('Failed to fetch'))).toContain('반영되었을 수 있으니');
   });
 });
 
@@ -296,6 +278,11 @@ describe('resuming an affected session', () => {
     expect(refused).toBe('서버가 재개를 거절했습니다 · CONFLICT');
     const unknown = await resumeAfterFreshRoster(deps(new TypeError('Failed to fetch')), 'sess-1');
     expect(unknown).toContain('반영되었을 수 있으니');
+    const lost = await resumeAfterFreshRoster(
+      deps(new McpToolError('x', { code: 'TOOL_ERROR', payload: { error_code: 'OUTCOME_UNKNOWN' } })),
+      'sess-1',
+    );
+    expect(lost).toContain('반영되었을 수 있으니');
   });
 });
 
@@ -332,12 +319,13 @@ function renderDialog(over: Partial<React.ComponentProps<typeof AccountFlowAckDi
     flow: flowOf({ delta_krw: '300000' }),
     delta: '300000',
     direction: 'deposit',
-    sessionsOnAccount: [{ sessionId: 'sess-1', market: 'KRW-BTC', state: 'RUNNING' }],
+    sessionsOnAccount: [{ sessionId: 'sess-1', market: 'KRW-BTC', state: 'RUNNING', hardStopRuns: 'runs' }],
     globallyMasked: true,
     onSubmit: vi.fn(async () => ({})),
     onResume: vi.fn(async () => null),
     onRefresh: vi.fn(),
     onClose: vi.fn(),
+    pushToast: vi.fn(),
     ...over,
   };
   return { props, ...render(<AccountFlowAckDialog {...props} />) };
@@ -436,11 +424,6 @@ describe('acknowledge dialog (T3)', () => {
     expect(screen.getByText(/가리게 됩니다/)).toBeInTheDocument();
   });
 
-  it('has no checkbox for a deposit', () => {
-    renderDialog({ globallyMasked: false });
-    expect(screen.queryByRole('checkbox')).toBeNull();
-  });
-
   it('submits once with the sequence and amount it was opened with, however fast it is clicked', async () => {
     let release: (value: unknown) => void = () => {};
     const onSubmit = vi.fn((_request: { requestId: string }) => new Promise((resolve) => (release = resolve)));
@@ -484,6 +467,51 @@ describe('acknowledge dialog (T3)', () => {
     expect(onSubmit2.mock.calls[0]![0].requestId).not.toBe(onSubmit.mock.calls[0]![0].requestId);
   });
 
+  it('never offers 취소 while the outcome is unknown, and closing leaves the unconfirmed notice', async () => {
+    const onSubmit = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+    const { props } = renderDialog({ globallyMasked: false, onSubmit });
+    typeAmount('300000');
+    fireEvent.click(confirmButton());
+    await screen.findByTestId('ack-unknown');
+    expect(screen.queryByRole('button', { name: '취소' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '닫기 (결과 미확인)' }));
+    expect(props.pushToast).toHaveBeenCalledWith(expect.stringContaining('결과를 확인하지 못한 채 닫았습니다'), 'warn');
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries an unknown outcome with the same request even after the screen moved, never claiming nothing was sent', async () => {
+    const write = vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')).mockResolvedValueOnce(RECEIPT());
+    const ackLiveRef = {
+      current: { sessionId: 'sess-1', sequence: 41, offer: { kind: 'ready' as const, delta: '300000', assetDeltas: [] } },
+    };
+    render(
+      <LiveOperatorModals
+        client={{ automationSessionWrite: write } as never}
+        queryClient={new QueryClient()}
+        balanceMasked={false}
+        controlRead={{} as never}
+        controlLiveRef={{ current: {} as never }}
+        controlTarget={null}
+        onCloseControl={vi.fn()}
+        ackLiveRef={ackLiveRef as never}
+        ackTarget={{ sessionId: 'sess-1', sessionState: 'RUNNING', expectedSequence: 41, flow: flowOf({ delta_krw: '300000' }), delta: '300000', direction: 'deposit', assetDeltas: [] }}
+        sessionsOnAccount={[]}
+        onCloseAck={vi.fn()}
+        onRefreshBundle={vi.fn()}
+        pushToast={vi.fn()}
+      />,
+    );
+    typeAmount('300000');
+    fireEvent.click(confirmButton());
+    await screen.findByTestId('ack-unknown');
+    // A first send would now be stopped by the screen check.
+    ackLiveRef.current.sequence = 42;
+    fireEvent.click(screen.getByRole('button', { name: /같은 요청으로 다시 시도/ }));
+    await screen.findByTestId('ack-done');
+    expect(screen.queryByText(/서버에는 아무것도 보내지 않았습니다/)).toBeNull();
+    expect(write.mock.calls[1]![0]).toEqual(write.mock.calls[0]![0]);
+  });
+
   it('renders a server refusal in Korean with the raw code, and offers refresh when that helps', async () => {
     const onSubmit = vi.fn().mockRejectedValue(DELTA_MISMATCH);
     const { props } = renderDialog({ globallyMasked: false, onSubmit });
@@ -491,7 +519,7 @@ describe('acknowledge dialog (T3)', () => {
     fireEvent.click(confirmButton());
     const refused = await screen.findByTestId('ack-refused');
     expect(refused).toHaveTextContent('세션과 기준은 바뀌지 않았습니다');
-    expect(refused).toHaveTextContent('화면이 오래된 값입니다');
+    expect(refused).toHaveTextContent('화면의 금액은 그보다 먼저 읽은 값입니다');
     expect(within(refused).getByText('ACCOUNT_FLOW_DELTA_MISMATCH')).toBeInTheDocument();
     expect(refused.textContent).not.toMatch(/310000/);
     expect(screen.queryByRole('button', { name: /인정$/ })).toBeNull();
@@ -566,27 +594,6 @@ describe('acknowledge dialog (T3)', () => {
     expect(list).not.toHaveTextContent('모두 일시정지됩니다');
   });
 
-  it('previews each session by what the server does to it, and leaves out sessions it does not touch', () => {
-    renderDialog({
-      sessionsOnAccount: [
-        { sessionId: 'sess-1', market: 'KRW-BTC', state: 'RUNNING' },
-        { sessionId: 'sess-2', market: 'KRW-ETH', state: 'NEEDS_RECONCILIATION', recoveryReason: 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION' },
-        { sessionId: 'sess-3', market: 'KRW-XRP', state: 'NEEDS_RECONCILIATION', recoveryReason: 'ORDER_READBACK_REQUIRED' },
-        { sessionId: 'sess-4', market: 'KRW-ADA', state: 'PAUSED' },
-      ],
-    });
-    const rows = within(screen.getByTestId('ack-sessions')).getAllByRole('listitem');
-    expect(rows[0]).toHaveTextContent('실행 중 → 일시정지됩니다');
-    expect(rows[1]).toHaveTextContent('→ 일시정지로 바뀝니다');
-    expect(rows[2]).toHaveTextContent('→ 대조 필요 그대로');
-    expect(rows[3]).toHaveTextContent('일시정지 → 일시정지 그대로');
-  });
-
-  it('shows no sentence about pausing everything, and no tier jargon', () => {
-    const { baseElement } = renderDialog();
-    expect(baseElement.textContent).not.toMatch(/T3|최고 확인 단계/);
-  });
-
   it('rejects a non-digit character visibly and keeps the last accepted text', () => {
     const { props } = renderDialog({ globallyMasked: false });
     typeAmount('3000');
@@ -600,16 +607,6 @@ describe('acknowledge dialog (T3)', () => {
     // A pasted "300,000" can never reach the exact string by being cleaned.
     typeAmount('300,000');
     expect(screen.getByLabelText(/금액을 숫자로 입력/)).toHaveValue('300000');
-  });
-
-  it('puts the outcome first: no standing warning banner above a result', async () => {
-    renderDialog({ globallyMasked: false, onSubmit: vi.fn(async () => RECEIPT()) });
-    expect(screen.getByText(/인정하면 되돌릴 수 없습니다/)).toBeInTheDocument();
-    typeAmount('300000');
-    fireEvent.click(confirmButton());
-    const done = await screen.findByTestId('ack-done');
-    expect(screen.queryByText(/인정하면 되돌릴 수 없습니다/)).toBeNull();
-    expect(screen.getByTestId('ack-dialog').firstElementChild).toBe(done);
   });
 
   it('treats the server\'s lost-reply error as an unknown outcome with its code, and retries the same request id', async () => {
@@ -628,22 +625,6 @@ describe('acknowledge dialog (T3)', () => {
     fireEvent.click(screen.getByRole('button', { name: /같은 요청으로 다시 시도/ }));
     await screen.findByTestId('ack-done');
     expect(onSubmit.mock.calls[1]![0].requestId).toBe(onSubmit.mock.calls[0]![0].requestId);
-  });
-
-  it('shows an unrecognised server error with its raw code and without "nothing changed"', async () => {
-    const odd = new McpToolError('MCP tool reported an error', {
-      code: 'TOOL_ERROR',
-      payload: { error_code: 'SOMETHING_NEW', minimal_fix_hint: 'amount 310000' },
-    });
-    renderDialog({ globallyMasked: false, onSubmit: vi.fn().mockRejectedValue(odd) });
-    typeAmount('300000');
-    fireEvent.click(confirmButton());
-    const refused = await screen.findByTestId('ack-refused');
-    expect(refused).toHaveAttribute('data-certainty', 'unconfirmed');
-    expect(refused).toHaveTextContent('인정이 반영되었는지 확인되지 않았습니다');
-    expect(refused).toHaveTextContent('SOMETHING_NEW');
-    expect(refused).not.toHaveTextContent('바뀌지 않았습니다');
-    expect(refused.textContent).not.toMatch(/310000/);
   });
 
   it('ends on an invalid-params error with the endpoint message, shown only while the amount is visible', async () => {

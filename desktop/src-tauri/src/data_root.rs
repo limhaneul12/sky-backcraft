@@ -1,5 +1,5 @@
-//! The native picker chooses a parent. The OAuth and Local None roots
-//! always remain distinct, including after a mode change or app restart.
+//! The native picker chooses a parent folder; the app always stores its
+//! database and runtime descriptors under `<parent>/research`.
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -8,7 +8,7 @@ use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSModalResponseOK, NSOpe
 use objc2_foundation::NSString;
 use serde::Deserialize;
 
-use crate::config::{AppConfiguration, AuthenticationMode};
+use crate::config::AppConfiguration;
 use crate::error::HostError;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -38,14 +38,11 @@ fn bad_path() -> HostError {
     HostError::Configuration("선택한 상위 폴더를 사용할 수 없습니다. 드라이브 연결과 폴더 권한을 확인하거나 다른 폴더를 선택하세요.".into())
 }
 fn occupied() -> HostError {
-    HostError::Configuration("기존 데이터와 섞일 수 있습니다. 전용 상위 폴더를 선택하세요. research와 public-research는 앱이 구분합니다.".into())
+    HostError::Configuration("기존 데이터와 섞일 수 있습니다. 전용 상위 폴더를 선택하세요. 앱은 그 아래의 research 폴더를 사용합니다.".into())
 }
 
-pub(crate) fn directory(parent: &Path, mode: AuthenticationMode) -> PathBuf {
-    parent.join(match mode {
-        AuthenticationMode::Oauth => "research",
-        AuthenticationMode::None => "public-research",
-    })
+pub(crate) fn directory(parent: &Path) -> PathBuf {
+    parent.join("research")
 }
 
 pub(crate) fn validate_path(parent: &Path) -> Result<(), HostError> {
@@ -64,7 +61,7 @@ pub(crate) fn validate_path(parent: &Path) -> Result<(), HostError> {
     Ok(())
 }
 
-fn check_directory(root: &Path, mode: AuthenticationMode) -> Result<(), HostError> {
+fn check_directory(root: &Path) -> Result<(), HostError> {
     use std::os::unix::fs::MetadataExt;
     match fs::symlink_metadata(root) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -85,6 +82,7 @@ fn check_directory(root: &Path, mode: AuthenticationMode) -> Result<(), HostErro
         ".public-no-auth",
         ".lab-owner.lock",
         ".cli-endpoint.json",
+        ".mcp-endpoint.json",
         "lab.sqlite",
         "lab.sqlite-wal",
         "lab.sqlite-shm",
@@ -100,15 +98,13 @@ fn check_directory(root: &Path, mode: AuthenticationMode) -> Result<(), HostErro
             _ => {}
         }
     }
-    // A Local None server no longer writes the marker; an old marked root keeps
-    // live trading off it.
-    match mode {
-        AuthenticationMode::Oauth if public.exists() => Err(occupied()),
-        _ if !root.join("lab.sqlite").is_file() || !root.join(".lab-owner.lock").is_file() => {
-            Err(occupied())
-        }
-        _ => Ok(()),
+    if public.exists()
+        || !root.join("lab.sqlite").is_file()
+        || !root.join(".lab-owner.lock").is_file()
+    {
+        return Err(occupied());
     }
+    Ok(())
 }
 
 pub(crate) fn check_base(base: &Path) -> Result<(), HostError> {
@@ -133,15 +129,12 @@ pub(crate) fn check_base(base: &Path) -> Result<(), HostError> {
     {
         return Err(occupied());
     }
-    for mode in [AuthenticationMode::Oauth, AuthenticationMode::None] {
-        check_directory(&directory(base, mode), mode)?;
-    }
-    Ok(())
+    check_directory(&directory(base))
 }
 
-pub(crate) fn ensure(base: &Path, mode: AuthenticationMode) -> Result<(), HostError> {
+pub(crate) fn ensure(base: &Path) -> Result<(), HostError> {
     check_base(base)?;
-    let root = directory(base, mode);
+    let root = directory(base);
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
@@ -150,7 +143,7 @@ pub(crate) fn ensure(base: &Path, mode: AuthenticationMode) -> Result<(), HostEr
     }
     match builder.create(&root) {
         Ok(()) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => check_directory(&root, mode),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => check_directory(&root),
         Err(_) => Err(bad_path()),
     }
 }
@@ -191,7 +184,7 @@ pub(crate) fn prompt(
     if config.data_root_base.as_deref().unwrap_or(default_base) == selected {
         return Ok(Selection::Cancel);
     }
-    let target = directory(&selected, config.authentication_mode);
+    let target = directory(&selected);
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&ns(if is_default {
         "기본 데이터 위치로 돌아갈까요?"
@@ -218,24 +211,18 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn shared_database_with_independent_locks_is_never_accepted() {
+    fn shared_hardlinked_database_is_never_accepted() {
         let tmp = tempdir().expect("fixture");
         let parent = tmp.path().canonicalize().expect("parent");
         let private = parent.join("research");
-        let public = parent.join("public-research");
-        for folder in [&private, &public] {
+        let other = parent.join("other-copy");
+        for folder in [&private, &other] {
             fs::create_dir(folder).expect("slot");
             fs::write(folder.join(".lab-owner.lock"), b"").expect("lock");
         }
-        fs::write(
-            public.join(".public-no-auth"),
-            b"PUBLIC_UPBIT_RESEARCH_ONLY\n",
-        )
-        .expect("marker");
         fs::write(private.join("lab.sqlite"), b"private").expect("database");
-        fs::hard_link(private.join("lab.sqlite"), public.join("lab.sqlite")).expect("linked DB");
-        assert!(ensure(&parent, AuthenticationMode::None).is_err());
-        assert!(ensure(&parent, AuthenticationMode::Oauth).is_err());
+        fs::hard_link(private.join("lab.sqlite"), other.join("lab.sqlite")).expect("linked DB");
+        assert!(ensure(&parent).is_err());
     }
 
     #[test]
@@ -243,54 +230,38 @@ mod tests {
         let tmp = tempdir().expect("fixture");
         let parent = tmp.path().canonicalize().expect("parent");
         let missing = parent.join("unmounted");
-        assert!(ensure(&missing, AuthenticationMode::Oauth).is_err());
+        assert!(ensure(&missing).is_err());
         assert!(!missing.exists());
         assert!(validate_path(Path::new("../research")).is_err());
         let target = parent.join("another-account");
         fs::create_dir(&target).expect("other data");
         symlink(&target, parent.join("research")).expect("redirect");
-        assert!(ensure(&parent, AuthenticationMode::Oauth).is_err());
+        assert!(ensure(&parent).is_err());
         assert!(fs::read_dir(&target).expect("target").next().is_none());
     }
 
     #[test]
-    fn reject_unrelated_data_and_cross_mode_reuse() {
+    fn reject_unrelated_data_and_legacy_public_marked_root_while_allowing_mcp_endpoint() {
         let tmp = tempdir().expect("fixture");
         let parent = tmp.path().canonicalize().expect("parent");
         let root = parent.join("research");
-        ensure(&parent, AuthenticationMode::Oauth).expect("initialize");
+        ensure(&parent).expect("initialize");
         fs::write(root.join("keep"), b"unrelated").expect("file");
         assert!(check_base(&parent).is_err());
         fs::write(root.join(".lab-owner.lock"), b"").expect("lock");
         fs::write(root.join("lab.sqlite"), b"fixture").expect("DB");
+        fs::write(root.join(".mcp-endpoint.json"), b"{}").expect("mcp descriptor");
+        ensure(&parent).expect("existing research root with mcp descriptor");
         assert!(check_base(&root).is_err());
         fs::write(
             root.join(".public-no-auth"),
             b"PUBLIC_UPBIT_RESEARCH_ONLY\n",
         )
         .expect("public marker");
-        assert!(ensure(&parent, AuthenticationMode::Oauth).is_err());
+        assert!(ensure(&parent).is_err());
         assert_eq!(
             fs::read(root.join("keep")).expect("preserved"),
             b"unrelated"
         );
-    }
-
-    #[test]
-    fn local_none_root_without_marker_restarts_and_old_marker_is_kept() {
-        let tmp = tempdir().expect("fixture");
-        let parent = tmp.path().canonicalize().expect("parent");
-        let root = parent.join("public-research");
-        ensure(&parent, AuthenticationMode::None).expect("initialize");
-        fs::write(root.join(".lab-owner.lock"), b"").expect("lock");
-        fs::write(root.join("lab.sqlite"), b"fixture").expect("DB");
-        ensure(&parent, AuthenticationMode::None).expect("second start without marker");
-        fs::write(
-            root.join(".public-no-auth"),
-            b"PUBLIC_UPBIT_RESEARCH_ONLY\n",
-        )
-        .expect("old marker");
-        ensure(&parent, AuthenticationMode::None).expect("old marked root still starts");
-        assert!(root.join(".public-no-auth").is_file());
     }
 }

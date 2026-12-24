@@ -40,11 +40,8 @@ fn risk() -> AutomationRiskPolicy {
 }
 
 async fn seed_policy(owner: &DatabaseOwner) -> (PolicyRevisionRef, FrozenPolicyRevision) {
-    let (_, _, definition) = crate::contracts::builtin_policy_definitions()
-        .expect("builtin defs")
-        .into_iter()
-        .next()
-        .expect("at least one builtin");
+    let definition =
+        backcraft_engine::engine::test_support::always_long_policy("roster-scan-policy").definition;
     let revision = owner
         .handle()
         .call("seed_roster_scan_policy", move |store| {
@@ -96,22 +93,35 @@ fn start_session_then(
         }
         AutomationSessionMode::Mock => "mock:upbit-default".to_owned(),
     };
-    let started = store.automation_write(
-        &AutomationSessionWrite::Start {
-            request_id: RequestId::new(format!("roster-scan-{label}"))?,
-            policy_ref: policy.0.clone(),
-            market: MarketId::parse_upbit(market)?,
-            decision_interval: CandleInterval::H1,
-            mode,
-            risk: risk(),
-            active_from: None,
-            active_until: None,
-            approval_id: None,
-        },
-        Some(policy.1.clone()),
-        Some(account),
-        at,
-    )?;
+    let mut start_write = AutomationSessionWrite::Start {
+        request_id: RequestId::new(format!("roster-scan-{label}"))?,
+        policy_ref: policy.0.clone(),
+        market: MarketId::parse_upbit(market)?,
+        decision_interval: CandleInterval::H1,
+        mode,
+        risk: risk(),
+        active_from: None,
+        active_until: None,
+        approval_id: None,
+    };
+    if mode == AutomationSessionMode::Live {
+        let approval_id =
+            backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                store,
+                &account,
+                &policy.1,
+                &start_write,
+                at,
+            )?;
+        if let AutomationSessionWrite::Start {
+            approval_id: slot, ..
+        } = &mut start_write
+        {
+            *slot = Some(approval_id);
+        }
+    }
+    let started =
+        store.automation_write(&start_write, Some(policy.1.clone()), Some(account), at)?;
     if stop {
         store.automation_write(
             &AutomationSessionWrite::Stop {
@@ -158,7 +168,7 @@ async fn live_session_behind_a_page_of_newer_mock_sessions_stays_in_the_roster()
         .await
         .expect("seed sessions");
 
-    let app = super::super::super::router(owner.handle(), None);
+    let app = super::super::super::router(owner.handle());
     let (status, body) = post_live_ops(app, b"{}").await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let roster = body["roster"].as_array().expect("roster array");

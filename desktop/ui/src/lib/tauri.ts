@@ -47,17 +47,8 @@ export async function manageDataRoot(action: 'choose' | 'reset'): Promise<Runtim
   return tauriInvoke<RuntimeStatusDto>('manage_data_root', { action });
 }
 
-export async function copyOAuthOwnerCode(): Promise<{ copied: boolean }> {
-  return tauriInvoke<{ copied: boolean }>('copy_oauth_owner_code');
-}
-
 export async function readRuntimeLogs(maxBytes = 65536): Promise<RuntimeLogsDto> {
   return tauriInvoke<RuntimeLogsDto>('read_runtime_logs', { maxBytes });
-}
-
-export interface DesktopConnectionConfig {
-  baseUrl: string;
-  token: string;
 }
 
 export function normalizeBaseUrl(raw: string): string {

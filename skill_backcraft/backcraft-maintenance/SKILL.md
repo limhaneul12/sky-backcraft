@@ -19,12 +19,11 @@ Use [backcraft-experiment](../backcraft-experiment/SKILL.md) to create data or r
 All tools here are on the CLI lane: `backcraft call <tool> --request <file | ->` on the server host (manual
 [CLI.md](../cli_skill_guide/CLI.md)). Check actions with `backcraft tools` and `backcraft tool-schema <tool> --action <name>`;
 the typed action wins over a stale summary. Save each preview response to a file and pass it unchanged.
-Storage work never needs `trading:control` or an OAuth re-approval (which would open the send switch).
+Storage work never needs Trading MCP credentials (and enabling LIVE SEND is Desktop-only anyway).
 Without a shell on the server host, hand the exact command and typed request JSON to the host executor,
-request a delete only after the preview scope is approved, and **never** include trading tokens, Upbit API
-keys, or owner approval codes in the handoff. While a server owns the data root never run
-`backcraft storage-maintenance`, `backup`, `restore` or other direct-open commands against it, and never
-modify or delete SQLite or raw files by hand.
+request a delete only after the preview scope is approved, and **never** include trading tokens or Upbit API
+keys in the handoff. While a server owns the data root never run offline direct-open commands
+(`backcraft backup`, `backcraft restore`) against it, and never modify or delete SQLite or raw files by hand.
 
 ## 1. Inspect
 
@@ -48,8 +47,7 @@ modify or delete SQLite or raw files by hand.
 - WAL: `checkpoint` (`PASSIVE`/`RESTART`/`TRUNCATE`); report `busy`/`busy_reason` and frames as they are.
   Never force-close readers or hammer the call.
 - Shrink: `compact` (checkpoint → VACUUM → checkpoint → integrity check); require integrity `ok`, report
-  `reclaimed_bytes`. Do not compact after every delete. The `vacuumed` field of a delete means checkpoint,
-  not a shrink.
+  `reclaimed_bytes`. Do not compact after every delete.
 - These may be refused while compute or collection runs. Never cancel work to make room; retry a bounded
   number of times or report why you wait.
 
@@ -93,8 +91,7 @@ estimated. Retry remaining targets only in scope, with a new approved preview.
 Policies: [policy_delete_query](../cli_skill_guide/policy_delete_query.md) (`inventory`/`preview`/`audit`) and
 [policy_delete_write](../cli_skill_guide/policy_delete_write.md) (`delete`). A policy used by an active paper or
 `LIVE` session (`ACTIVE_REFERENCED`) is blocked; one used only by past runs (`HISTORICAL_ONLY`) is deleted only
-after the explicit confirmation phrase and cascade approval. A deleted builtin policy is not restored on
-restart; the operator runs `backcraft reseed-policies`. Never start a `MOCK` automation session (retired).
+after the explicit confirmation phrase and cascade approval. Never start a `MOCK` automation session (retired).
 
 ## Boundaries
 

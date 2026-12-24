@@ -25,8 +25,6 @@ use serde::Deserialize;
 use std::future::Future;
 use std::pin::Pin;
 
-pub mod protection;
-
 pub type VenueFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, VenueClientError>> + Send + 'a>>;
 
@@ -53,6 +51,13 @@ pub trait VenueAdapter: Send + Sync {
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
     ) -> VenueFuture<'a, Option<VenueOrderDetail>>;
+
+    /// Asked only when the venue knows no order by the identifier. A venue
+    /// that always answers by identifier has nothing to add: the order stays
+    /// held.
+    fn order_by_uuid<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, Option<VenueOrderDetail>> {
+        Box::pin(async { Ok(None) })
+    }
 
     fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail>;
 }
@@ -186,6 +191,11 @@ pub struct AutomationCheckpoint {
     /// bytes are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catch_up_low: Option<PriceKrw>,
+    /// Highest observed market price during the current open episode, used to
+    /// ratchet trailing and breakeven stops upward without modifying finalized
+    /// bar cursors. Omitted when flat so legacy checkpoint bytes stay unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_peak_price: Option<PriceKrw>,
     /// Entries held back after a hard-stop exit; omitted while idle.
     #[serde(
         default,
@@ -198,7 +208,11 @@ pub struct AutomationCheckpoint {
 pub struct AutomationAccountPosition {
     pub actual_qty: AssetQuantity,
     pub actual_weight: backcraft_contracts::Weight,
-    pub equity_krw: QuoteAmount,
+    /// Valued total account equity in KRW when every positive non-session
+    /// balance has a fresh supported mark; `None` when another account asset
+    /// lacks a fresh mark so new entries fail closed while recovery, full
+    /// exits, and hard stops still proceed.
+    pub equity_krw: Option<QuoteAmount>,
     /// Free KRW in the account snapshot minus quote reserved by this account's
     /// unsent (`RESERVED`) buy orders: the same amount admission funds from.
     pub unreserved_krw: QuoteAmount,
@@ -224,6 +238,7 @@ impl AutomationCheckpoint {
             episode_opened_at: None,
             held_decision_bars: 0,
             catch_up_low: None,
+            episode_peak_price: None,
             reentry_cooldown: crate::engine::protection::ReentryCooldown::default(),
         })
     }
@@ -248,7 +263,7 @@ impl AutomationCheckpoint {
         candle: &CandleObservation,
         position: PositionView,
     ) -> Result<Option<StrategyEvaluation>, LabError> {
-        self.evaluator.observe(candle, position, None)
+        self.evaluator.observe(candle, position)
     }
 
     /// Admit one actual bar whose missing predecessors are covered by verified
@@ -267,7 +282,7 @@ impl AutomationCheckpoint {
         coverage: &VerifiedProviderCoverage,
     ) -> Result<Option<StrategyEvaluation>, LabError> {
         self.evaluator
-            .observe_with_provider_coverage(candle, position, None, coverage)
+            .observe_with_provider_coverage(candle, position, coverage)
     }
 }
 
@@ -431,6 +446,10 @@ pub struct ValidatedOrderUpdate {
 /// `POST /v1/orders` only proves acceptance of the order identity (`uuid`, `identifier`,
 /// `market`, `side`, `ord_type`). It never proves execution or fill settlement.
 ///
+/// Only for the reply to this very `POST`: the venue may leave its optional
+/// `identifier` out, and the reply still belongs to `request`. A readback must
+/// name the identifier (`validate_order_update`).
+///
 /// # Errors
 /// [`LabError::DataCorrupt`] when the acknowledged identity does not match the request.
 pub fn validate_submit_ack_identity(
@@ -446,7 +465,10 @@ pub fn validate_submit_ack_identity(
         AutomationOrderKind::MarketBuy { .. } => "price",
         AutomationOrderKind::MarketSell { .. } => "market",
     };
-    if acknowledgement.identifier.as_deref() != Some(request.client_identifier.as_str())
+    if acknowledgement
+        .identifier
+        .as_deref()
+        .is_some_and(|identifier| identifier != request.client_identifier.as_str())
         || acknowledgement.uuid.is_empty()
         || acknowledgement.uuid.len() > 128
         || acknowledgement.market != request.market.code()
@@ -1147,6 +1169,11 @@ mod order_update_tests {
             trades: Vec::new(),
         };
         validate_submit_ack_identity(&request, &ack)?;
+        let foreign = VenueOrderDetail {
+            identifier: Some("another-order".into()),
+            ..ack.clone()
+        };
+        assert!(validate_submit_ack_identity(&request, &foreign).is_err());
 
         // 2. Partial fill via GET /v1/order: 0.4 executed at 100,000 KRW (funds = 40,000, paid_fee = 20, remaining_fee = 30, locked = 60,030).
         let partial_detail: VenueOrderDetail = serde_json::from_value(json!({
@@ -1214,30 +1241,6 @@ mod order_update_tests {
         assert!(matches!(
             validate_order_update(&request, &bad_funds_detail, now),
             Err(LabError::DataCorrupt(msg)) if msg.contains("venue trade identity, currency, side, or exact amount is invalid")
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn hard_stop_loss_breached_triggers_on_intra_bar_low_or_close_drop() -> Result<(), LabError> {
-        let entry = PriceKrw::new(Decimal::from(100_000))?;
-        let low_safe = PriceKrw::new(Decimal::from(99_300))?;
-        let low_breach = PriceKrw::new(Decimal::from(99_200))?;
-        let close_high = PriceKrw::new(Decimal::from(100_100))?;
-
-        // 80 bps drop from 100,000 is 99,200
-        let state = protection::compute_position_protection(
-            AssetQuantity::new(Decimal::ONE)?,
-            Some(entry),
-            Some(entry),
-            Some(80),
-            None,
-        );
-        assert!(!protection::evaluate_protection_breached(
-            &state, low_safe, close_high
-        ));
-        assert!(protection::evaluate_protection_breached(
-            &state, low_breach, close_high
         ));
         Ok(())
     }

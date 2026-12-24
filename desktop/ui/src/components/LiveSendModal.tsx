@@ -5,6 +5,7 @@ import { formatClock, makeRequestId } from '@/lib/decimal';
 import { invalidateControlReads } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
 import { ErrorBanner, ModalShell, StatusBadge } from './ui/Primitives';
+import { RelativeTime } from './ui/RelativeTime';
 
 const REQUIRED_CONFIRMATION = 'ENABLE_LIVE_ORDER_SENDING';
 
@@ -120,11 +121,12 @@ export function LiveSendModal() {
               <span className="font-semibold">현재 전송 게이트 상태</span>
               <div className="flex items-center gap-1.5">
                 <StatusBadge tone={status ? (status.live_trading_enabled ? 'err' : 'muted') : 'unknown'}>
-                  {status
-                    ? status.live_trading_enabled
-                      ? `LIVE ORDER SENDING: ON${statusQuery.isError ? ' (마지막 확인값 · 갱신 실패)' : ''}`
-                      : `LIVE ORDER SENDING: OFF${statusQuery.isError ? ' (마지막 확인값 · 갱신 실패)' : ''}`
-                    : statusQuery.isError
+                  {status ? (
+                    <>
+                      LIVE ORDER SENDING: {status.live_trading_enabled ? 'ON' : 'OFF'}
+                      {statusQuery.isError ? <> (갱신 <RelativeTime atMs={statusQuery.dataUpdatedAt || null} /> · 조회 실패)</> : null}
+                    </>
+                  ) : statusQuery.isError
                       ? 'LIVE ORDER SENDING: 조회 실패'
                       : 'LIVE ORDER SENDING: 확인 중'}
                 </StatusBadge>

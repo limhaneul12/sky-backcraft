@@ -96,7 +96,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         for (exposure, auth) in [
             (McpExposure::Local, "none"),
             (McpExposure::Desktop, "desktop_bearer"),
-            (McpExposure::OAuth, "oauth"),
+            (McpExposure::Trading, "local_bearer"),
             (McpExposure::Cli, "cli_bearer"),
         ] {
             let mut projection = service.clone();
@@ -119,13 +119,13 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             assert_eq!(status["deletion"]["shared_by_all_callers"], false);
             let expected_reachable_via = match exposure {
                 McpExposure::Desktop | McpExposure::Cli => "mcp",
-                McpExposure::Local | McpExposure::OAuth => "backcraft call",
+                McpExposure::Local | McpExposure::Trading => "backcraft call",
             };
             assert_eq!(status["deletion"]["reachable_via"], expected_reachable_via);
             let expected_cli_only: Vec<String> = match exposure {
                 McpExposure::Desktop | McpExposure::Cli => Vec::new(),
                 // The MCP lanes of a CLI-publishing server leave the whole CLI lane to `backcraft call`.
-                McpExposure::Local | McpExposure::OAuth => {
+                McpExposure::Local | McpExposure::Trading => {
                     let mut cli = LabMcpService::tool_router();
                     access::apply_tool_exposure_policy(McpExposure::Cli, false, &mut cli);
                     let mut names = cli.map.into_keys().map(String::from).collect::<Vec<_>>();
@@ -253,7 +253,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         assert_ne!(desktop_private.is_error, Some(true));
         let desktop_automation = desktop
             .automation_session_query(object(serde_json::json!({
-                "action": "list", "offset": 0, "limit": 10
+                "action": "list", "cursor": 0, "limit": 10
             })), context())
             .await
             .map_err(|error| LabError::Internal(format!("desktop automation query: {error:?}")))?;
@@ -299,6 +299,9 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 max_estimated_slippage_bps: Some(30),
                 max_orderbook_age_seconds: Some(5),
                 block_warning_market_entries: false,
+                trailing_stop_bps: None,
+                breakeven_trigger_bps: None,
+                breakeven_offset_bps: None,
             },
             active_from: None,
             active_until: None,
@@ -340,12 +343,12 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         let retired_mock_text = result_text(retired_mock_result);
         assert!(retired_mock_text.contains("INVALID_CONFIG"));
         assert!(retired_mock_text.contains("MOCK automation mode is retired"));
-        for exposure in [McpExposure::Cli, McpExposure::OAuth] {
+        for exposure in [McpExposure::Cli, McpExposure::Trading] {
             let mut protected = service.clone();
             protected.exposure = exposure;
             let read = protected
                 .automation_session_query(object(serde_json::json!({
-                    "action": "list", "offset": 0, "limit": 10
+                    "action": "list", "cursor": 0, "limit": 10
                 })), context())
                 .await
                 .map_err(|error| LabError::Internal(format!("protected automation read: {error:?}")))?;
@@ -360,13 +363,13 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         }
         let local_automation = local
             .automation_session_query(object(serde_json::json!({
-                "action": "list", "offset": 0, "limit": 10
+                "action": "list", "cursor": 0, "limit": 10
             })), context())
             .await
             .map_err(|error| LabError::Internal(format!("local automation query: {error:?}")))?;
         assert_eq!(local_automation.is_error, Some(true));
         assert!(result_text(local_automation).contains("require the native desktop capability"));
-        for exposure in [McpExposure::Local, McpExposure::Cli, McpExposure::OAuth] {
+        for exposure in [McpExposure::Local, McpExposure::Cli, McpExposure::Trading] {
             let mut exposed = service.clone();
             exposed.exposure = exposure;
             let query = exposed
@@ -404,7 +407,9 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
         let missing_policy_delete: serde_json::Value =
             serde_json::from_str(&result_text(missing_policy_delete))?;
         assert_eq!(missing_policy_delete["found"], false);
-        let mut definition = crate::contracts::builtin_policy_definitions()?[0].2.clone();
+        let mut definition =
+            backcraft_engine::engine::test_support::always_long_policy("mcp-policy-delete")
+                .definition;
         definition.name = "Synthetic MCP policy deletion".into();
         let policy_write = PolicyWrite::Create {
             request_id: RequestId::new("mcp-policy-delete-fixture-create")?,
@@ -496,57 +501,10 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             .list_all_tools()
             .await
             .map_err(|error| LabError::Internal(format!("list MCP tools: {error}")))?;
-        let mut names = tools
-            .iter()
-            .map(|tool| tool.name.as_ref())
-            .collect::<Vec<_>>();
-        names.sort_unstable();
-        assert_eq!(
-            names,
-            [
-                "artifact_query",
-                "collect_data",
-                "collection_schedule",
-                "daily_debrief_receipt",
-                "dataset_query",
-                "decision_analysis_query",
-                "export_report",
-                "history_query",
-                "job_control",
-                "lab_status",
-                "market_catalog_query",
-                "market_microstructure_query",
-                "paper_review_query",
-                "paper_session_query",
-                "paper_session_write",
-                "plan_backtest",
-                "policy_delete_query",
-                "policy_delete_write",
-                "policy_query",
-                "policy_write",
-                "portfolio_backtest",
-                "preflight_backtest",
-                "probe_upbit",
-                "research_suite",
-                "resource_delete_preview",
-                "resource_hard_delete",
-                "result_query",
-                "run_backtests",
-                "storage_maintenance",
-                "upbit_order_preview",
-                "verify_run",
-            ]
-        );
         let cli_tools = cli_client
             .list_all_tools()
             .await
             .map_err(|error| LabError::Internal(format!("list CLI MCP tools: {error}")))?;
-        for name in CLI_ONLY_TOOL_NAMES {
-            assert!(
-                cli_tools.iter().any(|tool| tool.name.as_ref() == *name),
-                "CLI exposure serves {name}"
-            );
-        }
         let analysis_tool = tools
             .iter()
             .find(|tool| tool.name.as_ref() == "decision_analysis_query")
@@ -556,7 +514,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             serde_json::json!([tool_minimal_invocation_example("decision_analysis_query")
                 .expect("decision analysis example")]);
         assert_eq!(serde_json::to_value(&analysis_tool.input_schema)?, analysis_schema);
-        for exposure in [McpExposure::Local, McpExposure::Cli, McpExposure::OAuth] {
+        for exposure in [McpExposure::Local, McpExposure::Cli, McpExposure::Trading] {
             let mut protected = service.clone();
             protected.exposure = exposure;
             let denied = protected
@@ -640,6 +598,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "lab_status"
                     | "market_catalog_query"
                     | "market_microstructure_query"
+                    | "market_screener_query"
                     | "realtime_status"
                     | "preflight_backtest"
                     | "automation_session_query"
@@ -678,6 +637,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                     tool.name.as_ref(),
                     "market_catalog_query"
                         | "market_microstructure_query"
+                        | "market_screener_query"
                         | "probe_upbit"
                         | "collect_data"
                         | "collection_schedule"
@@ -776,22 +736,22 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
             ),
             (
                 "policy_query",
-                serde_json::json!({"action": "list", "after_policy_id": null, "limit": 0}),
+                serde_json::json!({"action": "list", "cursor": null, "limit": 0}),
                 "page limit out of range: limit is 0, allowed 1..=100",
             ),
             (
                 "research_suite",
-                serde_json::json!({"action": "list", "offset": 0, "limit": 0}),
+                serde_json::json!({"action": "list", "cursor": 0, "limit": 0}),
                 "page limit out of range: limit is 0, allowed 1..=100",
             ),
             (
                 "collection_schedule",
-                serde_json::json!({"action": "list", "offset": 0, "limit": 101}),
+                serde_json::json!({"action": "list", "cursor": 0, "limit": 101}),
                 "page limit out of range: limit is 101, allowed 1..=100",
             ),
             (
                 "storage_maintenance",
-                serde_json::json!({"action": "retention_candidates", "cutoff": "2024-01-01T00:00:00Z", "keep_recent": 1, "offset": 0, "limit": 0}),
+                serde_json::json!({"action": "retention_candidates", "cutoff": "2024-01-01T00:00:00Z", "keep_recent": 1, "cursor": 0, "limit": 0}),
                 "page limit out of range: limit is 0, allowed 1..=100",
             ),
         ] {
@@ -825,8 +785,17 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 "name": "MCP editable policy",
                 "description": "MCP contract regression policy",
                 "program": {
-                    "kind": "BUILTIN",
-                    "strategy": {"kind": "BUY_AND_HOLD"}
+                    "kind": "RULES",
+                    "program": {
+                        "indicators": [],
+                        "states": [],
+                        "rules": [],
+                        "fallback": {
+                            "kind": "WEIGHT",
+                            "value": { "op": "CONSTANT", "value": 1.0 }
+                        },
+                        "signal_expiry": { "kind": "END_OF_RANGE" }
+                    }
                 }
             }
         })));
@@ -856,7 +825,7 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 serde_json::json!({
                     "action": "history",
                     "policy_id": created.pointer("/snapshot/reference/policy_id"),
-                    "before_revision_number": null,
+                    "cursor": null,
                     "limit": 10
                 }),
             ),
@@ -1139,7 +1108,6 @@ fn paper_query_diagnostics_correlate_and_redact_over_http() -> Result<(), Box<dy
                     serde_json::json!({
                         "action":"review_events",
                         "session_id":"6c9b0244-359d-4d2f-96d0-bb3ce810e2e4",
-                        "after_sequence":0,
                         "as_of_sequence":0,
                         "limit":0
                     }),

@@ -500,10 +500,8 @@ mod tests {
         std::fs::create_dir(&root)
             .map_err(|error| LabError::Internal(format!("create dashboard test root: {error}")))?;
         let mut store = Store::open(&root)?;
-        let (_, family, definition) = backcraft_contracts::builtin_policy_definitions()?
-            .into_iter()
-            .next()
-            .ok_or_else(|| LabError::Internal("missing builtin policy".into()))?;
+        let definition =
+            backcraft_engine::engine::test_support::always_long_policy("dash-policy").definition;
         let frozen_policy = FrozenPolicyRevision {
             reference: PolicyRevisionRef {
                 policy_id: PolicyId::new("dash-policy")?,
@@ -512,8 +510,8 @@ mod tests {
             },
             revision_number: 1,
             parent_revision_id: None,
-            family,
-            origin: PolicyOrigin::Builtin,
+            family: backcraft_contracts::StrategyKind::Other,
+            origin: PolicyOrigin::User,
             definition,
         };
         let session_id = AutomationSessionId::new("dash-long-session")?;
@@ -533,6 +531,9 @@ mod tests {
             max_estimated_slippage_bps: None,
             max_orderbook_age_seconds: None,
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         };
         let conn = rusqlite::Connection::open(root.join("lab.sqlite"))
             .map_err(|error| LabError::Internal(format!("open test sqlite: {error}")))?;
@@ -738,10 +739,9 @@ mod tests {
         std::fs::create_dir(&root)
             .map_err(|error| LabError::Internal(format!("create settlement test root: {error}")))?;
 
-        let (_, family, definition) = backcraft_contracts::builtin_policy_definitions()?
-            .into_iter()
-            .next()
-            .ok_or_else(|| LabError::Internal("missing builtin policy".into()))?;
+        let definition =
+            backcraft_engine::engine::test_support::always_long_policy("dash-settle-policy")
+                .definition;
         let frozen_policy = FrozenPolicyRevision {
             reference: PolicyRevisionRef {
                 policy_id: PolicyId::new("dash-settle-policy")?,
@@ -750,8 +750,8 @@ mod tests {
             },
             revision_number: 1,
             parent_revision_id: None,
-            family,
-            origin: PolicyOrigin::Builtin,
+            family: backcraft_contracts::StrategyKind::Other,
+            origin: PolicyOrigin::User,
             definition,
         };
         let risk = AutomationRiskPolicy {
@@ -770,6 +770,9 @@ mod tests {
             max_estimated_slippage_bps: None,
             max_orderbook_age_seconds: None,
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         };
 
         let btc_id = AutomationSessionId::new("dash-sess-btc")?;
@@ -943,10 +946,8 @@ mod tests {
             LabError::Internal(format!("create conservation test root: {error}"))
         })?;
 
-        let (_, family, definition) = backcraft_contracts::builtin_policy_definitions()?
-            .into_iter()
-            .next()
-            .ok_or_else(|| LabError::Internal("missing builtin policy".into()))?;
+        let definition =
+            backcraft_engine::engine::test_support::always_long_policy("cons-policy").definition;
         let frozen_policy = FrozenPolicyRevision {
             reference: PolicyRevisionRef {
                 policy_id: PolicyId::new("cons-policy")?,
@@ -955,8 +956,8 @@ mod tests {
             },
             revision_number: 1,
             parent_revision_id: None,
-            family,
-            origin: PolicyOrigin::Builtin,
+            family: backcraft_contracts::StrategyKind::Other,
+            origin: PolicyOrigin::User,
             definition,
         };
         let risk = AutomationRiskPolicy {
@@ -975,6 +976,9 @@ mod tests {
             max_estimated_slippage_bps: None,
             max_orderbook_age_seconds: None,
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         };
         let session_id = AutomationSessionId::new("cons-sess-btc")?;
 

@@ -1,4 +1,6 @@
-import type { TradingControlStatus } from '@/lib/contracts';
+import type { TradingControlPermitsDto, TradingControlStatus } from '@/lib/contracts';
+import { sinceRefresh } from '@/components/ui/RelativeTime';
+import { readErrorCode } from './accountFlowAckRefusal';
 import { CONTROL_STALE_MS } from './controlFreshness';
 import { EMERGENCY_CLEAR_FACT, SEND_OFF_STEP, remedy, renderRemedy, type Remedy } from './remedy';
 
@@ -44,6 +46,8 @@ export interface ControlReadView {
   /** The last successful status; `null` when none was ever read. */
   status: TradingControlStatus | null;
   health: ControlReadHealth;
+  /** Age of the last successful status read; `null` when none. Only worded, never judged here. */
+  ageMs?: number | null;
   authExpired: boolean;
   /**
    * Health of the session list the review is built from. Start and resume list the LIVE sessions
@@ -53,6 +57,8 @@ export interface ControlReadView {
   roster: ControlReadHealth;
   /** `live_order_control_available` from the send-gate read; `null` when not read. */
   orderControlAvailable?: boolean | null;
+  /** Server-evaluated per-action permits (`decide_transition`), when present on the bundle read. */
+  permits?: TradingControlPermitsDto | null;
 }
 
 /**
@@ -99,12 +105,12 @@ const ACCEPTED: Record<'STANDBY' | 'RUNNING' | 'PAUSED', ControlAction> = {
   PAUSED: 'resume',
 };
 
-export const ROSTER_UNVERIFIED_REASON =
-  '실행 중인 LIVE 세션 목록을 최신으로 읽지 못했습니다 (읽는 중·실패·오래됨). 영향받는 세션을 보여줄 수 없어, 시작·재개는 세션 목록을 새로 불러온 뒤에만 할 수 있습니다';
-export const EMERGENCY_UNAVAILABLE =
+const ROSTER_UNVERIFIED_REASON =
+  '실행 중인 LIVE 세션 목록을 최신으로 읽지 못했습니다 (읽는 중이거나, 읽지 못했거나, 갱신한 지 20초가 넘었습니다). 영향받는 세션을 보여줄 수 없어, 시작·재개는 세션 목록을 새로 불러온 뒤에만 할 수 있습니다';
+const EMERGENCY_UNAVAILABLE =
   `긴급 정지가 걸려 있어 서버가 받아들이지 않습니다. ${EMERGENCY_CLEAR_FACT}`;
-export const SEND_OFF_UNAVAILABLE = `실주문 전송이 꺼져 있어 서버가 시작·재개를 거절합니다. ${SEND_OFF_STEP}`;
-export const POLICY_OFF_UNAVAILABLE =
+const SEND_OFF_UNAVAILABLE = `실주문 전송이 꺼져 있어 서버가 시작·재개를 거절합니다. ${SEND_OFF_STEP}`;
+const POLICY_OFF_UNAVAILABLE =
   '이 서버 프로세스에서는 실주문 실행이 허용되어 있지 않습니다 (서버 시작 설정 --live-order-control). 이 상태에서는 시작·재개를 서버가 거절하고, 일시정지가 받아들여지는지는 읽은 값으로 알 수 없습니다';
 
 /**
@@ -130,12 +136,43 @@ export function controlAvailability(view: ControlReadView): Record<ControlAction
     );
   }
   if (view.health === 'FAILED') {
-    return all(NO('READ_FAILED', '마지막 읽기가 실패했습니다. 오래된 값으로는 제어하지 않습니다 · 새로 불러오십시오'));
+    return all(NO('READ_FAILED', '마지막 읽기가 실패했습니다. 이전에 읽은 값으로는 제어하지 않습니다 · 새로 불러오십시오'));
   }
   if (view.health === 'STALE') {
-    return all(NO('READ_STALE', '읽은 상태가 오래되었습니다. 새로 불러온 뒤에만 제어할 수 있습니다'));
+    return all(NO('READ_STALE', `상태를 ${sinceRefresh(view.ageMs ?? null)}. 새로 불러온 뒤에만 제어할 수 있습니다`));
   }
   if (view.health === 'LOADING') return all(NO('READ_LOADING', '거래 제어 상태를 읽는 중입니다'));
+  if (view.permits) {
+    const knownState =
+      status.state === 'STANDBY' || status.state === 'RUNNING' || status.state === 'PAUSED'
+        ? status.state
+        : null;
+    const out = {} as Record<ControlAction, ActionAvailability>;
+    for (const action of CONTROL_ACTIONS) {
+      const permit = view.permits[action];
+      if (!permit.allowed) {
+        if (permit.denied_code === 'EMERGENCY_LATCHED') {
+          out[action] = NO('EMERGENCY_LATCHED', EMERGENCY_UNAVAILABLE);
+        } else if (permit.denied_code === 'SEND_OFF') {
+          out[action] = NO('POLICY_OFF', SEND_OFF_UNAVAILABLE);
+        } else if (permit.denied_code === 'POLICY_OFF') {
+          out[action] = NO('POLICY_OFF', POLICY_OFF_UNAVAILABLE);
+        } else if (permit.denied_code === 'STATE_REFUSED') {
+          out[action] = NO(
+            'STATE_REFUSED',
+            (knownState ? STATE_REFUSAL[knownState][action] : undefined) ?? '지금 상태에서는 받아들이지 않습니다',
+          );
+        } else {
+          out[action] = NO('STATE_UNKNOWN', '이 앱이 알지 못하는 거래 제어 상태입니다');
+        }
+      } else if (action !== 'pause' && view.roster !== 'FRESH') {
+        out[action] = NO('ROSTER_UNVERIFIED', ROSTER_UNVERIFIED_REASON);
+      } else {
+        out[action] = YES;
+      }
+    }
+    return out;
+  }
   if (status.emergency_latched === true || status.state === 'EMERGENCY_STOP_ACTIVE') {
     return all(NO('EMERGENCY_LATCHED', EMERGENCY_UNAVAILABLE));
   }
@@ -271,12 +308,6 @@ export type ControlFailure =
   /** The write may or may not have been applied: only a retry with the same request id settles it. */
   | { kind: 'unknown'; message: string; code: string | null };
 
-function errorCodeOf(payload: unknown): string | null {
-  if (typeof payload !== 'object' || payload === null) return null;
-  const code = (payload as { error_code?: unknown }).error_code;
-  return typeof code === 'string' && code !== '' ? code : null;
-}
-
 const UNKNOWN_TEXT = '요청 결과를 확인하지 못했습니다. 서버가 받았을 수 있습니다.';
 
 /**
@@ -291,7 +322,7 @@ export function classifyControlFailure(error: unknown): ControlFailure {
   const payload = (error as { payload?: unknown }).payload;
   const status = (error as { httpStatus?: number }).httpStatus;
   const rawCode = (error as { code?: unknown }).code;
-  const errorCode = errorCodeOf(payload);
+  const errorCode = readErrorCode(payload);
   if (typeof status === 'number') return unknown(UNKNOWN_TEXT);
   let haystack = error.message;
   if (payload !== undefined) {

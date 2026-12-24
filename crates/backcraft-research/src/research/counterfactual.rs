@@ -3,20 +3,19 @@
 #[cfg(test)]
 mod tests;
 
-use crate::research::EvidenceEvaluator;
 use backcraft_contracts::checked::{div as checked_div, mul as checked_mul};
 use backcraft_contracts::{
     AccountMark, ArbitrationPolicy, COUNTERFACTUAL_CONTRACT_VERSION, CandleInterval,
     CandleObservation, ContentHash, CostPolicy, CounterfactualAnalysisRequest,
     CounterfactualCandidateIdentity, CounterfactualCandidateInput, CounterfactualCandidateReport,
-    CounterfactualCapitalScope, CounterfactualEvidenceInput, CounterfactualExecution,
-    CounterfactualExecutionScope, CounterfactualPnlScope, CounterfactualReport,
-    CounterfactualReportMetadata, CounterfactualReportStatus, CounterfactualUnavailableReason,
-    CounterfactualValuation, CounterfactualValuationKind, CounterfactualVariant,
-    CounterfactualVariantOutcome, CounterfactualVariantStatus, ExecutionPolicy, FillId, LabError,
-    MAX_COUNTERFACTUAL_HOLD_BARS, MAX_COUNTERFACTUAL_VALUATION_BARS, MarketId, MarketRuleSnapshot,
-    PaperEventKind, PortfolioAssetSpec, PortfolioSpec, PositionState, PriceKrw, QuoteAmount,
-    ReasonCode, Side, SignalRecord, SignedAmount, UtcRange, UtcTimestamp, Weight,
+    CounterfactualCapitalScope, CounterfactualExecution, CounterfactualExecutionScope,
+    CounterfactualPnlScope, CounterfactualReport, CounterfactualReportMetadata,
+    CounterfactualReportStatus, CounterfactualUnavailableReason, CounterfactualValuation,
+    CounterfactualValuationKind, CounterfactualVariant, CounterfactualVariantOutcome,
+    CounterfactualVariantStatus, ExecutionPolicy, FillId, LabError, MAX_COUNTERFACTUAL_HOLD_BARS,
+    MAX_COUNTERFACTUAL_VALUATION_BARS, MarketId, MarketRuleSnapshot, PaperEventKind,
+    PortfolioAssetSpec, PortfolioSpec, PositionState, PriceKrw, QuoteAmount, ReasonCode, Side,
+    SignalRecord, SignedAmount, UtcRange, UtcTimestamp, Weight,
 };
 use backcraft_engine::engine::accounting::Account;
 use backcraft_engine::engine::execution::{plan_market_arrival, plan_market_request};
@@ -382,7 +381,6 @@ fn candidate_identity(
     let source_signal_digest = ContentHash::of_value(signal)?;
     let source_configuration_digest = ContentHash::of_value(&input.source_configuration)?;
     let source_state_mark_digest = ContentHash::of_value(&state_mark)?;
-    let evidence_digest = ContentHash::of_value(&input.evidence)?;
     let mut canonical_bars: Vec<_> = input.bars.iter().collect();
     canonical_bars.sort_by(|left, right| {
         interval_key(left.candle.interval)
@@ -403,7 +401,6 @@ fn candidate_identity(
         signal.state_after,
         &decision_bar.id,
         &source_state_mark_digest,
-        &evidence_digest,
         &bar_evidence_digest,
         &input.declaration,
     ))?;
@@ -420,7 +417,6 @@ fn candidate_identity(
         source_state_after: signal.state_after,
         source_decision_bar_id: decision_bar.id.clone(),
         source_state_mark_digest,
-        evidence_digest,
         bar_evidence_digest,
         declaration: input.declaration.clone(),
     })
@@ -574,7 +570,6 @@ fn variant_scenario_digest(variant: &CounterfactualVariant) -> Result<ContentHas
         variant.execution_resolution,
         variant.latency_ms,
         &variant.market_rules,
-        variant.pit_policy,
         variant.exit,
     ))
 }
@@ -726,15 +721,6 @@ fn analyze_variant(
                 variant,
                 variant_digest,
                 CounterfactualVariantStatus::Unsupported,
-                reason,
-                detail,
-            ));
-        }
-        PolicyDecisionStage::EvidenceUnavailable(reason, detail) => {
-            return Ok(unavailable_outcome(
-                variant,
-                variant_digest,
-                CounterfactualVariantStatus::EvidenceUnavailable,
                 reason,
                 detail,
             ));
@@ -954,21 +940,14 @@ fn scenario_window<'a>(
     }))
 }
 
-enum EvidenceAvailability<'a> {
-    Available(Option<&'a backcraft_contracts::EvidenceSnapshot>),
-    Unavailable(CounterfactualUnavailableReason, &'static str),
-}
-
 enum PolicyPrefixStage {
     Ready(Box<backcraft_engine::strategy::StrategyEvaluation>),
-    EvidenceUnavailable(&'static str),
     Insufficient(&'static str),
 }
 
 enum PolicyDecisionStage {
     Ready(PolicyDecision),
     Unsupported(CounterfactualUnavailableReason, &'static str),
-    EvidenceUnavailable(CounterfactualUnavailableReason, &'static str),
     Insufficient(&'static str),
 }
 
@@ -994,27 +973,7 @@ fn evaluate_variant_policy(
             "the bounded candidate input contains one market and decision interval and cannot supply external policy source feeds",
         ));
     }
-    let evidence_snapshot = match source_evidence_snapshot(candidate, variant)? {
-        EvidenceAvailability::Available(snapshot) => snapshot,
-        EvidenceAvailability::Unavailable(reason, detail) => {
-            return Ok(PolicyDecisionStage::EvidenceUnavailable(reason, detail));
-        }
-    };
-    let evidence = EvidenceEvaluator::new(evidence_snapshot, variant.pit_policy)?;
-    match evaluate_policy_prefix(
-        candidate,
-        variant,
-        window,
-        &mut policy,
-        evidence_snapshot,
-        &evidence,
-    )? {
-        PolicyPrefixStage::EvidenceUnavailable(detail) => {
-            Ok(PolicyDecisionStage::EvidenceUnavailable(
-                CounterfactualUnavailableReason::MissingRequiredEvidence,
-                detail,
-            ))
-        }
+    match evaluate_policy_prefix(candidate, variant, window, &mut policy)? {
         PolicyPrefixStage::Insufficient(detail) => Ok(PolicyDecisionStage::Insufficient(detail)),
         PolicyPrefixStage::Ready(evaluation) => {
             let evaluation = *evaluation;
@@ -1038,76 +997,11 @@ fn evaluate_variant_policy(
     }
 }
 
-fn source_evidence_snapshot<'a>(
-    candidate: &'a PreparedCandidate<'_>,
-    variant: &CounterfactualVariant,
-) -> Result<EvidenceAvailability<'a>, LabError> {
-    let evidence_snapshot = match &candidate.input.evidence {
-        CounterfactualEvidenceInput::Snapshot { snapshot } => Some(snapshot),
-        CounterfactualEvidenceInput::Unavailable { .. } => None,
-    };
-    let source_trace = candidate
-        .signal
-        .policy_trace
-        .as_ref()
-        .and_then(|trace| trace.evidence.as_ref());
-    let source_effect = candidate.signal.evidence_effect.as_ref();
-    let effect_snapshot_id = source_effect.and_then(|effect| effect.snapshot_id.as_ref());
-    let trace_snapshot_id = source_trace.and_then(|trace| trace.snapshot_id.as_ref());
-    if effect_snapshot_id
-        .zip(trace_snapshot_id)
-        .is_some_and(|(effect, trace)| effect != trace)
-    {
-        return Err(LabError::DataCorrupt(
-            "source signal effect and policy trace pin different evidence snapshots".into(),
-        ));
-    }
-    let expected_snapshot_id = effect_snapshot_id.or(trace_snapshot_id);
-    match (expected_snapshot_id, evidence_snapshot) {
-        (Some(expected), Some(snapshot)) if expected == &snapshot.id => {}
-        (Some(_), Some(_)) => {
-            return Ok(EvidenceAvailability::Unavailable(
-                CounterfactualUnavailableReason::SourceEvidenceIdentityMismatch,
-                "the supplied evidence snapshot does not match the source signal identity",
-            ));
-        }
-        (Some(_), None) => {
-            return Ok(EvidenceAvailability::Unavailable(
-                CounterfactualUnavailableReason::MissingRequiredEvidence,
-                "the source signal pins an evidence snapshot that is unavailable in this request",
-            ));
-        }
-        (None, _) => {}
-    }
-    let effect_policy = source_effect.map(|effect| effect.policy);
-    let trace_policy = source_trace.map(|trace| trace.policy);
-    if effect_policy
-        .zip(trace_policy)
-        .is_some_and(|(effect, trace)| effect != trace)
-    {
-        return Err(LabError::DataCorrupt(
-            "source signal effect and policy trace use different PIT policies".into(),
-        ));
-    }
-    if effect_policy
-        .or(trace_policy)
-        .is_some_and(|policy| policy != variant.pit_policy)
-    {
-        return Ok(EvidenceAvailability::Unavailable(
-            CounterfactualUnavailableReason::SourceEvidenceIdentityMismatch,
-            "variant PIT policy differs from the source signal evidence policy",
-        ));
-    }
-    Ok(EvidenceAvailability::Available(evidence_snapshot))
-}
-
 fn evaluate_policy_prefix(
     candidate: &PreparedCandidate<'_>,
     variant: &CounterfactualVariant,
     window: &ScenarioWindow<'_>,
     policy: &mut PolicyEvaluator,
-    evidence_snapshot: Option<&backcraft_contracts::EvidenceSnapshot>,
-    evidence: &EvidenceEvaluator,
 ) -> Result<PolicyPrefixStage, LabError> {
     let decision_bars = candidate
         .bars_by_interval
@@ -1119,16 +1013,7 @@ fn evaluate_policy_prefix(
         .iter()
         .take_while(|bar| bar.candle.close_time_utc <= window.decision.candle.close_time_utc)
     {
-        let evaluation = policy.observe(bar, cash_position, Some(evidence))?;
-        if evidence_snapshot.is_none()
-            && evaluation
-                .as_ref()
-                .is_some_and(|evaluation| evaluation.evidence_effect.is_some())
-        {
-            return Ok(PolicyPrefixStage::EvidenceUnavailable(
-                "the frozen policy evaluation requires evidence absent from the request",
-            ));
-        }
+        let evaluation = policy.observe(bar, cash_position)?;
         if bar.id == window.decision.id {
             selected = evaluation;
         }

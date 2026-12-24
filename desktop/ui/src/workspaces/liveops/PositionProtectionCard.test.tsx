@@ -1,12 +1,10 @@
+// The card's own rules; 실거래 renders it (activity/activity-live-safety.test.tsx).
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { DirectionValue } from '@/components/ui/DirectionValue';
 import type { AutomationProtectionAvailability } from '@/lib/contracts';
-import { formatPrice } from '@/lib/decimal';
-import { derivePositionManagement } from '@/lib/liveops/positionManagement';
-import { heldSession, NOW_ISO, NOW_MS } from '@/lib/liveops/positionManagement.fixture';
+import { resolvePositionManagement } from '@/lib/liveops/positionManagement';
+import { heldSession, NOW_ISO, NOW_MS } from '@/test/positionManagement.fixture';
 import { protectionView } from '@/lib/liveops/protection';
-import { PositionManagementBanner } from './PositionManagementBanner';
 import { PositionProtectionCard } from './PositionProtectionCard';
 
 const ready: AutomationProtectionAvailability = {
@@ -23,11 +21,19 @@ function renderCard(
   observedAt = NOW_ISO,
   assessedSession = session,
 ) {
-  const management = derivePositionManagement({
-    session,
-    nowMs: NOW_MS,
-    liveSendEnabled: true,
-    orderAdmissionBlocked: false,
+  const management = resolvePositionManagement({
+    status: session.state === 'RUNNING' ? 'managed' : 'unmanaged',
+    position: 'held',
+    reasons: [],
+    stop_loss: session.protection?.protection_active ? 'armed' : 'unknown',
+    protective_stop: false,
+    max_feed_age_seconds: 120,
+    last_finalized_age_seconds: 60,
+    last_finalized_candle_at: NOW_ISO,
+    recovery_reason: session.recovery_reason,
+    session_state: session.state,
+    can_resume: false,
+    order_control_available: true,
   });
   const availability = protectionView(session, management, {
     session: assessedSession,
@@ -38,49 +44,8 @@ function renderCard(
     review_limit_reached: false,
     review: null,
   }, NOW_MS, false);
-  return render(
-    <>
-      <PositionManagementBanner management={management} availability={availability} />
-      <PositionProtectionCard session={session} management={management} balanceMasked={masked} availability={availability} />
-    </>,
-  );
+  return render(<PositionProtectionCard session={session} management={management} balanceMasked={masked} availability={availability} />);
 }
-
-describe('formatPrice', () => {
-  it('keeps every digit the projection gave and never rounds to whole won', () => {
-    expect(formatPrice('100000000')).toBe('₩100,000,000');
-    expect(formatPrice('0.00001234')).toBe('₩0.00001234');
-    expect(formatPrice('1234.50')).toBe('₩1,234.5');
-  });
-  it('shows a missing price as missing and a masked price as masked', () => {
-    expect(formatPrice(null)).toBe('—');
-    expect(formatPrice(undefined)).toBe('—');
-    expect(formatPrice('1', { masked: true })).toBe('••••••');
-  });
-});
-
-describe('DirectionValue', () => {
-  it('uses the direction tokens with an arrow and a sign, red up and blue down', () => {
-    const { container, rerender } = render(<DirectionValue amount="12300" ratio="0.0123" />);
-    const up = container.querySelector('[data-direction]')!;
-    expect(up).toHaveAttribute('data-direction', 'positive');
-    expect(up.className).toContain('--dir-up');
-    expect(up).toHaveTextContent('↑+₩12,300 (+1.23%)');
-    rerender(<DirectionValue amount="-500" ratio="-0.005" />);
-    const down = container.querySelector('[data-direction]')!;
-    expect(down.className).toContain('--dir-down');
-    expect(down).toHaveTextContent('↓−₩500 (−0.50%)');
-  });
-  it('masks the amount under privacy but keeps the percent', () => {
-    const { container } = render(<DirectionValue amount="12300" ratio="0.0123" masked />);
-    expect(container).toHaveTextContent('↑•••••• (+1.23%)');
-  });
-  it('shows nothing known as a dash, not zero', () => {
-    const { container } = render(<DirectionValue amount={null} ratio={undefined} />);
-    expect(container).toHaveTextContent('—');
-    expect(container.querySelector('[data-direction]')).toBeNull();
-  });
-});
 
 describe('PositionProtectionCard', () => {
   it('prints the protection prices exactly and marks the PnL as missing', () => {
@@ -116,7 +81,6 @@ describe('PositionProtectionCard', () => {
   it('separates a zero strategy position from an account that still owns the coin', () => {
     renderCard(heldSession(), false, { ...ready, status: 'NO_POSITION', strategy_quantity: '0' });
     expect(screen.getByTestId('position-protection')).toHaveTextContent('전략 보유분 없음');
-    expect(screen.getByTestId('position-management')).toHaveTextContent('계좌에 보유 수량이 있습니다');
     expect(screen.queryByText('손절 주문 전송 조건 충족')).toBeNull();
   });
 

@@ -58,7 +58,7 @@ export function ConfirmDialog({
         ) : null}
         {children}
         <p className="rounded border border-[var(--error)] bg-[var(--err-tint)] px-3 py-2">
-          <StatusGlyph kind="error" label={irreversible} className="font-semibold text-[var(--foreground)]" />
+          <StatusGlyph kind="error" label={<span className="whitespace-normal">{irreversible}</span>} className="font-semibold text-[var(--foreground)]" />
         </p>
         {error ? (
           <p role="alert" className="num text-caption text-[var(--error-text)] break-all">

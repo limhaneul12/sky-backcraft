@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
-import Decimal from 'decimal.js';
-import type { OrderbookLiquidityEstimateDto, OrderbookSnapshotDto } from '@/lib/api';
+import type { OrderbookSnapshotDto } from '@/lib/api';
 import {
   formatBps,
   formatPercentFromRatio,
@@ -8,19 +7,15 @@ import {
   formatQty,
   parseDecimal,
 } from '@/lib/decimal';
-import { StatusBadge } from '@/components/ui/StatusBadge';
 import {
   computeDepthPercent,
   computeSharePercents,
   formatExactDecimalNoSymbol,
   prepareOrderbookLevels,
-  type MarketOrderbookRiskGuard,
 } from './microstructureModel';
 
 export interface OrderbookLadderSectionProps {
   orderbook: OrderbookSnapshotDto | null | undefined;
-  liquidityEstimate: OrderbookLiquidityEstimateDto | null | undefined;
-  riskGuard: MarketOrderbookRiskGuard | null | undefined;
   levelDepth: 10 | 15;
 }
 
@@ -73,33 +68,7 @@ function OrderbookLadderRow({ side, price, size, isBest, depthPct }: OrderbookLa
   );
 }
 
-function SpreadGuardStrip({
-  orderbook,
-  liquidityEstimate,
-  riskGuard,
-}: {
-  orderbook: OrderbookSnapshotDto;
-  liquidityEstimate: OrderbookLiquidityEstimateDto | null | undefined;
-  riskGuard: MarketOrderbookRiskGuard | null | undefined;
-}) {
-  const spreadBpsDecimal = parseDecimal(orderbook.spread_bps);
-  const spreadLimit =
-    riskGuard?.maxSpreadBps !== null && riskGuard?.maxSpreadBps !== undefined
-      ? new Decimal(riskGuard.maxSpreadBps)
-      : null;
-  const spreadExceeded =
-    spreadBpsDecimal !== null && spreadLimit !== null ? spreadBpsDecimal.gt(spreadLimit) : false;
-
-  const slippageBpsDecimal = parseDecimal(liquidityEstimate?.estimated_slippage_vs_top_bps);
-  const slippageLimit =
-    riskGuard?.maxEstimatedSlippageBps !== null && riskGuard?.maxEstimatedSlippageBps !== undefined
-      ? new Decimal(riskGuard.maxEstimatedSlippageBps)
-      : null;
-  const slippageExceeded =
-    slippageBpsDecimal !== null && slippageLimit !== null
-      ? slippageBpsDecimal.gt(slippageLimit)
-      : false;
-
+function SpreadStrip({ orderbook }: { orderbook: OrderbookSnapshotDto }) {
   return (
     <div
       data-testid="orderbook-spread-strip"
@@ -125,65 +94,6 @@ function SpreadGuardStrip({
           </span>
         </div>
       </div>
-
-      {spreadLimit !== null ? (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 text-caption"
-          data-testid="spread-guard-status"
-        >
-          <StatusBadge
-            tone={spreadExceeded ? 'err' : 'ok'}
-            glyph={spreadExceeded ? 'blocked' : 'ok'}
-            mono={false}
-          >
-            {spreadExceeded ? '스프레드 한도 초과 — 진입 차단' : '스프레드 한도 이내'}
-          </StatusBadge>
-          <span className="num text-[var(--meta)]">한도 {riskGuard?.maxSpreadBps} bps</span>
-        </div>
-      ) : null}
-
-      {liquidityEstimate ? (
-        <div
-          data-testid="liquidity-estimate-strip"
-          className="pt-1 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-caption"
-        >
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-            <span className="text-[var(--meta)]">
-              {liquidityEstimate.side === 'BID' ? '매수 예상 VWAP' : '매도 예상 VWAP'}
-            </span>
-            <span
-              className="num font-medium text-[var(--foreground)]"
-              title={liquidityEstimate.estimated_vwap_krw ?? '미산출'}
-            >
-              {formatPrice(liquidityEstimate.estimated_vwap_krw)}
-            </span>
-            <span
-              className="num text-[var(--muted-foreground)]"
-              title={liquidityEstimate.estimated_slippage_vs_top_bps ?? '미산출'}
-            >
-              슬리피지 {formatBps(liquidityEstimate.estimated_slippage_vs_top_bps)}
-            </span>
-            <span className="num text-[var(--meta)]">
-              {liquidityEstimate.levels_consumed}호가 소진
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            {!liquidityEstimate.fully_fillable ? (
-              <StatusBadge tone="err" glyph="blocked" mono={false}>
-                호가 깊이 부족 — 전량 체결 불가
-              </StatusBadge>
-            ) : slippageLimit !== null ? (
-              <StatusBadge
-                tone={slippageExceeded ? 'err' : 'ok'}
-                glyph={slippageExceeded ? 'blocked' : 'ok'}
-                mono={false}
-              >
-                {slippageExceeded ? '슬리피지 한도 초과 — 진입 차단' : '슬리피지 한도 이내'}
-              </StatusBadge>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -259,8 +169,6 @@ function OrderbookImbalanceFooter({ orderbook }: { orderbook: OrderbookSnapshotD
 
 export function OrderbookLadderSection({
   orderbook,
-  liquidityEstimate,
-  riskGuard,
   levelDepth,
 }: OrderbookLadderSectionProps) {
   const { asks, bids, maxSize } = useMemo(
@@ -300,11 +208,7 @@ export function OrderbookLadderSection({
         ))}
       </div>
 
-      <SpreadGuardStrip
-        orderbook={orderbook}
-        liquidityEstimate={liquidityEstimate}
-        riskGuard={riskGuard}
-      />
+      <SpreadStrip orderbook={orderbook} />
 
       <div data-testid="orderbook-bids" className="divide-y divide-[var(--border)]">
         {bids.map((unit, index) => (

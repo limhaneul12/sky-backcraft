@@ -222,7 +222,6 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
         selection: source_snapshot.selection.clone(),
         page: backcraft_contracts::DecisionAnalysisPageRequest {
             cursor: None,
-            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -289,7 +288,6 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
         decision_id: unplaced.row.decision_id.clone(),
         against: DecisionAnalysisComparisonTarget::Previous,
     };
-    let started = std::time::Instant::now();
     let missing_time_response = analyze(snapshot.clone(), missing_time_query)?;
     let DecisionAnalysisResponse::Compare {
         compared_source_snapshot,
@@ -307,11 +305,6 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
     );
     assert!(missing_time.compared.is_none());
     assert!(compared_source_snapshot.is_none());
-    let missing_time_wire = with_measurement(missing_time_response, &started)?;
-    save_captured_wire(
-        "paper-captured-compare-missing-time.json",
-        &missing_time_wire,
-    )?;
 
     let mut no_previous_snapshot = snapshot;
     no_previous_snapshot.selected.decisions = vec![first.clone()];
@@ -320,7 +313,6 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
         decision_id: first.row.decision_id.clone(),
         against: DecisionAnalysisComparisonTarget::Previous,
     };
-    let started = std::time::Instant::now();
     let no_previous_response = analyze(no_previous_snapshot, no_previous_query)?;
     let DecisionAnalysisResponse::Compare {
         compared_source_snapshot,
@@ -338,8 +330,6 @@ fn missing_times_capture_states_and_numeric_tie_identity_stay_distinct() -> Resu
     );
     assert!(no_previous.compared.is_none());
     assert!(compared_source_snapshot.is_none());
-    let no_previous_wire = with_measurement(no_previous_response, &started)?;
-    save_captured_wire("paper-captured-compare-no-previous.json", &no_previous_wire)?;
     Ok(())
 }
 
@@ -634,7 +624,6 @@ fn captured_condition_wire_corpus_preserves_enum_evidence_and_decimal_text() -> 
         selection: left_source.selection.clone(),
         page: backcraft_contracts::DecisionAnalysisPageRequest {
             cursor: None,
-            offset: Some(0),
             limit: 10,
         },
         filter: None,
@@ -685,20 +674,5 @@ fn captured_condition_wire_corpus_preserves_enum_evidence_and_decimal_text() -> 
             .as_array()
             .is_some_and(|fields| fields.iter().any(|field| field == "condition_trace"))
     );
-    save_captured_wire("paper-captured-overview.json", &overview_wire)?;
-    save_captured_wire("paper-captured-decisions.json", &decisions_wire)?;
-    save_captured_wire("paper-captured-decision.json", &detail_wire)?;
-    save_captured_wire("paper-captured-compare.json", &compare_wire)?;
     Ok(())
-}
-
-fn save_captured_wire(name: &str, value: &serde_json::Value) -> Result<(), LabError> {
-    let Some(directory) = std::env::var_os("SKY_BACKCRAFT_DECISION_ANALYSIS_WIRE_DIR") else {
-        return Ok(());
-    };
-    let directory = std::path::PathBuf::from(directory);
-    std::fs::create_dir_all(&directory)
-        .map_err(|error| LabError::Internal(format!("create captured wire directory: {error}")))?;
-    std::fs::write(directory.join(name), serde_json::to_vec_pretty(value)?)
-        .map_err(|error| LabError::Internal(format!("write captured wire: {error}")))
 }

@@ -201,13 +201,6 @@
     "StrategyKind": {
       "type": "string",
       "enum": [
-        "S1",
-        "S2",
-        "S3",
-        "S4",
-        "S5",
-        "BUY_AND_HOLD",
-        "S1_COVERAGE_CONTROL",
         "OTHER"
       ]
     },

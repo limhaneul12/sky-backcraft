@@ -1,74 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { useRef, useState } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ModalShell } from './Primitives';
-import { RelativeTime } from './RelativeTime';
-import { StatusGlyph } from './StatusGlyph';
-import { TabPanel, Tabs } from './Tabs';
-
-const ITEMS = [
-  { id: 'a', label: '가' },
-  { id: 'b', label: '나' },
-  { id: 'c', label: '다' },
-] as const;
-
-function TabsHarness({ activation }: { activation: 'auto' | 'manual' }) {
-  const [active, setActive] = useState<'a' | 'b' | 'c'>('a');
-  return (
-    <Tabs tabs={[...ITEMS]} activeId={active} onChange={setActive} idPrefix="t" ariaLabel="시험" activation={activation} />
-  );
-}
-
-const tab = (name: string) => screen.getByRole('tab', { name });
-
-describe('Tabs', () => {
-  it('moves focus and selection together with arrows/Home/End in auto mode', () => {
-    render(<TabsHarness activation="auto" />);
-    tab('가').focus();
-    fireEvent.keyDown(tab('가'), { key: 'ArrowLeft' });
-    expect(tab('다')).toHaveFocus();
-    expect(tab('다')).toHaveAttribute('aria-selected', 'true');
-    fireEvent.keyDown(tab('다'), { key: 'Home' });
-    expect(tab('가')).toHaveAttribute('aria-selected', 'true');
-    fireEvent.keyDown(tab('가'), { key: 'End' });
-    expect(tab('다')).toHaveAttribute('aria-selected', 'true');
-    expect(tab('다')).toHaveAttribute('tabindex', '0');
-    expect(tab('가')).toHaveAttribute('tabindex', '-1');
-  });
-
-  it('only moves focus in manual mode until the tab is activated', () => {
-    render(<TabsHarness activation="manual" />);
-    tab('가').focus();
-    fireEvent.keyDown(tab('가'), { key: 'ArrowRight' });
-    expect(tab('나')).toHaveFocus();
-    expect(tab('가')).toHaveAttribute('aria-selected', 'true');
-    fireEvent.click(tab('나'));
-    expect(tab('나')).toHaveAttribute('aria-selected', 'true');
-  });
-
-  it('skips disabled tabs and links the active tab to its panel', () => {
-    render(
-      <>
-        <Tabs
-          tabs={[ITEMS[0], { ...ITEMS[1], disabled: true }, ITEMS[2]]}
-          activeId="a"
-          onChange={() => {}}
-          idPrefix="t"
-          ariaLabel="시험"
-          activation="manual"
-        />
-        <TabPanel idPrefix="t" id="a">
-          내용
-        </TabPanel>
-      </>,
-    );
-    tab('가').focus();
-    fireEvent.keyDown(tab('가'), { key: 'ArrowRight' });
-    expect(tab('다')).toHaveFocus();
-    expect(tab('나')).toBeDisabled();
-    expect(screen.getByRole('tabpanel', { name: '가' })).toHaveAttribute('id', tab('가').getAttribute('aria-controls'));
-  });
-});
+import { DirectionValue } from './DirectionValue';
 
 function ModalHarness({ busy = false }: { busy?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -126,23 +60,25 @@ describe('ModalShell', () => {
   });
 });
 
-describe('RelativeTime and StatusGlyph', () => {
-  afterEach(() => vi.useRealTimers());
-
-  it('ticks its own text every second', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-07T00:00:00Z'));
-    render(<RelativeTime atMs={Date.parse('2026-12-07T00:00:00Z')} warnAfterMs={1000} />);
-    expect(screen.getByText('0초 전')).toBeInTheDocument();
-    act(() => {
-      vi.advanceTimersByTime(2000);
-    });
-    expect(screen.getByText('2초 전')).toHaveClass('text-[var(--warning)]');
+describe('DirectionValue', () => {
+  it('uses the direction tokens with an arrow and a sign, red up and blue down', () => {
+    const { container, rerender } = render(<DirectionValue amount="12300" ratio="0.0123" />);
+    const up = container.querySelector('[data-direction]')!;
+    expect(up).toHaveAttribute('data-direction', 'positive');
+    expect(up.className).toContain('--dir-up');
+    expect(up).toHaveTextContent('↑+₩12,300 (+1.23%)');
+    rerender(<DirectionValue amount="-500" ratio="-0.005" />);
+    const down = container.querySelector('[data-direction]')!;
+    expect(down.className).toContain('--dir-down');
+    expect(down).toHaveTextContent('↓−₩500 (−0.50%)');
   });
-
-  it('hides the shape from assistive tech and always renders the state name', () => {
-    render(<StatusGlyph kind="estop" label="긴급 정지 걸림" />);
-    expect(screen.getByText('■')).toHaveAttribute('aria-hidden', 'true');
-    expect(screen.getByText('긴급 정지 걸림')).toBeInTheDocument();
+  it('masks the amount under privacy but keeps the percent', () => {
+    const { container } = render(<DirectionValue amount="12300" ratio="0.0123" masked />);
+    expect(container).toHaveTextContent('↑•••••• (+1.23%)');
+  });
+  it('shows nothing known as a dash, not zero', () => {
+    const { container } = render(<DirectionValue amount={null} ratio={undefined} />);
+    expect(container).toHaveTextContent('—');
+    expect(container.querySelector('[data-direction]')).toBeNull();
   });
 });

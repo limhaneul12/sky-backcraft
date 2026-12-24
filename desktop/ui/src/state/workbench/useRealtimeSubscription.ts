@@ -1,6 +1,6 @@
 import { useEffect, useRef, type Dispatch, type SetStateAction } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import type { RealtimeStatus } from '@/lib/contracts';
+import type { RealtimeFeedStatus, RealtimeStatus } from '@/lib/contracts';
 import type { McpDesktopClient } from '@/lib/api';
 import { DesktopRealtimeSseClient, type SseConnectionPhase } from '@/lib/sse';
 import { normalizeBaseUrl } from '@/lib/tauri';
@@ -20,6 +20,38 @@ interface RealtimeSubscriptionOptions {
   setSsePhase: Dispatch<SetStateAction<SseConnectionPhase>>;
   setSseDetail: Dispatch<SetStateAction<string | null>>;
   setAuthExpired: Dispatch<SetStateAction<boolean>>;
+}
+
+/** The fields of the server's `same_feed_health`; traffic counters and clocks are left out. */
+function feedHealthKey(feed: RealtimeFeedStatus) {
+  return [
+    feed.state,
+    feed.failure_code,
+    feed.connection_count,
+    feed.subscription_count,
+    feed.last_reconciled_at_utc,
+    feed.reconnect_count,
+    feed.dropped_messages,
+    feed.ready_for_decisions,
+    feed.disconnect_count,
+    feed.last_disconnected_at_utc,
+    feed.last_reconnect_duration_ms,
+    feed.total_downtime_ms,
+    feed.recent_reconnects,
+    feed.readiness_blockers,
+    feed.retry,
+    feed.subscription_readiness?.map((sub) => [
+      sub.market,
+      sub.interval,
+      sub.ready,
+      sub.blockers,
+      sub.pending_rest_confirmation,
+      sub.revision_snapshot_count,
+      sub.last_revision_open_time_utc,
+      sub.confirmed_provider_absence_spans,
+      sub.provider_recovery_progress,
+    ]),
+  ];
 }
 
 /** The authenticated SSE stream and its `realtimeStatus()` polling fallback; both stop with the client. */
@@ -50,6 +82,7 @@ export function useRealtimeSubscription({
     if (!baseUrl) return;
 
     let cancelled = false;
+    let lastHealthKey = '';
     const probeSingleStatus = async () => {
       try {
         const status = await client.realtimeStatus();
@@ -71,10 +104,15 @@ export function useRealtimeSubscription({
           recordRealtimeObservation(status);
           if (eventType === 'status') {
             void queryClient.invalidateQueries({ queryKey: ['realtime-status'] });
-            void queryClient.invalidateQueries({ queryKey: ['automation-dashboard'] });
+          }
+          // Session reads re-verify on the single storage thread, so the heartbeat does not refetch
+          // them. The server opens every (re)connection with a `snapshot`.
+          const healthKey = JSON.stringify([feedHealthKey(status.market), feedHealthKey(status.private)]);
+          if (eventType === 'snapshot' || healthKey !== lastHealthKey) {
             void queryClient.invalidateQueries({ queryKey: ['live-ops-bundle'] });
             void queryClient.invalidateQueries({ queryKey: ['paper-sessions'] });
           }
+          lastHealthKey = healthKey;
         },
         onActivity: (tsMs) => {
           if (cancelled) return;

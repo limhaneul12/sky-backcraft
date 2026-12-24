@@ -33,7 +33,7 @@ export function describeIndicator(item: PolicyIndicator): string {
   return `${k.kind}${args.length > 0 ? `(${args.join(', ')})` : ''}${interval}`;
 }
 
-export function describeNumeric(expr: NumericExpr, indicators: ReadonlyMap<string, string>): string {
+function describeNumeric(expr: NumericExpr, indicators: ReadonlyMap<string, string>): string {
   const sub = (e: NumericExpr) => describeNumeric(e, indicators);
   switch (expr.op) {
     case 'CONSTANT':
@@ -61,7 +61,7 @@ export function describeNumeric(expr: NumericExpr, indicators: ReadonlyMap<strin
   }
 }
 
-export function describeBool(expr: BoolExpr, indicators: ReadonlyMap<string, string>): string {
+function describeBool(expr: BoolExpr, indicators: ReadonlyMap<string, string>): string {
   const num = (e: NumericExpr) => describeNumeric(e, indicators);
   switch (expr.op) {
     case 'COMPARE':

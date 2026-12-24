@@ -9,13 +9,12 @@ mod position;
 mod tests;
 
 use super::source_provenance::SourceProvenanceState;
-use crate::evidence::EvidenceEvaluator;
 use crate::strategy::PositionView;
 use crate::strategy::indicators::finite;
 use backcraft_contracts::policy::{
     NamedPolicyValue, PolicyConditionReason, PolicyConditionScope, PolicyConditionTrace,
-    PolicyDefinition, PolicyEvidenceTrace, PolicyIndicatorSourceTrace, PolicyProgram,
-    PolicySourceCaptureOrigin, PolicyStateScope, PolicyTarget, PolicyTrace, RulesProgram,
+    PolicyDefinition, PolicyIndicatorSourceTrace, PolicyProgram, PolicySourceCaptureOrigin,
+    PolicyStateScope, PolicyTarget, PolicyTrace, RulesProgram,
 };
 use backcraft_contracts::{
     CandleInterval, CandleObservation, CandleRecord, LabError, MarketId, PositionState,
@@ -56,7 +55,6 @@ pub(super) struct RulesEvaluator {
     cross_latest: BTreeMap<String, f64>,
     /// Last fed source close per cross-interval indicator (strict ordering).
     pub(super) cross_last_close: BTreeMap<String, UtcTimestamp>,
-    requires_evidence: bool,
     /// Missing means a legacy checkpoint did not capture source provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_provenance: Option<BTreeMap<String, SourceProvenanceState>>,
@@ -126,8 +124,6 @@ struct EvalContext<'a> {
     accounting: Option<EvalAccountingValues>,
     utc_hour: f64,
     utc_minute: f64,
-    evidence_multiplier: f64,
-    evidence_coverage: f64,
     crosses: &'a BTreeMap<String, CrossSample>,
 }
 
@@ -138,11 +134,7 @@ impl RulesEvaluator {
         interval: CandleInterval,
     ) -> Result<Self, LabError> {
         let warmup_bars = definition.decision_warmup_bars_for_market(&market, interval)?;
-        let PolicyProgram::Rules { program } = &definition.program else {
-            return Err(LabError::InvalidConfig(
-                "rules evaluator requires a RULES policy definition".into(),
-            ));
-        };
+        let PolicyProgram::Rules { program } = &definition.program;
         let indicators = program
             .indicators
             .iter()
@@ -176,7 +168,6 @@ impl RulesEvaluator {
             crosses: BTreeMap::new(),
             cross_latest: BTreeMap::new(),
             cross_last_close: BTreeMap::new(),
-            requires_evidence: definition.requires_evidence(),
             source_provenance,
             last_cash_close: None,
             episode_prices: None,
@@ -362,12 +353,10 @@ impl RulesEvaluator {
         &mut self,
         observation: &CandleObservation,
         position: PositionView,
-        evidence: Option<&EvidenceEvaluator>,
     ) -> Result<Option<RuleEvaluation>, LabError> {
         self.observe_with_provider_coverage(
             observation,
             position,
-            evidence,
             &VerifiedProviderCoverage::empty(),
         )
     }
@@ -385,7 +374,6 @@ impl RulesEvaluator {
         &mut self,
         observation: &CandleObservation,
         position: PositionView,
-        evidence: Option<&EvidenceEvaluator>,
         coverage: &VerifiedProviderCoverage,
     ) -> Result<Option<RuleEvaluation>, LabError> {
         self.validate_observation(observation, coverage)?;
@@ -405,7 +393,7 @@ impl RulesEvaluator {
             }
             return Ok(None);
         }
-        self.evaluate_ready_observation(observation, &prices, position, evidence, &values)
+        self.evaluate_ready_observation(observation, &prices, position, &values)
     }
 
     #[allow(
@@ -417,11 +405,8 @@ impl RulesEvaluator {
         observation: &CandleObservation,
         prices: &CandlePrices,
         position: PositionView,
-        evidence: Option<&EvidenceEvaluator>,
         values: &BTreeMap<String, f64>,
     ) -> Result<Option<RuleEvaluation>, LabError> {
-        let (multiplier, coverage, evidence_trace) =
-            self.evidence_values(observation.candle.close_time_utc, evidence)?;
         let actual_state = position.state(observation.candle.close_time_utc)?;
         let (entry_price, unrealized_return_bps, trailing_drawdown_bps) =
             self.update_position_prices(prices.close, position, actual_state)?;
@@ -465,8 +450,6 @@ impl RulesEvaluator {
             accounting,
             utc_hour,
             utc_minute,
-            evidence_multiplier: multiplier,
-            evidence_coverage: coverage,
             crosses: &self.crosses,
         };
         let next_crosses = collect_all_crosses(&self.program, &base, &self.crosses)?;
@@ -506,7 +489,6 @@ impl RulesEvaluator {
                 matched_rule_id,
                 state_before: named_values(&before),
                 state_after,
-                evidence: evidence_trace,
                 condition_trace: Some(condition_trace),
                 source_provenance: Some(source_provenance),
             },
@@ -726,35 +708,6 @@ impl RulesEvaluator {
             backcraft_contracts::policy::PolicySignalExpiry::EndOfRange => None,
             backcraft_contracts::policy::PolicySignalExpiry::DecisionBars { bars } => Some(bars),
         }
-    }
-
-    fn evidence_values(
-        &self,
-        at: UtcTimestamp,
-        evidence: Option<&EvidenceEvaluator>,
-    ) -> Result<(f64, f64, Option<PolicyEvidenceTrace>), LabError> {
-        if !self.requires_evidence {
-            return Ok((0.0, 0.0, None));
-        }
-        let evaluator = evidence.ok_or_else(|| {
-            LabError::BlockedEvidence("custom policy requires frozen Evidence input".into())
-        })?;
-        let one = Weight::new(Decimal::ONE)?;
-        let effect = evaluator.effect(&self.market, at, one, false)?;
-        let multiplier = nonnegative_decimal_f64(effect.final_target.get(), "evidence multiplier")?;
-        let coverage = if effect.coverage_available { 1.0 } else { 0.0 };
-        Ok((
-            multiplier,
-            coverage,
-            Some(PolicyEvidenceTrace {
-                policy: effect.policy,
-                snapshot_id: effect.snapshot_id,
-                used_at: effect.used_at,
-                eligible: effect.eligible,
-                coverage_available: effect.coverage_available,
-                multiplier: effect.final_target,
-            }),
-        ))
     }
 
     fn validate_observation(

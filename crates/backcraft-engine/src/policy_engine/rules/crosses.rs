@@ -238,9 +238,7 @@ fn collect_crosses_numeric(
         | NumericExpr::SecondsSinceLastFill
         | NumericExpr::MoveSinceLastFillBps
         | NumericExpr::UtcHour
-        | NumericExpr::UtcMinute
-        | NumericExpr::EvidenceMultiplier
-        | NumericExpr::EvidenceCoverage => {}
+        | NumericExpr::UtcMinute => {}
     }
     Ok(())
 }

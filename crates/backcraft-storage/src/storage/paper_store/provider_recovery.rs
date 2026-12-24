@@ -32,7 +32,8 @@ pub(super) fn named_coverage(
         ));
     }
     let mut verified = BTreeMap::new();
-    let mut decode_memo = super::super::public_feed_recovery::ProviderAbsenceDecodeMemo::default();
+    let mut decode_memo =
+        super::super::market::public_feed_recovery::ProviderAbsenceDecodeMemo::default();
     for id in ids {
         if verified.contains_key(id) {
             continue;
@@ -50,7 +51,7 @@ pub(super) fn named_coverage(
         })?)
         .map_err(json_error)?;
         let found =
-            super::super::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
+            super::super::market::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
                 connection,
                 raw,
                 &span.market,
@@ -117,9 +118,11 @@ pub(super) fn session_coverage(
             if start >= end {
                 continue;
             }
-            for span in super::super::public_feed_recovery::load_verified_provider_absence_spans(
-                connection, raw, &market, interval, start, end,
-            )? {
+            for span in
+                super::super::market::public_feed_recovery::load_verified_provider_absence_spans(
+                    connection, raw, &market, interval, start, end,
+                )?
+            {
                 if span
                     .snapshots
                     .iter()
@@ -543,7 +546,7 @@ fn stage_market_chunk(
     cp.recovery_reason = None;
     let before = cp.to_market_snapshot()?;
     let outcome =
-        cp.catch_up_with_provider_coverage(&rows.decisions, &rows.sources, None, now, coverage)?;
+        cp.catch_up_with_provider_coverage(&rows.decisions, &rows.sources, now, coverage)?;
     let after = cp.to_market_snapshot()?;
     if before.cash_total != after.cash_total
         || before.quantity != after.quantity

@@ -79,6 +79,9 @@ impl JobService {
         ) {
             return Box::pin(self.acknowledge_account_flow(write)).await;
         }
+        if matches!(&write, AutomationSessionWrite::TacticalOrder { .. }) {
+            return Box::pin(self.execute_tactical_order(write)).await;
+        }
 
         // A start is admitted while private recovery is closed: a hand sale is
         // acknowledged from a new session's candles, so refusing it deadlocks.
@@ -108,6 +111,7 @@ impl JobService {
             Ok(mut response) => {
                 if matches!(&write, AutomationSessionWrite::Stop { .. }) {
                     response = self.enrich_session_stop_report(response, true).await?;
+                    self.sync_sleep_inhibitor().await;
                 }
                 Ok(response)
             }
@@ -463,6 +467,262 @@ impl JobService {
         }
     }
 
+    /// Execute an AI-directed tactical order on a RUNNING LIVE session through
+    /// the full durable admission, capital-allocation, liquidity-guard, and
+    /// stop-loss stack.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "tactical order validates live readiness, refreshes account and orderbook, commits receipt + intent atomically, and dispatches"
+    )]
+    async fn execute_tactical_order(
+        &self,
+        write: AutomationSessionWrite,
+    ) -> Result<AutomationSessionCommandResponse, LabError> {
+        let AutomationSessionWrite::TacticalOrder {
+            request_id,
+            session_id,
+            side,
+            ..
+        } = &write
+        else {
+            return Err(LabError::Internal(
+                "execute_tactical_order received another command".into(),
+            ));
+        };
+        let request_id = request_id.clone();
+        let session_id = session_id.clone();
+        let side = *side;
+        if let Err(error) = write.validate_tactical_order() {
+            self.reject_pending_lifecycle_request(&write, &error)
+                .await?;
+            return Err(error);
+        }
+        let policy = self.live_execution_policy();
+        let id_for_load = session_id.clone();
+        let view = match self
+            .inner
+            .database
+            .call("automation_tactical_order_session", move |store| {
+                store.automation_get_session_with_policy(&id_for_load, UtcTimestamp::now(), policy)
+            })
+            .await
+        {
+            Ok(view) => view,
+            Err(error) => {
+                self.reject_pending_lifecycle_request(&write, &error)
+                    .await?;
+                return Err(error);
+            }
+        };
+        let preflight_refusal = if view.mode != AutomationSessionMode::Live {
+            Some(LabError::InvalidConfig(
+                "tactical_order applies only to LIVE automation sessions".into(),
+            ))
+        } else if view.state != crate::contracts::AutomationSessionState::Running {
+            Some(LabError::Conflict(format!(
+                "tactical_order requires a RUNNING LIVE session (current state: {:?})",
+                view.state
+            )))
+        } else if !automation_mode_enabled(AutomationSessionMode::Live, policy) {
+            Some(LabError::BlockedEvidence("LIVE_TRADING_DISABLED".into()))
+        } else if !crate::jobs::realtime_runtime::live_private_readiness_is_open(
+            self,
+            AutomationSessionMode::Live,
+        ) {
+            Some(LabError::BlockedEvidence(
+                "PRIVATE_ACCOUNT_RECOVERY_REQUIRED".into(),
+            ))
+        } else if !self.inner.automation_live_venue.live_trading_enabled() {
+            Some(LabError::BlockedEvidence(
+                "LIVE_ORDER_SENDING_DISABLED".into(),
+            ))
+        } else {
+            let venue = self.automation_venue(AutomationSessionMode::Live);
+            match verify_venue_mode(venue, AutomationSessionMode::Live) {
+                Err(error) => Some(error),
+                Ok(()) if venue.account_identity() != view.account_identity => {
+                    Some(LabError::Conflict(
+                        "account adapter identity differs from the durable session scope".into(),
+                    ))
+                }
+                Ok(()) => None,
+            }
+        };
+        if let Some(error) = preflight_refusal {
+            self.reject_pending_lifecycle_request(&write, &error)
+                .await?;
+            return Err(error);
+        }
+
+        if let Err(error) = self
+            .refresh_account(AutomationSessionMode::Live, &view.account_identity)
+            .await
+        {
+            self.reject_pending_lifecycle_request(&write, &error)
+                .await?;
+            return Err(error);
+        }
+        let resolved_book = self
+            .resolve_orderbook_snapshot(
+                &view.market,
+                crate::contracts::MicrostructureSourcePreference::RealtimeOrRest,
+                view.risk.max_orderbook_age_seconds,
+            )
+            .await;
+        let mark_price = match resolved_book {
+            Ok(Some((book, _))) => match side {
+                crate::contracts::AutomationSide::Bid => book.best_ask_price,
+                crate::contracts::AutomationSide::Ask => book.best_bid_price,
+            },
+            Ok(None) => {
+                let error = LabError::BlockedEvidence(format!(
+                    "ORDERBOOK_UNAVAILABLE: no fresh orderbook available for tactical order on {}",
+                    view.market.code()
+                ));
+                self.reject_pending_lifecycle_request(&write, &error)
+                    .await?;
+                return Err(error);
+            }
+            Err(error) => {
+                self.reject_pending_lifecycle_request(&write, &error)
+                    .await?;
+                return Err(error);
+            }
+        };
+
+        let now = UtcTimestamp::now();
+        let write_for_store = write.clone();
+        let committed = self
+            .inner
+            .database
+            .call("automation_record_tactical_order", move |store| {
+                store.automation_record_tactical_order_with_policy(
+                    &write_for_store,
+                    mark_price,
+                    now,
+                    policy,
+                )
+            })
+            .await;
+        let (mut response, intent_id) = match committed {
+            Ok(pair) => pair,
+            Err(error @ LabError::OutcomeUnknown(_)) => {
+                let readback = self.read_automation_request(&request_id).await?;
+                if let Some(replayed) = response_from_readback(readback, &write)? {
+                    return self.replay_automation_write(&write, replayed).await;
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+
+        // Immediately admit & dispatch the tactical intent through the full
+        // LIVE guard, capital-allocation, and order-dispatch pipeline.
+        let dispatch_outcome = match self
+            .load_runtime_record(&session_id, UtcTimestamp::now())
+            .await
+        {
+            Ok(record) => self.process_pending_intents(&record).await.map(|_| ()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &dispatch_outcome {
+            tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_tactical_order_dispatch_error",
+                session_id = %session_id,
+                intent_id = %intent_id,
+                error = %error
+            );
+        }
+
+        let identifier = crate::contracts::AutomationOrderIdentifier::from_intent(&intent_id);
+        let order = self.read_order_view(&identifier).await?;
+        let id_for_refresh = session_id.clone();
+        if let Ok(latest_view) = self
+            .inner
+            .database
+            .call("automation_tactical_order_refresh_session", move |store| {
+                store.automation_get_session_with_policy(
+                    &id_for_refresh,
+                    UtcTimestamp::now(),
+                    policy,
+                )
+            })
+            .await
+        {
+            response.session = latest_view;
+        }
+        if let Some(order_view) = order {
+            response.receipt.reason = Some(format!(
+                "Tactical order {} state {:?}",
+                order_view.client_identifier.as_str(),
+                order_view.state
+            ));
+            response.order = Some(order_view);
+        } else if let Err(error) = dispatch_outcome {
+            response.receipt.reason = Some(format!(
+                "Tactical intent {} recorded; admission/dispatch deferred or rejected: {error}",
+                intent_id.as_str()
+            ));
+        } else {
+            let decision = self
+                .automation_session_query(crate::contracts::AutomationSessionQuery::Decision {
+                    session_id: session_id.clone(),
+                    intent_id: intent_id.clone(),
+                })
+                .await
+                .ok();
+            let events = self
+                .automation_session_query(crate::contracts::AutomationSessionQuery::Events {
+                    session_id: session_id.clone(),
+                    cursor: None,
+                    limit: 50,
+                    tail: true,
+                })
+                .await
+                .ok();
+            let intent_state = decision
+                .as_ref()
+                .and_then(|value| {
+                    value
+                        .get("decision")
+                        .and_then(|inner| inner.get("state"))
+                        .or_else(|| value.get("state"))
+                })
+                .and_then(serde_json::Value::as_str);
+            let reject_reason = events
+                .as_ref()
+                .and_then(|value| value.get("items"))
+                .and_then(serde_json::Value::as_array)
+                .and_then(|list| {
+                    list.iter().rev().find_map(|event| {
+                        let kind = event.get("kind").and_then(serde_json::Value::as_str)?;
+                        let detail = event.get("detail")?;
+                        if kind == "INTENT_REJECTED"
+                            && detail.get("intent_id").and_then(serde_json::Value::as_str)
+                                == Some(intent_id.as_str())
+                        {
+                            detail
+                                .get("reason")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    })
+                });
+            if let Some(reason) = reject_reason {
+                let state = intent_state.unwrap_or("REJECTED");
+                response.receipt.reason = Some(format!(
+                    "Tactical intent {} {state}: {reason}",
+                    intent_id.as_str()
+                ));
+            }
+        }
+        self.sync_sleep_inhibitor().await;
+        Ok(response)
+    }
+
     /// Release a STOPPED LIVE session's whole remaining position claim under
     /// an operator approval, for coins the owner sold or moved outside the
     /// app. Nothing is sold and no fill is recorded; see
@@ -523,7 +783,8 @@ pub(super) fn automation_request_id(write: &AutomationSessionWrite) -> &RequestI
         | AutomationSessionWrite::CancelOrder { request_id, .. }
         | AutomationSessionWrite::RecordBaseline { request_id, .. }
         | AutomationSessionWrite::AcknowledgeAccountFlow { request_id, .. }
-        | AutomationSessionWrite::SetWindow { request_id, .. } => request_id,
+        | AutomationSessionWrite::SetWindow { request_id, .. }
+        | AutomationSessionWrite::TacticalOrder { request_id, .. } => request_id,
     }
 }
 

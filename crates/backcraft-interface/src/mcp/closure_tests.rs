@@ -324,7 +324,6 @@ fn experiment(dataset_id: &str, policy_ref: &serde_json::Value) -> serde_json::V
         "dataset_ids":[dataset_id],
         "markets":["KRW-BTC"],
         "range":{"start":"2024-01-03T02:00:00Z", "end":"2024-01-03T06:00:00Z"},
-        "strategies":[],
         "policy_selections":[policy_ref],
         "causal_execution":"DECLARED_POLICY_WARMUP",
         "capital_mode":"SHARED_PORTFOLIO",
@@ -348,9 +347,6 @@ fn experiment(dataset_id: &str, policy_ref: &serde_json::Value) -> serde_json::V
         },
         "market_rules_history":[],
         "terminal_policy":"LIQUIDATE_SCENARIO",
-        "evidence_snapshot_id":null,
-        "pit_policy":"STRICT_PIT",
-        "evidence_unavailable":"CASH_WITH_MATCHED_CONTROL",
         "report_clock":{"timezone":"UTC", "min_annualization_days":1, "risk_free_annual":0.0},
         "seed":20_261_008
     })
@@ -485,28 +481,6 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         .await?;
 
     let outcome = async {
-    let tools = client.list_all_tools().await?;
-    let names = tools
-        .iter()
-        .map(|tool| tool.name.as_ref())
-        .collect::<std::collections::BTreeSet<_>>();
-    for expected in [
-        "lab_status",
-        "policy_write",
-        "collect_data",
-        "plan_backtest",
-        "portfolio_backtest",
-        "result_query",
-        "collection_schedule",
-        "storage_maintenance",
-    ] {
-        assert!(
-            names.contains(expected),
-            "CLI catalog omitted {expected}"
-        );
-    }
-    assert!(names.contains("policy_delete_write"));
-    assert!(names.contains("policy_delete_query"));
     let status = call(&client, "lab_status", serde_json::json!({})).await?;
     let revision = status["code_revision"]
         .as_str()
@@ -527,10 +501,24 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         assert_eq!(status[digest].as_str().map(str::len), Some(64));
     }
 
-    let list = || serde_json::json!({"action":"list", "after_policy_id":null, "limit":100});
+    let list = || serde_json::json!({"action":"list", "cursor":null, "limit":100});
     let policy_count_before = call(&client, "policy_query", list()).await?["total_count"]
         .as_u64()
         .ok_or("policy list omitted total_count")?;
+    let rules_template = serde_json::json!({
+        "name": "Closure Donchian Sweep",
+        "description": "RULES parameter sweep",
+        "indicators": [
+            {"id": "px", "expr": "close"},
+            {"id": "hi", "expr": "prior_high(${entry_length})"},
+            {"id": "lo", "expr": "prior_low(${exit_length})"}
+        ],
+        "rules": [
+            {"id": "enter", "when": "px > hi", "target": "1.0"},
+            {"id": "exit", "when": "px < lo", "target": "0.0"}
+        ],
+        "fallback": "HOLD"
+    });
     let sweep_mode = serde_json::json!({
         "kind":"grid",
         "axes":{
@@ -542,8 +530,9 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         &client,
         "policy_write",
         serde_json::json!({
-            "action":"preflight", "request_id":"closure-preflight", "family":"S2",
-            "template":{"kind":"S2", "entry_length":20, "exit_length":10},
+            "action":"preflight", "request_id":"closure-preflight",
+            "rules_template": rules_template.clone(),
+            "decision_interval": "m1",
             "mode":sweep_mode.clone()
         }),
     )
@@ -560,8 +549,9 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         &client,
         "policy_write",
         serde_json::json!({
-            "action":"sweep", "request_id":"closure-sweep", "family":"S2",
-            "template":{"kind":"S2", "entry_length":20, "exit_length":10},
+            "action":"sweep", "request_id":"closure-sweep",
+            "rules_template": rules_template,
+            "decision_interval": "m1",
             "mode":sweep_mode
         }),
     )
@@ -609,7 +599,7 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         &client,
         "dataset_query",
         serde_json::json!({
-            "action":"get", "dataset_id":dataset_id.clone(), "offset":0, "limit":1
+            "action":"get", "dataset_id":dataset_id.clone(), "cursor":0, "limit":1
         }),
     )
     .await?;
@@ -708,9 +698,9 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
     let mut projections = Vec::new();
     for query in [
         serde_json::json!({"action":"portfolio_summary", "run_id":run_id.clone()}),
-        serde_json::json!({"action":"portfolio_equity", "run_id":run_id.clone(), "offset":0, "limit":500}),
-        serde_json::json!({"action":"portfolio_allocations", "run_id":run_id.clone(), "offset":0, "limit":500}),
-        serde_json::json!({"action":"portfolio_rebalances", "run_id":run_id.clone(), "offset":0, "limit":500}),
+        serde_json::json!({"action":"portfolio_equity", "run_id":run_id.clone(), "cursor":0, "limit":500}),
+        serde_json::json!({"action":"portfolio_allocations", "run_id":run_id.clone(), "cursor":0, "limit":500}),
+        serde_json::json!({"action":"portfolio_rebalances", "run_id":run_id.clone(), "cursor":0, "limit":500}),
         serde_json::json!({"action":"portfolio_contributions", "run_id":run_id.clone()}),
     ] {
         let value = call(&client, "result_query", query).await?;
@@ -803,7 +793,7 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
             "portfolio_backtest",
             serde_json::json!({
                 "action":"facts", "run_id":run_id.clone(), "kind":kind,
-                "offset":0, "limit":500
+                "cursor":0, "limit":500
             }),
         )
         .await?;
@@ -812,7 +802,7 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
             "portfolio_backtest",
             serde_json::json!({
                 "action":"facts", "run_id":split_run_id.clone(), "kind":kind,
-                "offset":0, "limit":500
+                "cursor":0, "limit":500
             }),
         )
         .await?;
@@ -877,7 +867,7 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         &client,
         "result_query",
         serde_json::json!({
-            "action":"regime_timeline", "run_id":run_id.clone(), "offset":0, "limit":500
+            "action":"regime_timeline", "run_id":run_id.clone(), "cursor":0, "limit":500
         }),
     )
     .await?;
@@ -885,7 +875,7 @@ async fn real_http_mcp_closes_research_runtime_contracts() -> Result<(), Box<dyn
         &client,
         "result_query",
         serde_json::json!({
-            "action":"regime_timeline", "run_id":split_run_id, "offset":0, "limit":500
+            "action":"regime_timeline", "run_id":split_run_id, "cursor":0, "limit":500
         }),
     )
     .await?;

@@ -470,7 +470,7 @@ mod tests {
             ],
             attribution: vec![PortfolioAttribution {
                 market: market.clone(),
-                strategy: StrategyKind::BuyAndHold,
+                strategy: StrategyKind::Other,
                 buy_notional: QuoteAmount::new(decimal("100")).expect("buy"),
                 sell_notional: QuoteAmount::new(decimal("110")).expect("sell"),
                 fees: QuoteAmount::new(decimal("2")).expect("fees"),

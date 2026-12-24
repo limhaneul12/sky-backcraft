@@ -1,0 +1,34 @@
+# Supply-chain policy for `cargo xtask deps` (cargo-deny 0.20 schema).
+
+[advisories]
+# Vulnerabilities always fail; unmaintained/unsound/yanked keep cargo-deny's defaults.
+# One ignore: an unmaintained notice with no patched release. Never ignore a vulnerability here.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono 0.4 is unmaintained, no patched release exists and no vulnerability is reported. Used for UTC timestamps, durations and RFC 3339 / date parsing in the contracts, storage, engine, market and runtime crates, including persisted formats. Revisit by 2027-03-31: plan a move to jiff or time." },
+]
+
+[licenses]
+# Only the permissive licences the resolved tree needs; workspace crates are publish = false.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Duplicates are reported, not fatal; only unversioned workspace path dependencies may be wildcards.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# crates.io only; the tree has no git dependencies.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

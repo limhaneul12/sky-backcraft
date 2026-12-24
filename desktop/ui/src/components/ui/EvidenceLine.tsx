@@ -31,14 +31,12 @@ export function EvidenceLine({
   observedAt,
   receivedAt,
   stale = false,
-  className = '',
 }: {
   fields?: readonly EvidenceField[];
   observedAt?: string | null;
   receivedAt?: string | null;
   /** The shown value is the last known one, not a fresh read. */
   stale?: boolean;
-  className?: string;
 }) {
   const now = useNow();
   const items: EvidenceField[] = [...fields];
@@ -60,7 +58,7 @@ export function EvidenceLine({
   return (
     <div
       data-testid="evidence-line"
-      className={`flex flex-wrap items-center gap-x-2 gap-y-0 text-caption text-[var(--meta)] ${className}`}
+      className="flex flex-wrap items-center gap-x-2 gap-y-0 text-caption text-[var(--meta)]"
     >
       {stale ? <StatusGlyph kind="stale" label="마지막 값" className="text-[var(--warn)]" /> : null}
       {shown.map((item, index) => {

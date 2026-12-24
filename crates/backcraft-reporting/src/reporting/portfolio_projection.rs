@@ -316,11 +316,11 @@ mod tests {
     use super::*;
     use backcraft_contracts::{
         ArbitrationPolicy, AssetQuantity, BasisPoints, CandleInterval, CapitalMode,
-        CausalExecutionPolicy, ContentHash, CostPolicy, DatasetId, EvidenceUnavailablePolicy,
-        ExperimentSpec, MarketId, MarketRuleSnapshot, ModelAdmission, ModelId, PitPolicy, PlanId,
-        PortfolioAssetSpec, PortfolioAttribution, PortfolioFillModel, PortfolioMarkRecord,
-        PortfolioRiskPolicy, PortfolioSpec, PortfolioStatus, PortfolioTotals, PriceKrw,
-        QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, StrategyKind, StrategySpec,
+        CausalExecutionPolicy, ContentHash, CostPolicy, DatasetId, ExperimentSpec, MarketId,
+        MarketRuleSnapshot, ModelAdmission, ModelId, PlanId, PolicyId, PolicyRevisionId,
+        PolicyRevisionRef, PortfolioAssetSpec, PortfolioAttribution, PortfolioFillModel,
+        PortfolioMarkRecord, PortfolioRiskPolicy, PortfolioSpec, PortfolioStatus, PortfolioTotals,
+        PriceKrw, QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, StrategyKind,
         TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
     };
 
@@ -332,6 +332,11 @@ mod tests {
         .expect("range");
         let zero = BasisPoints::new(Decimal::ZERO).expect("bps");
         let market = MarketId::parse_upbit("KRW-BTC").expect("market");
+        let policy_ref = PolicyRevisionRef {
+            policy_id: PolicyId::new("policy-proj").expect("policy"),
+            revision_id: PolicyRevisionId::new("rev-proj").expect("rev"),
+            definition_digest: ContentHash::of_bytes(b"proj-policy"),
+        };
         ResolvedPlan {
             id: PlanId::new("plan-proj-constraints").expect("plan id"),
             spec: ExperimentSpec {
@@ -339,8 +344,7 @@ mod tests {
                 dataset_ids: vec![DatasetId::new("ds-proj").expect("ds")],
                 markets: vec![market.clone()],
                 range,
-                strategies: vec![StrategySpec::BuyAndHold],
-                policy_selections: Vec::new(),
+                policy_selections: vec![policy_ref.clone()],
                 causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
                 capital_mode: Some(CapitalMode::SharedPortfolio),
                 decision_interval: CandleInterval::H1,
@@ -380,9 +384,6 @@ mod tests {
                 },
                 market_rules_history: Vec::new(),
                 terminal_policy: TerminalPolicy::MarkToMarket,
-                evidence_snapshot_id: None,
-                pit_policy: PitPolicy::StrictPit,
-                evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
                 report_clock: ReportClock {
                     timezone: "UTC".into(),
                     min_annualization_days: 1,
@@ -393,12 +394,11 @@ mod tests {
             config_digest: ContentHash::of_bytes(b"cfg"),
             input_digest: ContentHash::of_bytes(b"inp"),
             dataset_digests: Vec::new(),
-            evidence_digest: None,
             admissions: vec![ModelAdmission {
                 model_id: ModelId::new("model-proj-btc").expect("model"),
                 market,
-                strategy: StrategyKind::BuyAndHold,
-                policy_ref: None,
+                strategy: StrategyKind::Other,
+                policy_ref: Some(policy_ref),
                 status: backcraft_contracts::AdmissionStatus::Eligible,
                 reasons: Vec::new(),
             }],
@@ -453,7 +453,7 @@ mod tests {
             }],
             attribution: vec![PortfolioAttribution {
                 market,
-                strategy: StrategyKind::BuyAndHold,
+                strategy: StrategyKind::Other,
                 realized_pnl: zero_signed,
                 unrealized_pnl: zero_signed,
                 fees: zero_quote,

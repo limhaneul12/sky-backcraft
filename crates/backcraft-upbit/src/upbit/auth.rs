@@ -58,24 +58,6 @@ pub struct UpbitCredentials {
     secret_key: String,
 }
 
-/// Opaque namespace for durable OAuth grants issued to one Keychain save.
-/// A replacement invalidates prior grants even if the same keys are supplied.
-pub struct DesktopCredentialBinding(Zeroizing<[u8; 32]>);
-
-impl DesktopCredentialBinding {
-    /// Bind a stored grant to the credential generation without persisting
-    /// either the generation, a key fingerprint, or the refresh token itself.
-    #[must_use]
-    pub fn persistent_token_sha256(&self, token: &str) -> String {
-        let digest = Sha256::new()
-            .chain_update(b"sky-backcraft/desktop-refresh/v1\0")
-            .chain_update(Sha256::digest(token.as_bytes()))
-            .chain_update(self.0.as_slice())
-            .finalize();
-        hex_encode(&digest)
-    }
-}
-
 impl UpbitCredentials {
     /// Create credentials from raw access and secret keys.
     #[must_use]
@@ -105,10 +87,9 @@ impl UpbitCredentials {
     }
 
     /// Read the desktop's one-shot frame without a reusable stdio buffer.
-    /// Validate all three fields and EOF before allocating either credential.
-    pub(super) fn read_desktop_pipe(
-        mut pipe: impl Read,
-    ) -> Result<(Self, DesktopCredentialBinding), AuthError> {
+    /// Validate all three fields (including the 64-hex generation) and EOF
+    /// before allocating either credential.
+    pub(super) fn read_desktop_pipe(mut pipe: impl Read) -> Result<Self, AuthError> {
         let mut frame = Zeroizing::new([0_u8; 1024]);
         let mut len = 0;
         loop {
@@ -149,14 +130,7 @@ impl UpbitCredentials {
                 return Err(AuthError::InvalidDesktopCredentials);
             }
         }
-        let digest = Sha256::new()
-            .chain_update(b"sky-backcraft/desktop-keychain/v1\0")
-            .chain_update(&frame[..len])
-            .finalize();
-        Ok((
-            Self::new(access.to_owned(), secret.to_owned()),
-            DesktopCredentialBinding(Zeroizing::new(digest.into())),
-        ))
+        Ok(Self::new(access.to_owned(), secret.to_owned()))
     }
 
     /// Attempt to load credentials from process environment or `.env` files.
@@ -549,7 +523,7 @@ mod desktop_pipe_tests {
             let access = "a_B-".repeat(size / 4);
             let secret = "1_y-".repeat(size / 4);
             let frame = format!("{access}\n{secret}\n{}\n", "f".repeat(64));
-            let (credentials, _) = UpbitCredentials::read_desktop_pipe(frame.as_bytes())?;
+            let credentials = UpbitCredentials::read_desktop_pipe(frame.as_bytes())?;
             assert_eq!(credentials.access_key(), access);
             assert_eq!(credentials.secret_key_bytes(), secret.as_bytes());
             assert!(!format!("{credentials:?}").contains(&access));

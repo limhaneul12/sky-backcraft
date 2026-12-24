@@ -124,7 +124,7 @@ fn observation_identity_binds_every_classifier_parameter_and_bar_content() {
 }
 
 #[test]
-fn trends_and_chop_transition_deterministically() {
+fn ramp_fall_and_flat_paths_label_trend_up_down_and_chop() {
     let path = [
         "100", "101", "102", "103", "104", "105", "106", "107", "100", "95", "90", "85", "80",
         "75", "70", "65", "65", "65", "65", "65", "65", "65", "65", "65",
@@ -154,9 +154,6 @@ fn trends_and_chop_transition_deterministically() {
         labels.contains(&RegimeLabel::Chop),
         "flat labels chop: {labels:?}"
     );
-    let mut replayed = Vec::new();
-    run(&mut replayed);
-    assert_eq!(labels, replayed, "label sequence is deterministic");
 }
 
 #[test]

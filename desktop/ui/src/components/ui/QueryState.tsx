@@ -1,6 +1,6 @@
 import type React from 'react';
 import { formatClock } from '@/lib/decimal';
-import { formatAge, useNow } from './RelativeTime';
+import { refreshedAgo, useNow } from './RelativeTime';
 import { StatusGlyph } from './StatusGlyph';
 
 export type QueryStateStatus = 'loading' | 'error' | 'empty' | 'ready';
@@ -88,9 +88,9 @@ function StaleStrip({
   onRetry?: () => void;
 }) {
   const now = useNow();
-  const age =
+  const ageMs =
     lastKnownAtMs !== null && lastKnownAtMs !== undefined && Number.isFinite(lastKnownAtMs)
-      ? formatAge(Math.max(0, Math.floor((now - lastKnownAtMs) / 1000)))
+      ? now - lastKnownAtMs
       : null;
   const raw = errorText(error);
   return (
@@ -101,7 +101,7 @@ function StaleStrip({
     >
       <StatusGlyph
         kind="stale"
-        label={age ? `지연 · ${subject} 마지막 값 ${age}` : `지연 · ${subject} 마지막 값`}
+        label={`${subject} · ${refreshedAgo(ageMs)}`}
         className="font-semibold"
       />
       <span className="min-w-0 flex-1 truncate text-[var(--muted-foreground)]" title={raw ?? undefined}>
@@ -128,7 +128,7 @@ export function QueryState({
   children,
 }: {
   status: QueryStateStatus;
-  /** Name of the area, used in every label: "전략 목록", "OAuth 클라이언트". */
+  /** Name of the area, used in every label: "전략 목록", "데이터셋 목록". */
   subject: string;
   /** Data from an earlier read is still held. With `error` it is shown, not hidden. */
   hasData?: boolean;

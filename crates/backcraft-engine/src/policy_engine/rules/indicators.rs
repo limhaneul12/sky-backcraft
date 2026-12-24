@@ -3,10 +3,10 @@
 use super::{RulesEvaluator, nonnegative_decimal_f64};
 use crate::strategy::indicators::{
     Atr, Bollinger, BollingerOutput, DrawdownFromHigh, Ema, Macd, MacdOutput, Roc, RollingExtreme,
-    RollingVol, Rsi, Sma, ZScore, finite,
+    RollingVol, Rsi, Sma, Vwap, ZScore, finite,
 };
 use crate::strategy::{annualize, decimal_f64};
-use backcraft_contracts::policy::{PolicyIndicator, PolicyIndicatorKind};
+use backcraft_contracts::policy::{PolicyIndicator, PolicyIndicatorKind, PolicySeries};
 use backcraft_contracts::{CandleInterval, CandleObservation, LabError, MarketId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -15,6 +15,10 @@ use std::collections::BTreeMap;
 pub(super) struct IndicatorRuntime {
     pub(super) id: String,
     kind: IndicatorState,
+    /// Optional input series override for single-series indicators. Absent
+    /// preserves legacy checkpoint bytes and resolves to the indicator default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    series: Option<PolicySeries>,
     /// Optional cross-market source feed. Absent means the evaluator's own market.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) source_market: Option<MarketId>,
@@ -63,6 +67,7 @@ enum IndicatorState {
     PriorHigh(RollingExtreme),
     PriorLow(RollingExtreme),
     Atr(Atr),
+    Vwap(Vwap),
     Bollinger(Bollinger),
     Macd(Macd),
     ZScore(ZScore),
@@ -110,97 +115,159 @@ impl RulesEvaluator {
     }
 }
 
+fn close_override(series: PolicySeries) -> Option<PolicySeries> {
+    (!series.is_close()).then_some(series)
+}
+
+fn bollinger_state(
+    window: usize,
+    multiplier: f64,
+    output: BollingerOutput,
+    series: PolicySeries,
+) -> (IndicatorState, Option<PolicySeries>) {
+    (
+        IndicatorState::Bollinger(Bollinger::new(window, multiplier, output)),
+        close_override(series),
+    )
+}
+
+fn macd_state(
+    fast: usize,
+    slow: usize,
+    signal: Option<usize>,
+    output: MacdOutput,
+    series: PolicySeries,
+) -> (IndicatorState, Option<PolicySeries>) {
+    (
+        IndicatorState::Macd(Macd::new(fast, slow, signal, output)),
+        close_override(series),
+    )
+}
+
+fn build_window_indicator(
+    indicator: &PolicyIndicatorKind,
+) -> Option<(IndicatorState, Option<PolicySeries>)> {
+    use PolicyIndicatorKind as K;
+    let pair = match indicator {
+        K::BollingerUpper {
+            window,
+            multiplier,
+            series,
+        } => bollinger_state(*window, *multiplier, BollingerOutput::Upper, *series),
+        K::BollingerLower {
+            window,
+            multiplier,
+            series,
+        } => bollinger_state(*window, *multiplier, BollingerOutput::Lower, *series),
+        K::BollingerBandwidth {
+            window,
+            multiplier,
+            series,
+        } => bollinger_state(*window, *multiplier, BollingerOutput::Bandwidth, *series),
+        K::BollingerPercentB {
+            window,
+            multiplier,
+            series,
+        } => bollinger_state(*window, *multiplier, BollingerOutput::PercentB, *series),
+        K::MacdLine {
+            fast_window,
+            slow_window,
+            series,
+        } => macd_state(*fast_window, *slow_window, None, MacdOutput::Line, *series),
+        K::MacdSignal {
+            fast_window,
+            slow_window,
+            signal_window,
+            series,
+        } => macd_state(
+            *fast_window,
+            *slow_window,
+            Some(*signal_window),
+            MacdOutput::Signal,
+            *series,
+        ),
+        K::MacdHistogram {
+            fast_window,
+            slow_window,
+            signal_window,
+            series,
+        } => macd_state(
+            *fast_window,
+            *slow_window,
+            Some(*signal_window),
+            MacdOutput::Histogram,
+            *series,
+        ),
+        _ => return None,
+    };
+    Some(pair)
+}
+
 impl IndicatorRuntime {
     pub(super) fn new(spec: &PolicyIndicator, decision_interval: CandleInterval) -> Self {
-        let kind = match &spec.indicator {
-            PolicyIndicatorKind::Open => IndicatorState::Open,
-            PolicyIndicatorKind::High => IndicatorState::High,
-            PolicyIndicatorKind::Low => IndicatorState::Low,
-            PolicyIndicatorKind::Close => IndicatorState::Close,
-            PolicyIndicatorKind::Volume => IndicatorState::Volume,
-            PolicyIndicatorKind::QuoteTurnover => IndicatorState::QuoteTurnover,
-            PolicyIndicatorKind::Sma { window } => IndicatorState::Sma(Sma::new(*window)),
-            PolicyIndicatorKind::Ema { window } => IndicatorState::Ema(Ema::new(*window)),
-            PolicyIndicatorKind::Rsi { window } => IndicatorState::Rsi(Rsi::new(*window)),
-            PolicyIndicatorKind::SampleVol { window } => {
-                IndicatorState::SampleVol(RollingVol::new(*window))
-            }
-            PolicyIndicatorKind::AnnualVol { window } => {
-                IndicatorState::AnnualVol(RollingVol::new(*window))
-            }
-            PolicyIndicatorKind::PriorHigh { window } => {
-                IndicatorState::PriorHigh(RollingExtreme::new(*window))
-            }
-            PolicyIndicatorKind::PriorLow { window } => {
-                IndicatorState::PriorLow(RollingExtreme::new(*window))
-            }
-            PolicyIndicatorKind::Atr { window } => IndicatorState::Atr(Atr::new(*window)),
-            PolicyIndicatorKind::BollingerUpper { window, multiplier } => {
-                IndicatorState::Bollinger(Bollinger::new(
-                    *window,
-                    *multiplier,
-                    BollingerOutput::Upper,
-                ))
-            }
-            PolicyIndicatorKind::BollingerLower { window, multiplier } => {
-                IndicatorState::Bollinger(Bollinger::new(
-                    *window,
-                    *multiplier,
-                    BollingerOutput::Lower,
-                ))
-            }
-            PolicyIndicatorKind::BollingerBandwidth { window, multiplier } => {
-                IndicatorState::Bollinger(Bollinger::new(
-                    *window,
-                    *multiplier,
-                    BollingerOutput::Bandwidth,
-                ))
-            }
-            PolicyIndicatorKind::BollingerPercentB { window, multiplier } => {
-                IndicatorState::Bollinger(Bollinger::new(
-                    *window,
-                    *multiplier,
-                    BollingerOutput::PercentB,
-                ))
-            }
-            PolicyIndicatorKind::MacdLine {
-                fast_window,
-                slow_window,
-            } => IndicatorState::Macd(Macd::new(
-                *fast_window,
-                *slow_window,
-                None,
-                MacdOutput::Line,
-            )),
-            PolicyIndicatorKind::MacdSignal {
-                fast_window,
-                slow_window,
-                signal_window,
-            } => IndicatorState::Macd(Macd::new(
-                *fast_window,
-                *slow_window,
-                Some(*signal_window),
-                MacdOutput::Signal,
-            )),
-            PolicyIndicatorKind::MacdHistogram {
-                fast_window,
-                slow_window,
-                signal_window,
-            } => IndicatorState::Macd(Macd::new(
-                *fast_window,
-                *slow_window,
-                Some(*signal_window),
-                MacdOutput::Histogram,
-            )),
-            PolicyIndicatorKind::ZScore { window } => IndicatorState::ZScore(ZScore::new(*window)),
-            PolicyIndicatorKind::Roc { window } => IndicatorState::Roc(Roc::new(*window)),
-            PolicyIndicatorKind::DrawdownFromHigh { window } => {
-                IndicatorState::DrawdownFromHigh(DrawdownFromHigh::new(*window))
-            }
-        };
+        use PolicyIndicatorKind as K;
+        let (kind, series) =
+            build_window_indicator(&spec.indicator).unwrap_or_else(|| match &spec.indicator {
+                K::Open => (IndicatorState::Open, None),
+                K::High => (IndicatorState::High, None),
+                K::Low => (IndicatorState::Low, None),
+                K::Close => (IndicatorState::Close, None),
+                K::Volume => (IndicatorState::Volume, None),
+                K::QuoteTurnover => (IndicatorState::QuoteTurnover, None),
+                K::Sma { window, series } => (
+                    IndicatorState::Sma(Sma::new(*window)),
+                    close_override(*series),
+                ),
+                K::Ema { window, series } => (
+                    IndicatorState::Ema(Ema::new(*window)),
+                    close_override(*series),
+                ),
+                K::Rsi { window, series } => (
+                    IndicatorState::Rsi(Rsi::new(*window)),
+                    close_override(*series),
+                ),
+                K::SampleVol { window, series } => (
+                    IndicatorState::SampleVol(RollingVol::new(*window)),
+                    close_override(*series),
+                ),
+                K::AnnualVol { window, series } => (
+                    IndicatorState::AnnualVol(RollingVol::new(*window)),
+                    close_override(*series),
+                ),
+                K::PriorHigh { window, series } => (
+                    IndicatorState::PriorHigh(RollingExtreme::new(*window)),
+                    (!series.is_high()).then_some(*series),
+                ),
+                K::PriorLow { window, series } => (
+                    IndicatorState::PriorLow(RollingExtreme::new(*window)),
+                    (!series.is_low()).then_some(*series),
+                ),
+                K::Atr { window } => (IndicatorState::Atr(Atr::new(*window)), None),
+                K::Vwap { window } => (IndicatorState::Vwap(Vwap::new(*window)), None),
+                K::ZScore { window, series } => (
+                    IndicatorState::ZScore(ZScore::new(*window)),
+                    close_override(*series),
+                ),
+                K::Roc { window, series } => (
+                    IndicatorState::Roc(Roc::new(*window)),
+                    close_override(*series),
+                ),
+                K::DrawdownFromHigh { window, series } => (
+                    IndicatorState::DrawdownFromHigh(DrawdownFromHigh::new(*window)),
+                    close_override(*series),
+                ),
+                K::BollingerUpper { .. }
+                | K::BollingerLower { .. }
+                | K::BollingerBandwidth { .. }
+                | K::BollingerPercentB { .. }
+                | K::MacdLine { .. }
+                | K::MacdSignal { .. }
+                | K::MacdHistogram { .. } => unreachable!("handled by build_window_indicator"),
+            });
         Self {
             id: spec.id.clone(),
             kind,
+            series,
             source_market: spec.source_market.clone(),
             source_interval: spec.source_interval.unwrap_or(decision_interval),
             kind_warmup: spec.indicator.warmup_bars(),
@@ -214,6 +281,9 @@ impl IndicatorRuntime {
         interval: CandleInterval,
     ) -> Result<Option<f64>, LabError> {
         let candle = &observation.candle;
+        let selected = |default_series: PolicySeries| -> Result<f64, LabError> {
+            extract_series(self.series.unwrap_or(default_series), observation, prices)
+        };
         match &mut self.kind {
             IndicatorState::Open => Ok(Some(prices.open)),
             IndicatorState::High => Ok(Some(prices.high)),
@@ -227,26 +297,60 @@ impl IndicatorRuntime {
                 candle.quote_turnover.get(),
                 "policy quote turnover",
             )?)),
-            IndicatorState::Sma(state) => state.update(prices.close),
-            IndicatorState::Ema(state) => state.update(prices.close),
-            IndicatorState::Rsi(state) => state.update(prices.close),
-            IndicatorState::SampleVol(state) => state.update(prices.close),
+            IndicatorState::Sma(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::Ema(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::Rsi(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::SampleVol(state) => state.update(selected(PolicySeries::Close)?),
             IndicatorState::AnnualVol(state) => state
-                .update(prices.close)?
+                .update(selected(PolicySeries::Close)?)?
                 .map(|sigma| annualize(sigma, interval))
                 .transpose(),
             IndicatorState::PriorHigh(state) => {
-                Ok(state.prior_then_update(prices.high, prices.low)?.0)
+                if let Some(series) = self.series {
+                    let value = extract_series(series, observation, prices)?;
+                    Ok(state.prior_then_update(value, value)?.0)
+                } else {
+                    Ok(state.prior_then_update(prices.high, prices.low)?.0)
+                }
             }
             IndicatorState::PriorLow(state) => {
-                Ok(state.prior_then_update(prices.high, prices.low)?.1)
+                if let Some(series) = self.series {
+                    let value = extract_series(series, observation, prices)?;
+                    Ok(state.prior_then_update(value, value)?.1)
+                } else {
+                    Ok(state.prior_then_update(prices.high, prices.low)?.1)
+                }
             }
             IndicatorState::Atr(state) => state.update(prices.high, prices.low, prices.close),
-            IndicatorState::Bollinger(state) => state.update(prices.close),
-            IndicatorState::Macd(state) => state.update(prices.close),
-            IndicatorState::ZScore(state) => state.update(prices.close),
-            IndicatorState::Roc(state) => state.update(prices.close),
-            IndicatorState::DrawdownFromHigh(state) => state.update(prices.close),
+            IndicatorState::Vwap(state) => {
+                let turnover =
+                    nonnegative_decimal_f64(candle.quote_turnover.get(), "policy quote turnover")?;
+                let volume = nonnegative_decimal_f64(candle.volume.get(), "policy volume")?;
+                state.update(turnover, volume)
+            }
+            IndicatorState::Bollinger(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::Macd(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::ZScore(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::Roc(state) => state.update(selected(PolicySeries::Close)?),
+            IndicatorState::DrawdownFromHigh(state) => state.update(selected(PolicySeries::Close)?),
+        }
+    }
+}
+
+fn extract_series(
+    series: PolicySeries,
+    observation: &CandleObservation,
+    prices: &CandlePrices,
+) -> Result<f64, LabError> {
+    let candle = &observation.candle;
+    match series {
+        PolicySeries::Open => Ok(prices.open),
+        PolicySeries::High => Ok(prices.high),
+        PolicySeries::Low => Ok(prices.low),
+        PolicySeries::Close => Ok(prices.close),
+        PolicySeries::Volume => nonnegative_decimal_f64(candle.volume.get(), "policy volume"),
+        PolicySeries::QuoteTurnover => {
+            nonnegative_decimal_f64(candle.quote_turnover.get(), "policy quote turnover")
         }
     }
 }

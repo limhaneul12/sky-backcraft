@@ -31,3 +31,35 @@ pub fn retry_view(attempt: u32, delay: Duration, now: UtcTimestamp) -> RealtimeR
         next_retry_at_utc,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_jitter_is_deterministic_bounded_and_respects_maximum() {
+        let base = Duration::from_millis(1_000);
+        let maximum = Duration::from_millis(1_200);
+        let mut distinct = std::collections::BTreeSet::new();
+
+        for epoch in 0_u64..32 {
+            let first = jittered_reconnect_delay(base, maximum, epoch);
+            let second = jittered_reconnect_delay(base, maximum, epoch);
+            assert_eq!(first, second, "jitter must be deterministic per epoch");
+            assert!(first >= base, "jitter must never shrink below base backoff");
+            assert!(
+                first <= maximum,
+                "jitter must respect configured maximum backoff"
+            );
+            assert!(
+                first <= Duration::from_millis(1_250),
+                "jitter must stay within 0..=25%"
+            );
+            distinct.insert(first);
+        }
+        assert!(
+            distinct.len() > 4,
+            "deterministic jitter should spread across multiple values across epochs"
+        );
+    }
+}

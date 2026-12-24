@@ -1,4 +1,4 @@
-"""Independent, read-only LIVE protection watchdog for a Heterarchy observer.
+"""Independent, read-only LIVE protection watchdog for an independent external observer.
 
 The observer publishes a minimal dashboard projection to a private inbox by
 atomic rename. This process never opens Backcraft's data root or holds a token.
@@ -23,7 +23,7 @@ BLOCKERS = frozenset("""
 POSITION_UNKNOWN HARD_STOP_NOT_CONFIGURED TRIGGER_UNAVAILABLE SESSION_NOT_RUNNING
 RECONCILIATION_REQUIRED UNRESOLVED_ORDERS ACCOUNT_UNAVAILABLE BALANCE_NOT_FRESH
 INSUFFICIENT_FREE_BALANCE FEED_NOT_FRESH MARKET_NOT_READY PRIVATE_NOT_READY
-EMERGENCY_STOP ADMISSION_BLOCKED LIVE_SEND_DISABLED ORDER_LIMIT ORDER_BOUNDS
+EMERGENCY_STOP ADMISSION_BLOCKED LIVE_SEND_DISABLED ORDER_BOUNDS
 ORDER_RULES_UNKNOWN ADMISSION_UNKNOWN
 """.split())
 MAX_HISTORY = 64

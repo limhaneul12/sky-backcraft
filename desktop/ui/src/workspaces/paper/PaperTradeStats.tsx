@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import type { McpDesktopClient } from '@/lib/api';
 import type { PortfolioOverviewMetric } from '@/lib/contracts';
+import { RelativeTime } from '@/components/ui/RelativeTime';
 import { formatPercentFromRatio } from '@/lib/decimal';
 import { ratioText, SMALL_SAMPLE } from '../home/overviewFormat';
 import { explainReason } from '../home/overviewNotes';
@@ -51,7 +52,7 @@ export function PaperTradeStats({ client }: { client: McpDesktopClient }) {
       전체 모의 세션 · 청산 {trades.closed.toLocaleString('ko-KR')}건 ·{' '}
       {win ?? missing('승률', trades.win_rate_ratio)} · {factor ?? missing('손익비', trades.profit_factor)}
       {trades.closed > 0 && trades.closed < SMALL_SAMPLE ? ' · 표본이 적어 참고용' : ''}
-      {query.isError ? ' · 새로 불러오지 못해 마지막 값입니다' : ''}
+      {query.isError ? <> · 갱신 <RelativeTime atMs={query.dataUpdatedAt || null} /> · 새로 불러오지 못했습니다</> : null}
     </p>
   );
 }

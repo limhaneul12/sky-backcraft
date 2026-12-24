@@ -4,7 +4,10 @@
 //! investment warning and caution flags) and exact-Decimal orderbook tick/level
 //! instrument rules without introducing any I/O or runtime dependencies.
 
-use crate::{LabError, MarketDataOrigin, MarketId, PriceKrw, UtcTimestamp};
+use crate::{
+    AssetQuantity, BasisPoints, LabError, MarketDataOrigin, MarketId, PriceKrw, QuoteAmount,
+    SignedAmount, UtcTimestamp,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,6 +20,14 @@ pub const MAX_MARKET_CATALOG_LIMIT: u32 = 500;
 pub const MAX_INSTRUMENT_QUERY_MARKETS: usize = 30;
 /// Maximum character count accepted for `MarketCatalogQuery::search`.
 pub const MAX_MARKET_CATALOG_SEARCH_LEN: usize = 64;
+/// Default maximum markets returned by `MarketScreenerQuery`.
+pub const DEFAULT_MARKET_SCREENER_LIMIT: u32 = 20;
+/// Hard upper bound on `MarketScreenerQuery::limit`.
+pub const MAX_MARKET_SCREENER_LIMIT: u32 = 100;
+/// Maximum markets enriched with live/REST orderbook spreads in one screener query.
+pub const MAX_SCREENER_ORDERBOOK_MARKETS: usize = 30;
+/// Maximum markets requested in one Upbit `/v1/ticker` batch.
+pub const MAX_TICKER_QUERY_MARKETS: usize = 100;
 
 /// Granular Upbit market-caution flags reported under `market_event.caution`.
 #[expect(
@@ -197,31 +208,140 @@ pub struct MarketCatalogSnapshot {
     pub origin: MarketDataOrigin,
 }
 
+/// Exact-Decimal 24h ticker snapshot decoded from Upbit `GET /v1/ticker`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpbitTickerSnapshot {
+    pub market: MarketId,
+    pub trade_price_krw: PriceKrw,
+    pub high_price_krw: PriceKrw,
+    pub low_price_krw: PriceKrw,
+    pub signed_change_rate: SignedAmount,
+    pub acc_trade_price_24h_krw: QuoteAmount,
+    pub acc_trade_volume_24h: AssetQuantity,
+    pub observed_at_utc: UtcTimestamp,
+}
+
+/// Deterministic sort axis for `market_screener_query`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketScreenerSortBy {
+    #[default]
+    AccTradePrice24hDesc,
+    ChangeRateDesc,
+    ChangeRateAsc,
+    IntradayRangeBpsDesc,
+    SpreadBpsAsc,
+}
+
+const fn default_screener_limit() -> u32 {
+    DEFAULT_MARKET_SCREENER_LIMIT
+}
+
+/// Read-only query over all listed Upbit `KRW-*` markets ranked by 24h quote
+/// turnover, change rate, intraday volatility range, or top-of-book spread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarketScreenerQuery {
+    #[serde(default = "default_screener_limit")]
+    pub limit: u32,
+    #[serde(default)]
+    pub sort_by: MarketScreenerSortBy,
+    /// When `false` (default), excludes markets with an active investment warning
+    /// or any Upbit market caution flag.
+    #[serde(default)]
+    pub include_caution: bool,
+    /// When `true`, enriches candidate markets (`limit <= 30`) with live/REST
+    /// top-of-book spread and best bid/ask prices.
+    #[serde(default)]
+    pub include_orderbook_spread: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_acc_trade_price_24h_krw: Option<QuoteAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_spread_bps: Option<BasisPoints>,
+}
+
+impl Default for MarketScreenerQuery {
+    fn default() -> Self {
+        Self {
+            limit: default_screener_limit(),
+            sort_by: MarketScreenerSortBy::default(),
+            include_caution: false,
+            include_orderbook_spread: false,
+            min_acc_trade_price_24h_krw: None,
+            max_spread_bps: None,
+        }
+    }
+}
+
+impl MarketScreenerQuery {
+    /// Returns `true` when this query requires top-of-book orderbook enrichment.
+    #[must_use]
+    pub const fn needs_orderbook_enrichment(&self) -> bool {
+        self.include_orderbook_spread
+            || self.max_spread_bps.is_some()
+            || matches!(self.sort_by, MarketScreenerSortBy::SpreadBpsAsc)
+    }
+
+    /// Validate screener bounds fail-closed.
+    ///
+    /// # Errors
+    /// Rejects `limit` outside `1..=100` or orderbook spread enrichment with `limit > 30`.
+    pub fn validate(&self) -> Result<(), LabError> {
+        if !(1..=MAX_MARKET_SCREENER_LIMIT).contains(&self.limit) {
+            return Err(LabError::InvalidConfig(format!(
+                "market screener limit must be in 1..={MAX_MARKET_SCREENER_LIMIT}, got {}",
+                self.limit
+            )));
+        }
+        let max_orderbook_u32 = u32::try_from(MAX_SCREENER_ORDERBOOK_MARKETS).unwrap_or(30);
+        if self.needs_orderbook_enrichment() && self.limit > max_orderbook_u32 {
+            return Err(LabError::InvalidConfig(format!(
+                "market screener orderbook spread enrichment requires limit <= {MAX_SCREENER_ORDERBOOK_MARKETS}, got {}",
+                self.limit
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// One ranked Upbit `KRW-*` market returned by `market_screener_query`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarketScreenerEntry {
+    pub market: MarketId,
+    pub korean_name: String,
+    pub english_name: String,
+    pub investment_warning: bool,
+    pub caution: MarketCautionFlags,
+    pub trade_price_krw: PriceKrw,
+    pub signed_change_rate: SignedAmount,
+    pub intraday_range_bps: QuoteAmount,
+    pub acc_trade_price_24h_krw: QuoteAmount,
+    pub acc_trade_volume_24h: AssetQuantity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spread_bps: Option<QuoteAmount>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_bid_krw: Option<PriceKrw>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub best_ask_krw: Option<PriceKrw>,
+}
+
+/// Snapshot envelope returned by `market_screener_query`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarketScreenerSnapshot {
+    pub observed_at_utc: UtcTimestamp,
+    pub total_candidate_markets: u32,
+    pub returned_count: u32,
+    pub sort_by: MarketScreenerSortBy,
+    pub items: Vec<MarketScreenerEntry>,
+    pub origin: MarketDataOrigin,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rust_decimal::Decimal;
-    use std::str::FromStr;
-
-    fn sample_entry(
-        code: &str,
-        ko: &str,
-        en: &str,
-        warning: bool,
-    ) -> Result<UpbitKrwMarketEntry, LabError> {
-        Ok(UpbitKrwMarketEntry {
-            market: MarketId::parse_upbit(code)?,
-            korean_name: ko.to_owned(),
-            english_name: en.to_owned(),
-            investment_warning: warning,
-            caution: MarketCautionFlags {
-                price_fluctuations: warning,
-                ..MarketCautionFlags::default()
-            },
-            tick_size_krw: Some(PriceKrw::new(Decimal::from_str("100")?)?),
-            supported_levels: vec!["0".into(), "1000".into()],
-        })
-    }
 
     #[test]
     fn query_defaults_validation_and_instrument_bounds_fail_closed() -> Result<(), LabError> {
@@ -304,51 +424,6 @@ mod tests {
             ..MarketCatalogQuery::default()
         }
         .validate()?;
-
-        let _q_schema = schemars::schema_for!(MarketCatalogQuery);
-        let _s_schema = schemars::schema_for!(MarketCatalogSnapshot);
-        Ok(())
-    }
-
-    #[test]
-    fn matches_entry_filters_by_market_warning_and_multilingual_search() -> Result<(), LabError> {
-        let sol = sample_entry("KRW-SOL", "솔라나", "Solana", false)?;
-        let warned = sample_entry("KRW-WARN", "주의코인", "WarnCoin", true)?;
-        assert!(warned.caution.any_active());
-        assert!(!sol.caution.any_active());
-
-        let by_ko = MarketCatalogQuery {
-            search: Some("  솔라 ".into()),
-            ..MarketCatalogQuery::default()
-        };
-        assert!(by_ko.matches_entry(&sol));
-        assert!(!by_ko.matches_entry(&warned));
-
-        let by_en = MarketCatalogQuery {
-            search: Some("sOlAnA".into()),
-            ..MarketCatalogQuery::default()
-        };
-        assert!(by_en.matches_entry(&sol));
-
-        let by_code = MarketCatalogQuery {
-            search: Some("krw-sol".into()),
-            ..MarketCatalogQuery::default()
-        };
-        assert!(by_code.matches_entry(&sol));
-
-        let no_warnings = MarketCatalogQuery {
-            exclude_investment_warnings: true,
-            ..MarketCatalogQuery::default()
-        };
-        assert!(no_warnings.matches_entry(&sol));
-        assert!(!no_warnings.matches_entry(&warned));
-
-        let pinned = MarketCatalogQuery {
-            markets: vec![MarketId::parse_upbit("KRW-WARN")?],
-            ..MarketCatalogQuery::default()
-        };
-        assert!(!pinned.matches_entry(&sol));
-        assert!(pinned.matches_entry(&warned));
         Ok(())
     }
 }

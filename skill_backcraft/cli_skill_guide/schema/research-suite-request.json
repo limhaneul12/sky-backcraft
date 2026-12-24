@@ -225,12 +225,6 @@
         }
       ]
     },
-    "EvidenceUnavailablePolicy": {
-      "type": "string",
-      "enum": [
-        "CASH_WITH_MATCHED_CONTROL"
-      ]
-    },
     "ExecutionPolicy": {
       "oneOf": [
         {
@@ -366,15 +360,6 @@
         "decision_interval": {
           "$ref": "#/$defs/CandleInterval"
         },
-        "evidence_snapshot_id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "evidence_unavailable": {
-          "$ref": "#/$defs/EvidenceUnavailablePolicy"
-        },
         "execution": {
           "$ref": "#/$defs/ExecutionPolicy"
         },
@@ -404,9 +389,6 @@
           "items": {
             "type": "string"
           }
-        },
-        "pit_policy": {
-          "$ref": "#/$defs/PitPolicy"
         },
         "policy_selections": {
           "type": "array",
@@ -438,12 +420,6 @@
           "format": "uint64",
           "minimum": 0
         },
-        "strategies": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/StrategySpec"
-          }
-        },
         "terminal_policy": {
           "$ref": "#/$defs/TerminalPolicy"
         }
@@ -454,7 +430,7 @@
         "dataset_ids",
         "markets",
         "range",
-        "strategies",
+        "policy_selections",
         "decision_interval",
         "execution_resolution",
         "latency_ms",
@@ -463,8 +439,6 @@
         "execution",
         "market_rules",
         "terminal_policy",
-        "pit_policy",
-        "evidence_unavailable",
         "report_clock",
         "seed"
       ]
@@ -598,13 +572,6 @@
         "QUARTER",
         "HALF",
         "FULL"
-      ]
-    },
-    "PitPolicy": {
-      "type": "string",
-      "enum": [
-        "STRICT_PIT",
-        "LATEST_VERSION_PROXY"
       ]
     },
     "PolicyRevisionRef": {
@@ -777,202 +744,6 @@
       "enum": [
         "VERIFIED_HISTORICAL",
         "EXPLICIT_SCENARIO"
-      ]
-    },
-    "StateParameters": {
-      "type": "object",
-      "properties": {
-        "ema_length": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "k": {
-          "type": "number",
-          "format": "double"
-        },
-        "vol_length": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "ema_length",
-        "vol_length",
-        "k"
-      ]
-    },
-    "StrategySpec": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S1"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "entry_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "exit_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "kind": {
-              "type": "string",
-              "const": "S2"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "entry_length",
-            "exit_length"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "entry_threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "exit_threshold": {
-              "type": "number",
-              "format": "double"
-            },
-            "kind": {
-              "type": "string",
-              "const": "S3"
-            },
-            "max_holding_bars": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "rsi_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "signal_expiry_bars": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            },
-            "trend_length": {
-              "type": "integer",
-              "format": "uint",
-              "minimum": 0
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "trend_length",
-            "rsi_length",
-            "entry_threshold",
-            "exit_threshold",
-            "max_holding_bars",
-            "signal_expiry_bars"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S4"
-            },
-            "rebalance_band": {
-              "$ref": "#/$defs/Weight"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            },
-            "target_annual_vol": {
-              "type": "number",
-              "format": "double"
-            },
-            "vol_floor": {
-              "type": "number",
-              "format": "double"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state",
-            "target_annual_vol",
-            "vol_floor",
-            "rebalance_band"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S5"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUY_AND_HOLD"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "S1_COVERAGE_CONTROL"
-            },
-            "state": {
-              "$ref": "#/$defs/StateParameters"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "state"
-          ]
-        }
       ]
     },
     "TerminalPolicy": {

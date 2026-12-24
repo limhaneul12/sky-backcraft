@@ -5,11 +5,13 @@ pub mod protection;
 /// Admission reasons that refuse a new entry only: a sell of the session's own coins and the
 /// hard stop are still admitted (storage: capital checks skip a risk-reducing order; an
 /// exit-only session refuses buys alone). Same list as the interface's live status.
-const ENTRY_ONLY_REASONS: [&str; 4] = [
+const ENTRY_ONLY_REASONS: [&str; 6] = [
     "CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK",
     "STRATEGY_LOSS_LIMIT_REACHED",
     "CAPITAL_ALLOCATION_REQUIRED",
     "LIVE_ENTRY_EXIT_GUARANTEE_MISSING",
+    "OPEN_ORDER_LIMIT_REACHED",
+    "INTERVAL_ORDER_LIMIT_REACHED",
 ];
 
 /// Buy refusals storage applies at admission but does not list in `admission_block_reasons`:

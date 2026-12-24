@@ -23,32 +23,32 @@ fn limits_with(
 #[tokio::test(start_paused = true)]
 async fn request_admission_rejects_saturation_rate_and_stopped_state() {
     let inflight_state = Arc::new(TransportState::new(limits_with(16, 2, 100)));
-    let first = inflight_state.try_admit_request();
-    let second = inflight_state.try_admit_request();
+    let first = inflight_state.try_admit_lane(RequestLane::Public);
+    let second = inflight_state.try_admit_lane(RequestLane::Public);
     assert!(first.is_ok());
     assert!(second.is_ok());
     assert!(matches!(
-        inflight_state.try_admit_request(),
+        inflight_state.try_admit_lane(RequestLane::Public),
         Err(AdmissionRejection::Inflight)
     ));
     drop(first);
-    assert!(inflight_state.try_admit_request().is_ok());
+    assert!(inflight_state.try_admit_lane(RequestLane::Public).is_ok());
 
     let rate_state = Arc::new(TransportState::new(limits_with(16, 8, 2)));
-    let first = rate_state.try_admit_request();
-    let second = rate_state.try_admit_request();
+    let first = rate_state.try_admit_lane(RequestLane::Public);
+    let second = rate_state.try_admit_lane(RequestLane::Public);
     assert!(first.is_ok());
     assert!(second.is_ok());
     assert!(matches!(
-        rate_state.try_admit_request(),
+        rate_state.try_admit_lane(RequestLane::Public),
         Err(AdmissionRejection::Rate)
     ));
     tokio::time::advance(Duration::from_secs(1)).await;
-    assert!(rate_state.try_admit_request().is_ok());
+    assert!(rate_state.try_admit_lane(RequestLane::Public).is_ok());
 
     rate_state.stop_admission();
     assert!(matches!(
-        rate_state.try_admit_request(),
+        rate_state.try_admit_lane(RequestLane::Public),
         Err(AdmissionRejection::Stopped)
     ));
 }
@@ -147,7 +147,7 @@ async fn connection_timers_enforce_idle_and_absolute_boundaries() -> io::Result<
 #[tokio::test(start_paused = true)]
 async fn shutdown_closes_connections_and_reports_request_drain_boundary() -> io::Result<()> {
     let state = Arc::new(TransportState::new(TransportLimits::default()));
-    let permit = state.try_admit_request();
+    let permit = state.try_admit_lane(RequestLane::Public);
     assert!(permit.is_ok());
     let connection_permit = state
         .connection_slots
@@ -226,7 +226,7 @@ fn scoped_ndjson_is_correlated_and_excludes_request_secrets() -> Result<(), serd
         .finish();
     let state = Arc::new(TransportState::new(TransportLimits::default()));
     let correlation = RequestCorrelationId(Arc::from("req-0000000000000042"));
-    let request_uri = "/authorize?client_id=route-query-secret-sentinel";
+    let request_uri = "/mcp?token=route-query-secret-sentinel";
     let route = route_category(
         request_uri
             .parse::<axum::http::Uri>()
@@ -256,24 +256,15 @@ fn scoped_ndjson_is_correlated_and_excludes_request_secrets() -> Result<(), serd
     assert!(!text.contains("secret-body-sentinel"));
     assert!(!text.contains("route-query-secret-sentinel"));
     let event: serde_json::Value = serde_json::from_slice(bytes.trim_ascii())?;
-    assert_eq!(event["route_category"], "oauth_authorize");
+    assert_eq!(event["route_category"], "mcp");
     assert_eq!(event["status_code"], 400);
     assert_eq!(event["status_class"], "4xx");
     for (path, expected) in [
         ("/mcp", "mcp"),
-        ("/token", "oauth_token"),
-        ("/register", "oauth_register"),
-        ("/authorize", "oauth_authorize"),
-        ("/authorize/approve", "oauth_authorize"),
-        (
-            "/.well-known/oauth-protected-resource",
-            "protected_resource",
-        ),
-        (
-            "/.well-known/oauth-protected-resource/mcp",
-            "protected_resource",
-        ),
-        ("/.well-known/oauth-authorization-server", "oauth_server"),
+        ("/desktop/mcp", "desktop_mcp"),
+        ("/desktop/realtime/events", "desktop_realtime_events"),
+        ("/desktop/ui/live-ops-bundle", "desktop_ui"),
+        ("/realtime/events", "realtime_events"),
         ("/unrecognized-user-route", "other"),
     ] {
         assert_eq!(route_category(path), expected, "path {path}");
@@ -420,10 +411,10 @@ fn cli_loopback_limits_raise_only_the_request_rate_for_scripted_invocations() {
 
     let state = Arc::new(TransportState::new(cli));
     for _ in 0..MAX_CLI_REQUESTS_PER_SECOND {
-        assert!(state.try_admit_request().is_ok());
+        assert!(state.try_admit_lane(RequestLane::Public).is_ok());
     }
     assert!(matches!(
-        state.try_admit_request(),
+        state.try_admit_lane(RequestLane::Public),
         Err(AdmissionRejection::Rate)
     ));
 }

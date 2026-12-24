@@ -32,6 +32,14 @@ pub(super) fn enum_text(value: &impl Serialize) -> Result<String, LabError> {
     }
 }
 
+pub(super) fn enum_from_text<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, LabError> {
+    serde_json::from_value(serde_json::Value::String(text.into())).map_err(json_error)
+}
+
+pub(super) fn nonnegative_u64(value: i64, label: &str) -> Result<u64, LabError> {
+    u64::try_from(value).map_err(|_| LabError::DataCorrupt(format!("negative stored {label}")))
+}
+
 pub(super) fn usize_to_i64(value: usize) -> Result<i64, LabError> {
     i64::try_from(value).map_err(|_| LabError::ResourceLimit("index exceeds sqlite integer".into()))
 }

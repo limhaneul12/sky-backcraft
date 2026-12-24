@@ -26,15 +26,14 @@ use auth::{UpbitCredentials, explicit_configuration_present};
 use client::{ClientError, UpbitPrivateClient};
 use execution::{LiveExecutionPolicy, LiveOrderSendGate};
 use live_order_control::LiveOrderSendController;
-use risk::{RiskConfig, RiskGuard, RiskGuardController};
+use risk::{RiskGuard, RiskGuardController};
 use std::path::Path;
 use std::sync::Arc;
 
-/// Unified Upbit Exchange Service managing credentials, client, and risk gates.
+/// Unified Upbit Exchange Service managing credentials and private client.
 #[derive(Clone)]
 pub struct UpbitExchangeService {
     client: UpbitPrivateClient,
-    risk_guard: RiskGuard,
 }
 
 /// The control capabilities of one [`UpbitExchangeService`]: the controller of
@@ -73,11 +72,9 @@ impl UpbitExchangeService {
     pub fn init_from_desktop_pipe(
         pipe: impl std::io::Read,
         control_policy: Option<LiveExecutionPolicy>,
-    ) -> Result<(Self, ExchangeControllers, auth::DesktopCredentialBinding), ClientError> {
-        let (credentials, binding) =
-            UpbitCredentials::read_desktop_pipe(pipe).map_err(ClientError::Auth)?;
-        let (exchange, controllers) = Self::from_credentials(credentials, control_policy)?;
-        Ok((exchange, controllers, binding))
+    ) -> Result<(Self, ExchangeControllers), ClientError> {
+        let credentials = UpbitCredentials::read_desktop_pipe(pipe).map_err(ClientError::Auth)?;
+        Self::from_credentials(credentials, control_policy)
     }
 
     fn from_credentials(
@@ -198,8 +195,8 @@ impl UpbitExchangeService {
         Self::credential_free_mock()
     }
 
-    /// Construct a credential-free mock projection: the CLI lane, Local `/mcp`, OAuth `/mcp`
-    /// without remote trading, and a desktop server whose Upbit source is disabled.
+    /// Construct a credential-free mock projection: the CLI lane, Local `/mcp`,
+    /// and a desktop server whose Upbit source is disabled.
     #[must_use]
     pub fn credential_free_mock() -> (Self, ExchangeControllers) {
         Self::from_client(UpbitPrivateClient::new_mock(), None)
@@ -209,12 +206,12 @@ impl UpbitExchangeService {
         client: UpbitPrivateClient,
         send_control: Option<LiveOrderSendController>,
     ) -> (Self, ExchangeControllers) {
-        let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+        let (_risk_guard, risk_control) = RiskGuard::new();
         let controllers = ExchangeControllers {
             risk: Arc::new(risk_control),
             send: send_control.map(Arc::new),
         };
-        (Self { client, risk_guard }, controllers)
+        (Self { client }, controllers)
     }
 
     /// A service around a test client; `send_control` controls the gate the
@@ -232,12 +229,6 @@ impl UpbitExchangeService {
     #[must_use]
     pub fn client(&self) -> &UpbitPrivateClient {
         &self.client
-    }
-
-    /// Access the risk guard.
-    #[must_use]
-    pub fn risk_guard(&self) -> &RiskGuard {
-        &self.risk_guard
     }
 
     /// Stable source classification for private read projections.

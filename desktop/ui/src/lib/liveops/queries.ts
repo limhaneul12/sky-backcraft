@@ -1,22 +1,19 @@
 import { queryOptions, type QueryClient } from '@tanstack/react-query';
 import type { McpDesktopClient } from '@/lib/api';
+import { CONTROL_STALE_MS } from './controlFreshness';
 import type {
   AutomationSessionView,
   LiveOpsBundleResponse,
   LiveOrderControlResponse,
-  PolicyRevision,
-  PolicyRevisionRef,
   TradingControlStatus,
 } from '@/lib/contracts';
 
-export const LIVEOPS_SHARED_REFETCH_INTERVAL_MS = 15_000;
-export const LIVEOPS_SHARED_STALE_TIME_MS = 5_000;
-export const POLICY_REVISION_STALE_TIME_MS = 60 * 60 * 1_000;
+const LIVEOPS_SHARED_REFETCH_INTERVAL_MS = 15_000;
+const LIVEOPS_SHARED_STALE_TIME_MS = 5_000;
 
 export const SESSION_LIST_QUERY_PREFIX = ['automation-sessions'] as const;
 export const TRADING_CONTROL_STATUS_QUERY_PREFIX = ['trading-control-status'] as const;
 export const LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX = ['live-order-control-status'] as const;
-export const POLICY_REVISION_QUERY_PREFIX = ['policy-revision'] as const;
 export const LIVE_OPS_BUNDLE_QUERY_PREFIX = ['live-ops-bundle'] as const;
 
 /**
@@ -35,7 +32,7 @@ export async function invalidateControlReads(queryClient: QueryClient): Promise<
   );
 }
 
-export function sessionListQueryKey(client: McpDesktopClient | null | undefined) {
+function sessionListQueryKey(client: McpDesktopClient | null | undefined) {
   return [...SESSION_LIST_QUERY_PREFIX, client?.getBaseUrl() ?? null] as const;
 }
 
@@ -45,19 +42,6 @@ export function tradingControlStatusQueryKey(client: McpDesktopClient | null | u
 
 export function liveOrderControlStatusQueryKey(client: McpDesktopClient | null | undefined) {
   return [...LIVE_ORDER_CONTROL_STATUS_QUERY_PREFIX, client?.getBaseUrl() ?? null] as const;
-}
-
-export function policyRevisionQueryKey(
-  client: McpDesktopClient | null | undefined,
-  reference: PolicyRevisionRef | null | undefined,
-) {
-  return [
-    ...POLICY_REVISION_QUERY_PREFIX,
-    client?.getBaseUrl() ?? null,
-    reference?.policy_id ?? null,
-    reference?.revision_id ?? null,
-    reference?.definition_digest ?? null,
-  ] as const;
 }
 
 export interface SharedLiveOpsQueryOptions {
@@ -124,35 +108,13 @@ export function liveOrderControlStatusQuery(
   });
 }
 
-export function policyRevisionQuery(
-  client: McpDesktopClient | null | undefined,
-  reference: PolicyRevisionRef | null | undefined,
-  options?: SharedLiveOpsQueryOptions,
-) {
-  const enabled = Boolean(client) && Boolean(reference) && (options?.enabled ?? true);
-  return queryOptions<PolicyRevision>({
-    queryKey: policyRevisionQueryKey(client, reference),
-    queryFn: ({ signal }) => {
-      const activeClient = requireDesktopClient(client);
-      if (!reference) {
-        throw new Error('Policy revision reference unavailable');
-      }
-      return activeClient.policyQueryGet(reference, signal);
-    },
-    enabled,
-    staleTime: POLICY_REVISION_STALE_TIME_MS,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-}
-
 export interface LiveOpsBundleQueryParams {
   selectedSessionId?: string | null;
   kstDate?: string | null;
   selectedIntentId?: string | null;
 }
 
-export function liveOpsBundleQueryKey(
+function liveOpsBundleQueryKey(
   client: McpDesktopClient | null | undefined,
   params: LiveOpsBundleQueryParams = {},
 ) {
@@ -173,15 +135,28 @@ export function liveOpsBundleQuery(
   const enabled = Boolean(client) && (options?.enabled ?? true);
   return queryOptions<LiveOpsBundleResponse>({
     queryKey: liveOpsBundleQueryKey(client, params),
-    queryFn: ({ signal }) =>
-      requireDesktopClient(client).fetchLiveOpsBundle(
-        {
-          selected_session_id: params.selectedSessionId ?? null,
-          kst_date: params.kstDate ?? null,
-          selected_intent_id: params.selectedIntentId ?? null,
-        },
-        signal,
-      ),
+    queryFn: async ({ signal }) => {
+      // A read that hangs past the stale bound fails instead of holding the poll (and the band) forever.
+      // Plain controller + timer: macOS 12 WebKit has neither AbortSignal.any nor AbortSignal.timeout.
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      const timer = setTimeout(abort, CONTROL_STALE_MS);
+      if (signal.aborted) abort();
+      else signal.addEventListener('abort', abort, { once: true });
+      try {
+        return await requireDesktopClient(client).fetchLiveOpsBundle(
+          {
+            selected_session_id: params.selectedSessionId ?? null,
+            kst_date: params.kstDate ?? null,
+            selected_intent_id: params.selectedIntentId ?? null,
+          },
+          controller.signal,
+        );
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+      }
+    },
     enabled,
     staleTime: LIVEOPS_SHARED_STALE_TIME_MS,
     refetchInterval: enabled ? LIVEOPS_SHARED_REFETCH_INTERVAL_MS : false,

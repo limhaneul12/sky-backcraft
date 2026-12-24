@@ -206,15 +206,14 @@ fn load_buckets(
         .map_err(sql_error)?;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let session = row.get::<_, String>(0).map_err(sql_error)?;
-        let market = row.get::<_, Option<String>>(1).ok().flatten();
-        let day = row.get::<_, Option<String>>(2).ok().flatten();
+        let market = row.get::<_, Option<String>>(1).map_err(sql_error)?;
+        let day = row.get::<_, Option<String>>(2).map_err(sql_error)?;
         let minute = row
             .get::<_, Option<i64>>(3)
-            .ok()
-            .flatten()
+            .map_err(sql_error)?
             .and_then(|minute| u16::try_from(minute).ok());
         let sequence = row.get::<_, i64>(4).map_err(sql_error)?;
-        let equity = decimal_text(row.get::<_, Option<String>>(5).ok().flatten());
+        let equity = decimal_text(row.get::<_, Option<String>>(5).map_err(sql_error)?);
         let (Some(market), Some(day), Some(minute), Some(equity)) = (market, day, minute, equity)
         else {
             let count = row.get::<_, i64>(6).map_err(sql_error)?;
@@ -281,8 +280,8 @@ fn opening_equity(
         .map_err(sql_error)?;
     let mut earliest_in_window = None;
     while let Some(row) = rows.next().map_err(sql_error)? {
-        let at = row.get::<_, Option<i64>>(1).ok().flatten();
-        let equity = decimal_text(row.get::<_, Option<String>>(0).ok().flatten());
+        let at = row.get::<_, Option<i64>>(1).map_err(sql_error)?;
+        let equity = decimal_text(row.get::<_, Option<String>>(0).map_err(sql_error)?);
         match (at, equity) {
             (Some(at), Some(equity)) if at < start_seconds => return Ok(Some(equity)),
             (Some(_), Some(equity)) => earliest_in_window = Some(equity),
@@ -307,8 +306,7 @@ fn window_fills(
         let session_id = row.get::<_, String>(0).map_err(sql_error)?;
         let Some(records) = row
             .get::<_, Option<String>>(1)
-            .ok()
-            .flatten()
+            .map_err(sql_error)?
             .and_then(|json| serde_json::from_str::<Vec<FillRecord>>(&json).ok())
         else {
             *skipped_rows = skipped_rows.saturating_add(1);

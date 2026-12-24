@@ -23,13 +23,13 @@ Use [backcraft-experiment](../backcraft-experiment/SKILL.md) or
   [paper_review_query](../cli_skill_guide/paper_review_query.md),
   [decision_analysis_query](../cli_skill_guide/decision_analysis_query.md),
   [daily_debrief_receipt](../cli_skill_guide/daily_debrief_receipt.md), [lab_status](../cli_skill_guide/lab_status.md).
-- MCP with `trading:read`: `automation_session_query`
+- Loopback Trading MCP (`backcraft mcp-stdio --role read` or `--role control`): `automation_session_query`
   ([schema](../cli_skill_guide/schema/tools/automation_session_query.json)), `live_status`, `portfolio_overview`
   ([usage](references/mcp-portfolio_overview.md)) and the `upbit_*` reads. The CLI lane does not serve them.
 - Without a shell on the server host, hand the exact command, typed request JSON and prior run/session IDs
-  to the host executor; **never** include trading tokens, Upbit API keys, or owner approval codes in the
-  handoff. While a server owns the root never run direct-open commands; `--directory` commands
-  (`verify-export`, `metrics-review`, ...) read only received local files.
+  to the host executor; **never** include trading tokens or Upbit API keys in the handoff. While a server
+  owns the root never run offline direct-open commands (`backup`, `restore`); `--directory` commands
+  (`verify-export`, `replay-export`) read only received local files.
 
 ## 1. Find and compare runs
 
@@ -98,17 +98,15 @@ Use [backcraft-experiment](../backcraft-experiment/SKILL.md) or
    receiver's `manifest_references_followed=false` as verified. Without an environment that can write files, do not claim receipt: hand over the confirmed metadata, the
    call arguments and what is needed to save the file. Never paste large HEX.
 5. Verification: `verify_run({request_id, artifact_id, replay:false})` on an exported artifact (it refuses a
-   run ID); `replay:true` only for replay requests. Locally: `backcraft verify-export`, `replay-export`
-   (needs the recorded source/lock/toolchain/engine), `metrics-review` (risk-centric metrics and observed
-   KST daily slices for independent models), `reproduction-package` (redacted verified facts and hashes;
-   exact replay keeps the original package unchanged), `shadow-compare --baseline <model> --shadow <model>`
-   (same market and cutoff, no `SHARED_PORTFOLIO`; see [CLI.md](../cli_skill_guide/CLI.md)). Never hide mismatches, disable version checks, or
-   overwrite original files and hashes.
+   run ID); `replay:true` only for replay requests. Locally: `backcraft verify-export --directory <dir>` and
+   `backcraft replay-export --directory <dir>` (needs the recorded source/lock/toolchain/engine; see
+   [CLI.md](../cli_skill_guide/CLI.md)). Never hide mismatches, disable version checks, or overwrite original
+   files and hashes.
 
 ## 5. Paper session review
 
 1. `paper_session_query` `review_events` with `as_of_sequence` pinned from the first page and
-   `after_sequence` from `page.next_cursor.sequence` (1–100 rows, 128 KiB). `total_count` is the whole
+   `cursor` from `page.next_cursor` (1–100 rows, 128 KiB). `total_count` is the whole
    prefix; a page from a mid cursor is not the full history.
 2. Current lifecycle, freshness and recovery cause (`FEED_GAP` unconfirmed continuity vs `PROVIDER_GAP`
    exchange absence) come from `paper_session_query` `request` by `configuration.request_id`; attach that
@@ -121,15 +119,15 @@ Use [backcraft-experiment](../backcraft-experiment/SKILL.md) or
    that a newer server is needed. Contracts: [JSON review](../../docs/operator/json-review.md),
    [extended review](../../docs/operator/json-review-extensions-2026-10-20.md).
 
-## 6. LIVE review (MCP, `trading:read`)
+## 6. LIVE review (MCP, `--role read`)
 
-Debrief and review agents hold the same full-control grant as operators (every valid OAuth request,
-including `mcp trading:read`, resolves to `SCOPED_OAUTH_TRADING_READ_AND_CONTROL` after owner approval; PKCE
-consent opens the send switch, a refresh never does), so use read tools only. Only
-`automation_session_write`, `automation_adoption_write`, `automation_capital_write`, mutating
-`trading_control` or mutating `live_order_control` change live state, and only under backcraft-connect.
-Records are readable with sending OFF; never turn it ON for a query. Keep `LIVE` apart from past ended
-`MOCK` rows and from paper; never re-run past decisions on current prices or show cash flows as profit.
+Debrief and review agents should connect with `backcraft mcp-stdio --role read` (`LOCAL_TRADING_READ`),
+which enforces read-only access at the server boundary. Even on a `--role control` connection, use read tools
+only for review: only `automation_session_write`, `automation_adoption_write`, `automation_capital_write`,
+mutating `trading_control` or `live_order_control(disable)` change live state (and enabling `LIVE SEND` is
+Desktop-only), and only under backcraft-connect. Records are readable with sending OFF; never ask to turn it
+ON for a query. Keep `LIVE` apart from past ended `MOCK` rows and from paper; never re-run past decisions on
+current prices or show cash flows as profit.
 
 1. Start with `live_status`, then `automation_session_query` `dashboard` (`market_regime`,
    `entry_readiness` with its six axes and `entry_block_reasons`, `session.protection`,

@@ -83,7 +83,7 @@ impl JobService {
                 };
                 let request_id =
                     auto_rollover_request_id(&account_identity, &baseline_input.day_utc)?;
-                store.automation_record_account_snapshot_with_policy(
+                store.automation_record_account_snapshot_for_rollover_with_policy(
                     &account_identity,
                     AutomationSessionMode::Live,
                     now,
@@ -253,9 +253,9 @@ impl JobService {
                     "account-scoped order readback returned another account".into(),
                 ));
             }
-            let Some(detail) = venue
-                .order_by_identifier(&order.request.client_identifier)
-                .await
+            let Some(detail) = self
+                .look_up_order(venue, &order.request.client_identifier)
+                .await?
                 .map_err(|error| match source {
                     AccountReadSource::Venue => client_error(error),
                     AccountReadSource::PrivateClient { generation } => {
@@ -299,9 +299,9 @@ impl JobService {
     }
 
     /// Owner-requested account read for a LIVE session in any state: one
-    /// ordinary venue read through [`Self::refresh_account`], with no cycle,
+    /// ordinary venue read through `Self::refresh_account`, with no cycle,
     /// order or cancellation. At most one venue read per account identity per
-    /// [`ACCOUNT_READ_REFRESH_INTERVAL`]; a sooner call returns the stored
+    /// `ACCOUNT_READ_REFRESH_INTERVAL`; a sooner call returns the stored
     /// observation time without reading the venue.
     ///
     /// # Errors
@@ -489,7 +489,10 @@ pub(super) fn size_on_allocation(
     allocated_krw: rust_decimal::Decimal,
     mark: PriceKrw,
 ) -> Result<AutomationAccountPosition, LabError> {
-    if allocated_krw >= position.equity_krw.get() {
+    let Some(equity) = position.equity_krw else {
+        return Ok(position);
+    };
+    if allocated_krw >= equity.get() {
         return Ok(position);
     }
     let value = position
@@ -507,7 +510,7 @@ pub(super) fn size_on_allocation(
             .ok_or_else(|| LabError::AccountingInvariant("position weight overflow".into()))?
             .min(rust_decimal::Decimal::ONE)
     };
-    position.equity_krw = crate::contracts::QuoteAmount::new(allocated_krw)?;
+    position.equity_krw = Some(crate::contracts::QuoteAmount::new(allocated_krw)?);
     position.actual_weight = crate::contracts::Weight::new(weight)?;
     Ok(position)
 }

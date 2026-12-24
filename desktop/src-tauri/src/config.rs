@@ -8,7 +8,6 @@ use serde_json::Value;
 
 use crate::error::HostError;
 
-pub const DEFAULT_DOMAIN: &str = "skybackcraft.store";
 pub const DEFAULT_PORT: u16 = 8130;
 const APP_SUPPORT_DIR_NAME: &str = "Sky Backcraft";
 const FORBIDDEN_LIVE_ORDER_KEYS: [&str; 4] = [
@@ -20,30 +19,8 @@ const FORBIDDEN_LIVE_ORDER_KEYS: [&str; 4] = [
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AuthenticationMode {
-    Oauth,
-    None,
-}
-
-impl AuthenticationMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Oauth => "oauth",
-            Self::None => "none",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, HostError> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "oauth" => Ok(Self::Oauth),
-            "none" => Ok(Self::None),
-            other => Err(HostError::Configuration(format!(
-                "unsupported authentication mode: {other} (expected \"oauth\" or \"none\")"
-            ))),
-        }
-    }
+fn default_port() -> u16 {
+    DEFAULT_PORT
 }
 
 fn default_balance_privacy_masked() -> bool {
@@ -52,20 +29,18 @@ fn default_balance_privacy_masked() -> bool {
 
 /// Persisted desktop host configuration (`settings.json`).
 ///
-/// By invariant, live order sending is NEVER a persisted configuration field;
-/// live order emission is strictly an explicit runtime gate managed inside
-/// `backcraft` (`live_order_control`).
+/// Legacy `domain`, `authenticationMode`, and `authMode` keys are ignored on load
+/// for seamless upgrade. By invariant, live order sending is NEVER a persisted
+/// configuration field; live order emission is strictly an explicit runtime gate
+/// managed inside `backcraft` (`live_order_control`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfiguration {
     /// The native picker owns this setting, never a path supplied by the WebView.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_root_base: Option<PathBuf>,
-    pub domain: String,
-    #[serde(alias = "publicPort")]
+    #[serde(default = "default_port", alias = "publicPort")]
     pub port: u16,
-    #[serde(alias = "authMode")]
-    pub authentication_mode: AuthenticationMode,
     #[serde(default)]
     pub trading_mcp_enabled: bool,
     #[serde(default = "default_balance_privacy_masked")]
@@ -76,9 +51,7 @@ impl Default for AppConfiguration {
     fn default() -> Self {
         Self {
             data_root_base: None,
-            domain: DEFAULT_DOMAIN.to_string(),
             port: DEFAULT_PORT,
-            authentication_mode: AuthenticationMode::None,
             trading_mcp_enabled: false,
             balance_privacy_masked: true,
         }
@@ -90,54 +63,24 @@ impl AppConfiguration {
         if let Some(path) = &self.data_root_base {
             crate::data_root::validate_path(path)?;
         }
-        let normalized_domain = self.domain.trim().to_ascii_lowercase();
-        if self.trading_mcp_enabled && self.authentication_mode != AuthenticationMode::Oauth {
-            return Err(HostError::Configuration(
-                "MCP 계좌 조회·전략 제어를 사용하려면 OAuth 인증을 선택하세요.".to_string(),
-            ));
-        }
         if self.port == 0 {
             return Err(HostError::Configuration(
                 "포트는 1부터 65535 사이여야 합니다.".to_string(),
             ));
         }
-        if !normalized_domain.is_empty() && !is_valid_hostname(&normalized_domain) {
-            return Err(HostError::Configuration(
-                "도메인에는 호스트 이름만 입력하세요.".to_string(),
-            ));
-        }
         Ok(Self {
             data_root_base: self.data_root_base.clone(),
-            domain: normalized_domain,
             port: self.port,
-            authentication_mode: self.authentication_mode,
             trading_mcp_enabled: self.trading_mcp_enabled,
             balance_privacy_masked: self.balance_privacy_masked,
         })
     }
 
-    /// Returns `true` when any network, authentication, or trading exposure
+    /// Returns `true` when any loopback listener or trading MCP exposure
     /// parameter changed, requiring a `backcraft` restart.
     pub fn network_or_exposure_changed(&self, other: &Self) -> bool {
-        self.domain != other.domain
-            || self.port != other.port
-            || self.authentication_mode != other.authentication_mode
-            || self.trading_mcp_enabled != other.trading_mcp_enabled
+        self.port != other.port || self.trading_mcp_enabled != other.trading_mcp_enabled
     }
-}
-
-fn is_valid_hostname(host: &str) -> bool {
-    if host.is_empty() || host.len() > 253 || host.contains("..") {
-        return false;
-    }
-    let bytes = host.as_bytes();
-    let first = bytes[0];
-    let last = bytes[bytes.len() - 1];
-    let is_alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    if !is_alnum(first) || !is_alnum(last) {
-        return false;
-    }
-    bytes.iter().all(|&b| is_alnum(b) || b == b'.' || b == b'-')
 }
 
 #[derive(Debug, Clone)]
@@ -147,7 +90,6 @@ pub struct ConfigurationStore {
     logs_dir: PathBuf,
     log_path: PathBuf,
     data_dir: PathBuf,
-    public_data_dir: PathBuf,
 }
 
 impl ConfigurationStore {
@@ -158,7 +100,6 @@ impl ConfigurationStore {
         };
         let logs_dir = base.clone();
         let data_dir = base.join("research");
-        let public_data_dir = base.join("public-research");
         fs::create_dir_all(&base)?;
         Ok(Self {
             config_path: base.join("settings.json"),
@@ -166,7 +107,6 @@ impl ConfigurationStore {
             support_dir: base,
             logs_dir,
             data_dir,
-            public_data_dir,
         })
     }
 
@@ -186,24 +126,21 @@ impl ConfigurationStore {
         &self.log_path
     }
 
-    pub fn data_directory(&self, mode: AuthenticationMode) -> &Path {
-        match mode {
-            AuthenticationMode::Oauth => &self.data_dir,
-            AuthenticationMode::None => &self.public_data_dir,
-        }
+    pub fn data_directory(&self) -> &Path {
+        &self.data_dir
     }
 
     pub fn resolved_root(&self, config: &AppConfiguration) -> PathBuf {
         match &config.data_root_base {
-            Some(base) => crate::data_root::directory(base, config.authentication_mode),
-            None => self.data_directory(config.authentication_mode).to_owned(),
+            Some(base) => crate::data_root::directory(base),
+            None => self.data_dir.clone(),
         }
     }
 
     pub fn ensure_data_directory(&self, config: &AppConfiguration) -> Result<PathBuf, HostError> {
         let dir = self.resolved_root(config);
         if let Some(base) = &config.data_root_base {
-            crate::data_root::ensure(base, config.authentication_mode)?;
+            crate::data_root::ensure(base)?;
         } else {
             fs::create_dir_all(&dir)?;
         }
@@ -346,16 +283,13 @@ mod tests {
         assert!(AppConfiguration::default().balance_privacy_masked);
         assert!(!AppConfiguration::default().trading_mcp_enabled);
 
-        let oauth_cfg = AppConfiguration {
+        let trading_cfg = AppConfiguration {
             data_root_base: None,
-            domain: "  Example.COM  ".to_string(),
             port: 8443,
-            authentication_mode: AuthenticationMode::Oauth,
             trading_mcp_enabled: true,
             balance_privacy_masked: false,
         };
-        let saved = store.save(&oauth_cfg).expect("save");
-        assert_eq!(saved.domain, "example.com");
+        let saved = store.save(&trading_cfg).expect("save");
         assert_eq!(store.load().expect("reload"), saved);
 
         #[cfg(unix)]
@@ -371,66 +305,7 @@ mod tests {
     }
 
     #[test]
-    fn validates_domain_port_and_trading_oauth_requirement() {
-        assert!(
-            AppConfiguration {
-                domain: "https://bad".to_string(),
-                ..AppConfiguration::default()
-            }
-            .validated()
-            .is_err()
-        );
-
-        assert!(
-            AppConfiguration {
-                domain: "bad..example".to_string(),
-                ..AppConfiguration::default()
-            }
-            .validated()
-            .is_err()
-        );
-
-        assert!(
-            AppConfiguration {
-                domain: "-leading.example".to_string(),
-                ..AppConfiguration::default()
-            }
-            .validated()
-            .is_err()
-        );
-
-        assert!(
-            AppConfiguration {
-                port: 0,
-                ..AppConfiguration::default()
-            }
-            .validated()
-            .is_err()
-        );
-
-        assert!(
-            AppConfiguration {
-                authentication_mode: AuthenticationMode::None,
-                trading_mcp_enabled: true,
-                ..AppConfiguration::default()
-            }
-            .validated()
-            .is_err()
-        );
-
-        // Empty domain is valid (triggers Quick Tunnel)
-        assert!(
-            AppConfiguration {
-                domain: String::new(),
-                ..AppConfiguration::default()
-            }
-            .validated()
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn rejects_persisted_live_order_sending_and_corrupt_oauth_config() {
+    fn rejects_persisted_live_order_sending_and_ignores_legacy_domain_fields() {
         let dir = tempdir().expect("tempdir");
         let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
 
@@ -448,13 +323,14 @@ mod tests {
         .expect("write");
         assert!(store.load().is_err());
 
-        // Legacy JSON missing tradingMcpEnabled and balancePrivacyMasked defaults safely
+        // Legacy JSON with domain/authenticationMode and missing flags loads safely.
         fs::write(
             store.config_path(),
             r#"{"domain":"legacy.example","port":8130,"authenticationMode":"oauth"}"#,
         )
         .expect("write");
         let loaded = store.load().expect("legacy load");
+        assert_eq!(loaded.port, 8130);
         assert!(!loaded.trading_mcp_enabled);
         assert!(loaded.balance_privacy_masked);
     }
@@ -481,25 +357,14 @@ mod tests {
             "a refused save wrote the file"
         );
 
-        fs::write(
-            store.config_path(),
-            r#"{"domain":"","port":0,"authenticationMode":"none"}"#,
-        )
-        .expect("write");
+        fs::write(store.config_path(), r#"{"port":0}"#).expect("write");
         assert!(is_port_refusal(store.load()));
     }
 
     #[test]
-    fn isolates_data_directories_by_auth_mode() {
+    fn resolves_single_research_data_directory() {
         let dir = tempdir().expect("tempdir");
         let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
-        assert_eq!(
-            store.data_directory(AuthenticationMode::Oauth),
-            dir.path().join("research")
-        );
-        assert_eq!(
-            store.data_directory(AuthenticationMode::None),
-            dir.path().join("public-research")
-        );
+        assert_eq!(store.data_directory(), dir.path().join("research"));
     }
 }

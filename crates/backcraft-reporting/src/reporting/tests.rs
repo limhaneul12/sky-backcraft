@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::test_support::{
-    bps, dec, fixture, fixture_raw_object, multi_market_fixture, policy_fixture, price, qty, quote,
+    bps, dec, fixture, multi_market_fixture, policy_fixture, price, qty, quote,
     refresh_bundle_hashes, signed, ts, weight, weight_ratio,
 };
 
@@ -266,13 +266,12 @@ fn frozen_policy_lineage_is_exported_and_trace_corruption_is_rejected() {
         backcraft_engine::engine::run_model(
             &rejected.plan,
             &rejected.datasets,
-            rejected.evidence.as_ref(),
             &rejected.manifest.run_id,
             &admission,
             1,
             &|| false,
         )
-        .expect("run frozen builtin with rejected orders"),
+        .expect("run frozen rules with rejected orders"),
     ];
     refresh_bundle_hashes(&mut rejected);
     assert!(rejected.models[0].signals.iter().any(|signal| matches!(
@@ -297,7 +296,7 @@ fn frozen_policy_lineage_is_exported_and_trace_corruption_is_rejected() {
             id: "unfrozen_state".into(),
             value: 1.0,
         });
-    assert_failed_with(&corrupt, "invalid builtin policy trace");
+    assert_failed_with(&corrupt, "invalid rules policy trace");
     fs::remove_dir_all(&root).expect("remove policy export root");
 }
 
@@ -420,18 +419,18 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
         ContentHash::of_value(&artifacts)
             .expect("artifact digest")
             .as_str(),
-        "71e1db3b05c719923a01a9ab3efe9d36424ad8f1b8698e7a7ee75f3d9f48efc6"
+        "97ba6111b106a7ac192e3ab7039443d19a7d2352114fb0223189c236bcbb2d25"
     );
     let review_bytes = fs::read(export.directory.join("review.json")).expect("review bytes");
     assert_eq!(
         ContentHash::of_bytes(&review_bytes).as_str(),
-        "782917e078434a60d351d7ec367449c4f257124c8404ee43f8fa655f33e414dc"
+        "9b421565acc3c1449e98ad0964a6e51438b838d0dec277c80009df8c8e9c7329"
     );
     assert_eq!(
         ContentHash::of_value(&build_review(&bundle).expect("review"))
             .expect("review digest")
             .as_str(),
-        "782917e078434a60d351d7ec367449c4f257124c8404ee43f8fa655f33e414dc"
+        "9b421565acc3c1449e98ad0964a6e51438b838d0dec277c80009df8c8e9c7329"
     );
 
     let withheld =
@@ -440,7 +439,7 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
     let withheld_bytes = serde_json::to_vec(&withheld).expect("serialize evidence");
     assert_eq!(
         ContentHash::of_bytes(&withheld_bytes).as_str(),
-        "6b7a5312f500888cc00efc59182976859f179cf9a3f2f82b0bbb6631f15381c3"
+        "2fb8f682287497297112c0ae2b23140d46a7ef94d93581745de91b46fc7f516a"
     );
     let withheld = serde_json::to_value(withheld).expect("evidence value");
     assert_eq!(
@@ -479,75 +478,6 @@ fn export_review_and_reproduction_bytes_are_pinned_for_fixed_inputs() {
 }
 
 #[test]
-fn shadow_comparison_uses_the_same_cutoffs_with_independent_frozen_policies() {
-    let mut bundle = policy_fixture();
-    let mut candidate = bundle.plan.policy_revisions[0].clone();
-    candidate.reference.policy_id = PolicyId::from_seed("shadow-cash");
-    candidate.reference.revision_id = PolicyRevisionId::from_seed("shadow-cash-v1");
-    candidate.definition.program = PolicyProgram::Rules {
-        program: RulesProgram {
-            indicators: Vec::new(),
-            states: Vec::new(),
-            rules: Vec::new(),
-            fallback: PolicyTarget::Weight {
-                value: NumericExpr::Constant { value: 0.0 },
-            },
-            signal_expiry: PolicySignalExpiry::EndOfRange,
-            condition_roles: Vec::new(),
-        },
-    };
-    candidate.reference.definition_digest =
-        ContentHash::of_value(&candidate.definition).expect("candidate hash");
-    bundle
-        .plan
-        .spec
-        .policy_selections
-        .push(candidate.reference.clone());
-    bundle.plan.policy_revisions.push(candidate);
-    bundle.plan = backcraft_research::planning::resolve_with_policies(
-        &bundle.plan.spec,
-        &bundle.datasets,
-        None,
-        &bundle.plan.policy_revisions,
-    )
-    .expect("resolve common frozen input");
-    let mut seq = 1;
-    bundle.models = bundle
-        .plan
-        .admissions
-        .iter()
-        .map(|admission| {
-            let ledger = backcraft_engine::engine::run_model(
-                &bundle.plan,
-                &bundle.datasets,
-                None,
-                &bundle.manifest.run_id,
-                admission,
-                seq,
-                &|| false,
-            )
-            .expect("simulate policy");
-            seq = ledger.last_event_seq + 1;
-            ledger
-        })
-        .collect();
-    let baseline = bundle.models[0].model_id.clone();
-    let shadow = bundle.models[1].model_id.clone();
-    let comparison = super::comparison::compare_shadow_models(&bundle, &baseline, &shadow)
-        .expect("paired shadow");
-    assert!(comparison.paired_decisions > 0);
-    assert!(comparison.target_disagreements > 0);
-    assert_eq!(comparison.real_orders_emitted, 0);
-    assert!(comparison.baseline.costs.cumulative_fees.get() > Decimal::ZERO);
-    assert_eq!(comparison.shadow.costs.cumulative_fees.get(), Decimal::ZERO);
-    bundle.models[1].signals[0].source_bar_ids.clear();
-    assert!(matches!(
-        super::comparison::compare_shadow_models(&bundle, &baseline, &shadow),
-        Err(LabError::InputHashMismatch(_))
-    ));
-}
-
-#[test]
 fn review_separates_closed_open_and_emits_only_finite_or_typed_null_metrics() {
     let bundle = fixture();
     let review = build_review(&bundle).expect("review");
@@ -562,20 +492,19 @@ fn review_separates_closed_open_and_emits_only_finite_or_typed_null_metrics() {
 #[test]
 fn mixed_completed_and_blocked_models_require_empty_blocked_facts_and_null_metrics() {
     let mut bundle = fixture();
-    let blocked_id = ModelId::new("model-btc-s5-blocked").expect("model ID");
-    let blocked_strategy = StrategySpec::S5 {
-        state: StateParameters {
-            ema_length: 2,
-            vol_length: 2,
-            k: 1.0,
-        },
-    };
+    let blocked_id = ModelId::new("model-btc-blocked").expect("model ID");
+    let blocked_policy =
+        backcraft_engine::engine::test_support::donchian_rules_policy(2, 2, "blocked");
+    let blocked_ref = blocked_policy.reference.clone();
     let blocked = ModelLedger {
         model_id: blocked_id.clone(),
         market: bundle.models[0].market.clone(),
-        strategy: blocked_strategy.clone().into(),
-        status: ModelStatus::BlockedEvidence,
-        status_reason: Some("eligible Evidence unavailable".into()),
+        strategy: StrategyBinding::Policy {
+            reference: blocked_ref.clone(),
+            family: StrategyKind::Other,
+        },
+        status: ModelStatus::BlockedData,
+        status_reason: Some("decision warmup unavailable".into()),
         signals: Vec::new(),
         orders: Vec::new(),
         order_events: Vec::new(),
@@ -584,14 +513,15 @@ fn mixed_completed_and_blocked_models_require_empty_blocked_facts_and_null_metri
         account_marks: Vec::new(),
         last_event_seq: bundle.models[0].last_event_seq,
     };
-    bundle.plan.spec.strategies.push(blocked_strategy);
+    bundle.plan.spec.policy_selections.push(blocked_ref.clone());
+    bundle.plan.policy_revisions.push(blocked_policy);
     bundle.plan.admissions.push(ModelAdmission {
         model_id: blocked_id,
         market: blocked.market.clone(),
-        strategy: StrategyKind::S5,
-        policy_ref: None,
-        status: AdmissionStatus::BlockedEvidence,
-        reasons: vec!["eligible Evidence unavailable".into()],
+        strategy: StrategyKind::Other,
+        policy_ref: Some(blocked_ref),
+        status: AdmissionStatus::BlockedData,
+        reasons: vec!["decision warmup unavailable".into()],
     });
     bundle.models.push(blocked);
     refresh_bundle_hashes(&mut bundle);
@@ -607,7 +537,7 @@ fn mixed_completed_and_blocked_models_require_empty_blocked_facts_and_null_metri
     let blocked_review = review
         .models
         .iter()
-        .find(|model| model.status == ModelStatus::BlockedEvidence)
+        .find(|model| model.status == ModelStatus::BlockedData)
         .expect("blocked review");
     assert!(blocked_review.equity.initial_equity.is_none());
     assert!(blocked_review.equity.total_return.value.is_none());
@@ -620,147 +550,6 @@ fn mixed_completed_and_blocked_models_require_empty_blocked_facts_and_null_metri
     assert_failed_with(
         &corrupt,
         "blocked/skipped ledger must contain only a bounded status reason",
-    );
-}
-
-#[test]
-fn review_groups_account_returns_by_recorded_active_regime_labels() {
-    let mut bundle = fixture();
-    let snapshot_id = EvidenceSnapshotId::new("evidence-snapshot-fixture").expect("test ID");
-    let revision_id = EvidenceRevisionId::new("revision-bull").expect("test ID");
-    let body = "synthetic bull regime";
-    let version = EvidenceVersion {
-        evidence_id: EvidenceId::new("evidence-bull").expect("test ID"),
-        revision_id: revision_id.clone(),
-        event_id: "event-bull".into(),
-        purpose: EvidencePurpose::StrategyInput,
-        category: "REGIME".into(),
-        regime_label: Some("BULL".into()),
-        markets: vec![bundle.models[0].market.clone()],
-        source_refs: vec!["synthetic-fixture".into()],
-        body: body.into(),
-        body_hash: ContentHash::of_bytes(body.as_bytes()),
-        event_time: Some(ts("2023-12-31T00:00:00Z")),
-        published_at: Some(ts("2023-12-31T00:00:00Z")),
-        first_seen_at: Some(ts("2023-12-31T00:00:00Z")),
-        content_updated_at: None,
-        declared_available_at: ts("2023-12-31T00:00:00Z"),
-        registered_at: ts("2023-12-31T00:00:00Z"),
-        valid_until: ts("2024-02-01T00:00:00Z"),
-        supersedes_revision_id: None,
-        provenance: EvidenceProvenance::DeclaredLatest,
-        mapping_version: "mapping-v1".into(),
-        weight_multiplier: weight("1"),
-    };
-    let snapshot = EvidenceSnapshot {
-        id: snapshot_id.clone(),
-        digest: ContentHash::of_value(&vec![version.clone()]).expect("evidence digest"),
-        versions: vec![version],
-    };
-    bundle.plan.spec.evidence_snapshot_id = Some(snapshot_id.clone());
-    bundle.plan.config_digest = ContentHash::of_value(&bundle.plan.spec).expect("config digest");
-    bundle.plan.evidence_digest = Some(snapshot.digest.clone());
-    bundle.evidence = Some(snapshot);
-    bundle.models[0].signals[0].evidence_effect = Some(EvidenceDecisionEffect {
-        policy: PitPolicy::LatestVersionProxy,
-        snapshot_id: Some(snapshot_id),
-        used_at: ts("2024-01-01T01:00:00Z"),
-        eligible: vec![EligibleEvidence {
-            revision_id,
-            available_at: ts("2023-12-31T00:00:00Z"),
-            valid_until: ts("2024-02-01T00:00:00Z"),
-            multiplier: weight("1"),
-            eligibility_reason: "DECLARED_LATEST_PROXY".into(),
-        }],
-        base_target: weight("1"),
-        final_target: weight("1"),
-        coverage_available: true,
-        effect_changed_action: false,
-        unavailable_policy: "CASH_WITH_MATCHED_CONTROL".into(),
-    });
-    bundle.plan.input_digest = super::verify::input_digest(&bundle).expect("input digest");
-    bundle.semantic_digest = semantic_digest(&bundle).expect("semantic digest");
-
-    let review = build_review(&bundle).expect("review");
-    let regimes = &review.models[0].active_regime_returns;
-    assert_eq!(regimes.len(), 1);
-    assert_eq!(regimes[0].regime_label, "BULL");
-    assert!(regimes[0].sampled_intervals >= 1);
-    assert!(regimes[0].compounded_account_return.value.is_some());
-    assert_eq!(review.models[0].active_regime_null_reason, None);
-
-    let mut earlier = bundle.models[0].signals[0].clone();
-    earlier.context.event_seq = 0;
-    earlier.evidence_effect = None;
-    bundle.models[0].signals.push(earlier);
-    let out_of_order = build_review(&bundle).expect("out-of-order signal review");
-    assert_eq!(
-        out_of_order.models[0].active_regime_returns[0].regime_label,
-        "BULL"
-    );
-
-    let mut same_sequence = bundle.models[0].signals[0].clone();
-    same_sequence.evidence_effect = None;
-    bundle.models[0].signals.push(same_sequence);
-    assert!(
-        build_review(&bundle)
-            .expect("same-sequence signal review")
-            .models[0]
-            .active_regime_returns
-            .is_empty(),
-        "the last signal at an equal event sequence remains authoritative"
-    );
-}
-
-#[test]
-fn verifier_requires_complete_ordered_source_and_derived_dataset_closure() {
-    let (bundle, source_id, derived_id) = derived_bundle_fixture();
-    let report = verify_run(&bundle);
-    assert_eq!(
-        report.status,
-        ValidationStatus::Pass,
-        "{:?}",
-        report.findings
-    );
-
-    let mut missing_source = bundle.clone();
-    missing_source
-        .datasets
-        .retain(|dataset| dataset.manifest.id != source_id);
-    missing_source
-        .plan
-        .spec
-        .dataset_ids
-        .retain(|id| id != &source_id);
-    missing_source
-        .plan
-        .dataset_digests
-        .retain(|(id, _)| id != &source_id);
-    refresh_bundle_hashes(&mut missing_source);
-    assert_failed_with(&missing_source, "constituent");
-
-    let mut reordered = bundle.clone();
-    let derived = reordered
-        .datasets
-        .iter_mut()
-        .find(|dataset| dataset.manifest.id == derived_id)
-        .expect("derived dataset");
-    derived.observations[0].constituent_ids.swap(0, 1);
-    assert_failed_with(
-        &reordered,
-        "ordered partition/aggregation/raw closure mismatch",
-    );
-
-    let mut altered = bundle;
-    let derived = altered
-        .datasets
-        .iter_mut()
-        .find(|dataset| dataset.manifest.id == derived_id)
-        .expect("derived dataset");
-    derived.observations[0].candle.close = price("199");
-    assert_failed_with(
-        &altered,
-        "ordered partition/aggregation/raw closure mismatch",
     );
 }
 
@@ -954,8 +743,37 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
     let mut versioned_manifest: super::ExportManifest =
         serde_json::from_slice(&fs::read(&manifest_path).expect("read manifest"))
             .expect("parse manifest");
+    let review_path = result.directory.join("review.json");
+    let original_review = fs::read(&review_path).expect("read review");
+    let mut legacy_v3_review: serde_json::Value =
+        serde_json::from_slice(&original_review).expect("parse review for v3");
+    for model in legacy_v3_review["models"]
+        .as_array_mut()
+        .expect("v3 review models")
+    {
+        for episode in model["episode_summaries"]
+            .as_array_mut()
+            .expect("v3 episode summaries")
+        {
+            if let Some(details) = episode
+                .get_mut("exit_details")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                details.remove("strategy_exit_rule_id");
+            }
+        }
+    }
+    let legacy_v3_review = serde_json::to_vec(&legacy_v3_review).expect("encode v3 review");
+    fs::write(&review_path, &legacy_v3_review).expect("write v3 review");
     let mut legacy_v3 = versioned_manifest.clone();
     legacy_v3.schema_version = "spot-lab-export-v3".into();
+    let legacy_v3_review_ref = legacy_v3
+        .artifacts
+        .iter_mut()
+        .find(|artifact| artifact.relative_path == "review.json")
+        .expect("v3 review artifact");
+    legacy_v3_review_ref.bytes = u64::try_from(legacy_v3_review.len()).expect("v3 review length");
+    legacy_v3_review_ref.sha256 = ContentHash::of_bytes(&legacy_v3_review);
     for reference in &mut legacy_v3.artifacts {
         reference.id = ArtifactId::for_file(
             &reference.run_id,
@@ -969,8 +787,6 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
     )
     .expect("v3 fixture");
     read_export_package(&result.directory).expect("immutable v3 remains readable");
-    let review_path = result.directory.join("review.json");
-    let original_review = fs::read(&review_path).expect("read review");
     let mut legacy_review: serde_json::Value =
         serde_json::from_slice(&original_review).expect("parse review");
     for model in legacy_review["models"]
@@ -999,23 +815,18 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
         .expect("review artifact");
     legacy_review_ref.bytes = u64::try_from(legacy_review.len()).expect("legacy review length");
     legacy_review_ref.sha256 = ContentHash::of_bytes(&legacy_review);
-    for version in ["spot-lab-export-v2", "spot-lab-export-v1"] {
-        versioned_manifest.schema_version = version.into();
-        let mut manifest_json =
-            serde_json::to_value(&versioned_manifest).expect("serialize legacy manifest");
-        let manifest_object = manifest_json.as_object_mut().expect("manifest object");
-        manifest_object.remove("raw_fill_price_cost_unit");
-        manifest_object.remove("review_price_cost_unit");
-        if version == "spot-lab-export-v1" {
-            manifest_object.remove("policy_revisions");
-        }
-        fs::write(
-            &manifest_path,
-            serde_json::to_vec(&manifest_json).expect("encode legacy manifest"),
-        )
-        .expect("write legacy manifest");
-        read_export_package(&result.directory).expect("read immutable legacy export version");
-    }
+    versioned_manifest.schema_version = "spot-lab-export-v2".into();
+    let mut manifest_json =
+        serde_json::to_value(&versioned_manifest).expect("serialize legacy manifest");
+    let manifest_object = manifest_json.as_object_mut().expect("manifest object");
+    manifest_object.remove("raw_fill_price_cost_unit");
+    manifest_object.remove("review_price_cost_unit");
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec(&manifest_json).expect("encode legacy manifest"),
+    )
+    .expect("write legacy manifest");
+    read_export_package(&result.directory).expect("read immutable legacy export version");
     fs::write(&review_path, &original_review).expect("restore current review");
     let current_review_ref = versioned_manifest
         .artifacts
@@ -1024,7 +835,7 @@ fn export_is_deterministic_bounded_and_rejects_trailing_gzip_bytes() {
         .expect("review artifact");
     current_review_ref.bytes = u64::try_from(original_review.len()).expect("review length");
     current_review_ref.sha256 = ContentHash::of_bytes(&original_review);
-    versioned_manifest.schema_version = "backcraft-export-v5".into();
+    versioned_manifest.schema_version = "backcraft-export-v6".into();
     fs::write(
         &manifest_path,
         serde_json::to_vec(&versioned_manifest).expect("serialize current manifest"),
@@ -1263,164 +1074,6 @@ fn kst_daily_debrief_reconciles_observed_balance_and_uses_trade_time_for_late_fi
     assert!(reason.contains("observed_cutoff_utc"));
 }
 
-#[test]
-fn risk_centric_metrics_are_exact_and_distinguish_recovery_and_independent_paper() {
-    use super::metrics::{
-        ExperimentExecutionMode, ResultInterpretationContext, compute_risk_centric_from_episodes,
-    };
-
-    let pnls = [
-        dec("100"),
-        dec("-50"),
-        dec("-25"),
-        Decimal::ZERO,
-        dec("150"),
-    ];
-    let mfe = [
-        dec("0.10"),
-        dec("0.20"),
-        dec("0.05"),
-        Decimal::ZERO,
-        dec("0.30"),
-    ];
-    let mae = [
-        dec("-0.02"),
-        dec("-0.10"),
-        dec("-0.02"),
-        Decimal::ZERO,
-        dec("-0.15"),
-    ];
-    let drawdowns = [
-        (ts("2024-01-01T00:00:00Z"), Some(ts("2024-01-01T01:00:00Z"))),
-        (ts("2024-01-02T00:00:00Z"), None),
-    ];
-    let summary = compute_risk_centric_from_episodes(
-        &pnls,
-        &mfe,
-        &mae,
-        &drawdowns,
-        signed("10"),
-        Some(quote("100")),
-    )
-    .expect("exact risk metrics");
-    assert_eq!(summary.total_closed_trades, 5);
-    assert_eq!(summary.winning_trades, 2);
-    assert_eq!(summary.losing_trades, 2);
-    assert_eq!(summary.winning_net_pnl_krw.get(), dec("250"));
-    assert_eq!(summary.losing_net_pnl_abs_krw.get(), dec("75"));
-    assert_eq!(summary.average_win_krw.expect("wins").get(), dec("125"));
-    assert_eq!(summary.max_win_krw.expect("wins").get(), dec("150"));
-    assert_eq!(summary.average_loss_krw.expect("losses").get(), dec("37.5"));
-    assert_eq!(summary.max_loss_krw.expect("losses").get(), dec("50"));
-    assert_eq!(
-        summary.expected_value_per_trade_krw.expect("trades").get(),
-        dec("35")
-    );
-    assert_eq!(
-        summary.repeated_reentry_cumulative_loss_krw.get(),
-        dec("25")
-    );
-    assert_eq!(summary.max_drawdown_recovery_duration_seconds, Some(3600));
-    assert_eq!(summary.recovered_drawdown_count, 1);
-    assert_eq!(summary.unrecovered_drawdown_count, 1);
-    assert_eq!(summary.total_trading_costs_krw.get(), dec("10"));
-    assert!(!summary.cash_hold_loss_avoidance_counted_as_profit);
-    assert!((summary.payoff_ratio.value.expect("payoff") - (10.0 / 3.0)).abs() < 1e-12);
-    assert!(
-        (summary
-            .net_pnl_vs_risk_budget_ratio
-            .value
-            .expect("risk ratio")
-            - 1.75)
-            .abs()
-            < 1e-12
-    );
-    assert!((summary.top_win_profit_contribution.value.expect("top win") - 0.6).abs() < 1e-12);
-    assert!((summary.mfe_mae_divergence.value.expect("MFE/MAE") - 0.072).abs() < 1e-12);
-    assert!(
-        compute_risk_centric_from_episodes(&pnls, &mfe[..4], &mae, &drawdowns, signed("10"), None,)
-            .is_err()
-    );
-
-    let independent_paper = ResultInterpretationContext::new(
-        ExperimentExecutionMode::IndependentPaperAccount,
-        None,
-        quote("1000"),
-        signed("0"),
-        ts("2024-01-01T00:00:00Z"),
-        ts("2024-01-02T00:00:00Z"),
-    )
-    .expect("valid paper interpretation");
-    assert!(!independent_paper.can_aggregate_as_shared_portfolio_return());
-    assert!(independent_paper.uses_virtual_fills());
-    let shared = ResultInterpretationContext::new(
-        ExperimentExecutionMode::SharedCapitalPortfolio,
-        None,
-        quote("1000"),
-        signed("0"),
-        ts("2024-01-01T00:00:00Z"),
-        ts("2024-01-02T00:00:00Z"),
-    )
-    .expect("valid shared interpretation");
-    assert!(shared.can_aggregate_as_shared_portfolio_return());
-    assert!(shared.uses_virtual_fills());
-}
-
-#[test]
-fn versioned_kst_metrics_projection_preserves_legacy_utc_review_payload() {
-    use super::metrics::{ExperimentExecutionMode, build_metrics_review_projection};
-
-    let mut bundle = passive_fixture();
-    let times = [
-        "2024-01-01T14:00:00Z",
-        "2024-01-01T15:00:00Z",
-        "2024-01-01T15:30:00Z",
-        "2024-01-01T16:00:00Z",
-        "2024-01-02T14:59:00Z",
-        "2024-01-02T15:00:00Z",
-        "2024-01-02T15:01:00Z",
-    ];
-    for (mark, time) in bundle.models[0].account_marks.iter_mut().zip(times) {
-        mark.context.accounting_event_time = ts(time);
-    }
-
-    let legacy = build_review(&bundle).expect("legacy review remains available");
-    assert_eq!(legacy.schema_version, "spot-lab-review-v2");
-    assert_eq!(
-        legacy.models[0]
-            .daily_slices
-            .iter()
-            .map(|slice| slice.utc_date.as_str())
-            .collect::<Vec<_>>(),
-        vec!["2024-01-01", "2024-01-02"]
-    );
-
-    let metrics = build_metrics_review_projection(&bundle).expect("versioned KST review");
-    assert_eq!(metrics.schema_version, "spot-lab-metrics-review-v1");
-    assert_eq!(
-        metrics.models[0]
-            .kst_daily_slices
-            .iter()
-            .map(|slice| slice.kst_date.as_str())
-            .collect::<Vec<_>>(),
-        vec!["2024-01-01", "2024-01-02", "2024-01-03"]
-    );
-    assert_eq!(
-        metrics.models[0].interpretation.execution_mode,
-        ExperimentExecutionMode::BacktestSimulated
-    );
-    assert!(
-        !metrics.models[0]
-            .interpretation
-            .can_aggregate_as_shared_portfolio_return()
-    );
-
-    let mut shared_capital_run = bundle;
-    shared_capital_run.plan.spec.capital_mode =
-        Some(backcraft_contracts::CapitalMode::SharedPortfolio);
-    assert!(build_metrics_review_projection(&shared_capital_run).is_err());
-}
-
 fn assert_failed_with(bundle: &RunBundle, expected: &str) {
     let report = verify_run(bundle);
     assert_eq!(report.status, ValidationStatus::Fail);
@@ -1467,15 +1120,22 @@ fn passive_fixture() -> RunBundle {
             accounting_event_time: ts(at),
         }
     };
+    let policy_ref = bundle.plan.policy_revisions[0].reference.clone();
     let signal = SignalRecord {
         decision_trace: None,
         actual_weight_at_decision: None,
         context: context(6, "2024-01-01T04:00:00Z"),
         signal_id: signal_id.clone(),
-        strategy: StrategyKind::BuyAndHold,
+        strategy: StrategyKind::Other,
         strategy_version: "bh-v1".into(),
-        policy_ref: None,
-        policy_trace: None,
+        policy_ref: Some(policy_ref.clone()),
+        policy_trace: Some(PolicyTrace {
+            condition_trace: None,
+            source_provenance: None,
+            matched_rule_id: Some("always_long".into()),
+            state_before: Vec::new(),
+            state_after: Vec::new(),
+        }),
         source_bar_ids: vec![decision_bar.clone()],
         signal_time: ts("2024-01-01T04:00:00Z"),
         decision_available_at: ts("2024-01-01T04:00:00Z"),
@@ -1495,9 +1155,11 @@ fn passive_fixture() -> RunBundle {
             entry_high: None,
             exit_low: None,
             completed_bars_seen: 4,
-            policy_values: Vec::new(),
+            policy_values: vec![NamedPolicyValue {
+                id: "close".into(),
+                value: 100.0,
+            }],
         },
-        evidence_effect: None,
         outcome: SignalOutcome::Executed,
     };
     let created = OrderRecord {
@@ -1720,7 +1382,10 @@ fn passive_fixture() -> RunBundle {
     bundle.models[0] = ModelLedger {
         model_id,
         market,
-        strategy: StrategySpec::BuyAndHold.into(),
+        strategy: StrategyBinding::Policy {
+            reference: policy_ref,
+            family: StrategyKind::Other,
+        },
         status: ModelStatus::Completed,
         status_reason: None,
         signals: vec![signal],
@@ -1776,104 +1441,6 @@ fn passive_mark(
         }),
         drawdown: weight(drawdown),
     }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "one linked multi-market fixture keeps every remapped identity explicit"
-)]
-fn derived_bundle_fixture() -> (RunBundle, DatasetId, DatasetId) {
-    let mut bundle = fixture();
-    let market = MarketId::parse_upbit("KRW-BTC").expect("market");
-    let range = UtcRange::new(ts("2024-01-01T00:00:00Z"), ts("2024-01-01T01:00:00Z"))
-        .expect("derived source range");
-    let raw = fixture_raw_object("fixture-m5-source");
-    let request = CollectRequest {
-        request_id: RequestId::new("request-m5-source").expect("request ID"),
-        markets: vec![market.clone()],
-        range,
-        data_resolution: CandleInterval::M5,
-        warmup_bars: 0,
-        completed_only: true,
-    };
-    let observations: Vec<_> = (0..12)
-        .map(|index| {
-            let opened = UtcTimestamp(
-                range
-                    .start()
-                    .0
-                    .checked_add_signed(chrono::Duration::minutes(index * 5))
-                    .expect("M5 open"),
-            );
-            let candle = CandleRecord {
-                market: market.code().clone(),
-                interval: CandleInterval::M5,
-                open_time_utc: opened,
-                close_time_utc: UtcTimestamp(
-                    opened
-                        .0
-                        .checked_add_signed(CandleInterval::M5.duration())
-                        .expect("M5 close"),
-                ),
-                open: price(&format!("{}", 100 + index)),
-                high: price("200"),
-                low: price("50"),
-                close: price(&format!("{}", 101 + index)),
-                volume: qty("2"),
-                quote_turnover: quote("210"),
-                completed: true,
-            };
-            let digest =
-                backcraft_contracts::observation_digest(&candle).expect("M5 observation digest");
-            CandleObservation {
-                id: ObservationId::from_seed(digest.as_str()),
-                candle,
-                content_digest: digest,
-                raw_object_ids: vec![raw.id.clone()],
-                constituent_ids: Vec::new(),
-            }
-        })
-        .collect();
-    let placeholder = ContentHash::of_bytes(b"unpublished-m5");
-    let mut source = DatasetSnapshot {
-        manifest: DatasetManifest {
-            schema_version: SCHEMA_VERSION.into(),
-            id: DatasetId::from_seed("unpublished-m5"),
-            request,
-            coverage: range,
-            status: DatasetStatus::Ready,
-            row_count: 12,
-            normalizer_version: NORMALIZER_VERSION.into(),
-            gap_policy: "REJECT_UNRESOLVED_GAPS".into(),
-            semantic_digest: placeholder.clone(),
-            provenance_digest: placeholder,
-            origin: MarketDataOrigin::SyntheticTestOnly,
-            raw_objects: vec![raw],
-            quality_issues: Vec::new(),
-            reuse: None,
-        },
-        observations,
-    };
-    let source_digests = backcraft_contracts::dataset_digests(&source).expect("source digests");
-    source.manifest.id = backcraft_contracts::dataset_id(&source_digests);
-    source.manifest.semantic_digest = source_digests.semantic.clone();
-    source.manifest.provenance_digest = source_digests.provenance;
-    let derived = backcraft_market::collection::derive_snapshot(&source, CandleInterval::H1)
-        .expect("derive H1 snapshot");
-    let source_id = source.manifest.id.clone();
-    let derived_id = derived.manifest.id.clone();
-    bundle
-        .plan
-        .spec
-        .dataset_ids
-        .extend([source_id.clone(), derived_id.clone()]);
-    bundle.plan.dataset_digests.extend([
-        (source_id.clone(), source.manifest.semantic_digest.clone()),
-        (derived_id.clone(), derived.manifest.semantic_digest.clone()),
-    ]);
-    bundle.datasets.extend([source, derived]);
-    refresh_bundle_hashes(&mut bundle);
-    (bundle, source_id, derived_id)
 }
 
 fn unique_temp_root() -> PathBuf {

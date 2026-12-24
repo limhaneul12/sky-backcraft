@@ -1,7 +1,8 @@
 use super::accounting::{Account, checked_add, checked_div, checked_mul, checked_sub};
 use backcraft_contracts::{
     AssetQuantity, BasisPoints, CostPolicy, CostProvenance, LabError, MarketRuleSnapshot,
-    PassiveFraction, PriceKrw, QuoteAmount, ReasonCode, Side, Weight,
+    OrderbookExecutionTarget, OrderbookSnapshot, PaperOrderbookExecutionPolicy, PassiveFraction,
+    PriceKrw, QuoteAmount, ReasonCode, Side, Weight, estimate_orderbook_execution,
 };
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
@@ -216,6 +217,142 @@ pub fn plan_market_arrival(
     };
     let reason = if qty < request.qty.get() {
         if volume_cap <= balance_cap {
+            ReasonCode::VolumeCap
+        } else {
+            ReasonCode::CapitalBlocked
+        }
+    } else {
+        ReasonCode::MarketFilled
+    };
+    Ok(ExecutionDecision {
+        fill: Some(PlannedFill {
+            side: request.side,
+            price,
+            qty: AssetQuantity::new(qty)?,
+            notional: QuoteAmount::new(notional)?,
+            fee: QuoteAmount::new(fee)?,
+            fee_bps: request.fee_bps,
+            reserved_cash: QuoteAmount::new(reserved_cash)?,
+            price_cost_attribution,
+            reason,
+            cost_provenance: None,
+        }),
+        reason,
+        target_met: false,
+    })
+}
+
+/// Plan an immediate live orderbook VWAP arrival for a simulated paper order.
+///
+/// Uses the exact orderbook levels without double-counting synthetic fixed
+/// slippage. Enforces optional `max_spread_bps` and `max_estimated_slippage_bps`
+/// guards strictly on risk-increasing `Buy` entries while never blocking
+/// risk-reducing `Sell` exits.
+///
+/// # Errors
+/// Propagates checked-arithmetic, orderbook estimation, or market-rule errors.
+#[allow(clippy::too_many_lines)]
+pub fn plan_orderbook_arrival(
+    account: &Account,
+    request: &PlannedFill,
+    orderbook: &OrderbookSnapshot,
+    policy: &PaperOrderbookExecutionPolicy,
+    rules: &MarketRuleSnapshot,
+) -> Result<ExecutionDecision, LabError> {
+    let fee_rate = bps_rate(request.fee_bps)?;
+    let (price, filled_book_cap) = match request.side {
+        Side::Buy => {
+            if let Some(max_spread) = policy.max_spread_bps
+                && orderbook.spread_bps.get() > max_spread.get()
+            {
+                return Ok(no_fill(ReasonCode::RuleBlocked));
+            }
+            let estimate = estimate_orderbook_execution(
+                orderbook,
+                OrderbookExecutionTarget::BuyQuoteBudget {
+                    budget_krw: request.notional,
+                },
+            )?;
+            if let Some(max_slip) = policy.max_estimated_slippage_bps
+                && (!estimate.fully_fillable
+                    || estimate
+                        .estimated_slippage_vs_top_bps
+                        .is_none_or(|slip| slip.get() > max_slip.get()))
+            {
+                return Ok(no_fill(ReasonCode::RuleBlocked));
+            }
+            let Some(vwap) = estimate.estimated_vwap_krw else {
+                return Ok(no_fill(ReasonCode::VolumeCap));
+            };
+            (vwap, Some(estimate.filled_base_volume.get()))
+        }
+        Side::Sell => {
+            let estimate = estimate_orderbook_execution(
+                orderbook,
+                OrderbookExecutionTarget::SellBaseVolume {
+                    volume: request.qty,
+                },
+            )?;
+            let vwap = estimate
+                .estimated_vwap_krw
+                .unwrap_or(orderbook.best_bid_price);
+            (vwap, None)
+        }
+    };
+    let balance_cap = match request.side {
+        Side::Buy => {
+            let per_unit_debit = checked_mul(
+                price.get(),
+                checked_add(Decimal::ONE, fee_rate, "orderbook fee multiplier")?,
+                "orderbook per-unit buy debit",
+            )?;
+            checked_div(
+                request.reserved_cash.get(),
+                per_unit_debit,
+                "orderbook reservation-limited quantity",
+            )?
+        }
+        Side::Sell => account.qty(),
+    };
+    let clipped = match filled_book_cap {
+        Some(book_cap) => request.qty.get().min(book_cap).min(balance_cap),
+        None => request.qty.get().min(balance_cap),
+    };
+    let qty = floor_to_step(clipped, rules.quantity_step.get())?;
+    if qty.is_zero() {
+        let reason = if filled_book_cap.is_some_and(|cap| cap < rules.quantity_step.get()) {
+            ReasonCode::VolumeCap
+        } else if balance_cap < rules.quantity_step.get() {
+            ReasonCode::CapitalBlocked
+        } else {
+            ReasonCode::QuantityRoundedToZero
+        };
+        return Ok(no_fill(reason));
+    }
+    let notional = checked_mul(qty, price.get(), "orderbook arrival notional")?;
+    if notional < rules.min_notional.get() {
+        return Ok(no_fill(ReasonCode::RuleBlocked));
+    }
+    let fee = checked_mul(notional, fee_rate, "orderbook arrival fee")?;
+    let reserved_cash = if request.side == Side::Buy {
+        checked_add(notional, fee, "orderbook arrival reserved cash")?
+    } else {
+        Decimal::ZERO
+    };
+    let price_cost_attribution = match request.side {
+        Side::Buy => checked_sub(
+            price.get(),
+            orderbook.mid_price_krw.get(),
+            "orderbook buy cost attribution",
+        )?,
+        Side::Sell => checked_sub(
+            orderbook.mid_price_krw.get(),
+            price.get(),
+            "orderbook sell cost attribution",
+        )?,
+    };
+    let reason = if qty < request.qty.get() {
+        if filled_book_cap.is_some_and(|cap| cap <= balance_cap) {
             ReasonCode::VolumeCap
         } else {
             ReasonCode::CapitalBlocked

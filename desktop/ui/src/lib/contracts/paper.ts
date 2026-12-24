@@ -1,6 +1,6 @@
 import type { CandleInterval, DecimalString, UtcTimestamp } from './common';
 import type { PolicyRevisionRef } from './policy';
-import type { ProviderRecoveryProgressSummary } from './realtime';
+import type { ProviderRecoveryProgressSummary, RealtimeConnectionState } from './realtime';
 
 export interface PaperMarketSnapshot {
   market: string;
@@ -51,12 +51,18 @@ export interface PaperSessionView {
   recovery_detail?: string | null;
 }
 
-export type PaperOverviewTone = 'ok' | 'warn' | 'err' | 'muted' | 'info';
+export type PaperMarketWsStatusDto =
+  | 'RECOVERING_REST'
+  | 'CONFIRMING_REST'
+  | 'SESSION_STOPPED'
+  | 'SESSION_PAUSED'
+  | 'REALTIME_OK'
+  | 'FEED_DELAYED'
+  | 'CONNECTING';
 
 export interface PaperWsBannerDto {
-  tone: PaperOverviewTone | string;
-  pulse: boolean;
-  headline_ko: string;
+  state: RealtimeConnectionState | string;
+  is_recovering: boolean;
   events_last_60s: number;
   last_received_at_utc: UtcTimestamp | null;
   recovery_pages_scanned: number | null;
@@ -68,14 +74,11 @@ export interface PaperReconnectItemDto {
   reconnected_at_utc: UtcTimestamp;
   duration_ms: number;
   reason: string;
-  disconnected_hm_kst: string;
-  duration_ko: string;
 }
 
 export interface PaperMarketOverviewDto {
   market: string;
-  ws_status_label_ko: string;
-  ws_status_tone: PaperOverviewTone | string;
+  ws_status: PaperMarketWsStatusDto | string;
   return_ratio: DecimalString | null;
   last_ws_received_at_utc: UtcTimestamp | null;
   recovery_progress: ProviderRecoveryProgressSummary | null;
@@ -85,9 +88,6 @@ export interface PaperSessionOverviewDto {
   session: PaperSessionView;
   strategy_name: string;
   rules_summary: string;
-  interval_label_ko: string;
-  state_label_ko: string;
-  state_tone: PaperOverviewTone | string;
   market_views: PaperMarketOverviewDto[];
 }
 

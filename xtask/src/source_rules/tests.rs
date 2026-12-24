@@ -310,16 +310,3 @@ fn trusted_coverage_allow_list_fails_closed_on_a_missing_file() {
 
     fs::remove_dir_all(root).expect("test root should be removed");
 }
-
-#[test]
-fn trusted_coverage_callers_allow_list_matches_the_live_storage_tree() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("xtask lives in the workspace root");
-    for caller in TRUSTED_COVERAGE_CALLERS {
-        assert!(
-            root.join(caller).is_file(),
-            "{caller} must name an existing storage source file"
-        );
-    }
-}

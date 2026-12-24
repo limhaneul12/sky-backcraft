@@ -20,7 +20,7 @@ const TRUSTED_COVERAGE_CONSTRUCTOR: &str = "trust_storage_verified_spans";
 /// provider witnesses and may therefore call `TRUSTED_COVERAGE_CONSTRUCTOR`.
 const TRUSTED_COVERAGE_CALLERS: &[&str] = &[
     "crates/backcraft-storage/src/storage/paper_store/provider_recovery.rs",
-    "crates/backcraft-storage/src/storage/automation_store/candle_gap.rs",
+    "crates/backcraft-storage/src/storage/live/automation_store/candle_gap.rs",
 ];
 
 /// Fails when production sources of the given workspace members construct an

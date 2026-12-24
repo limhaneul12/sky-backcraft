@@ -18,7 +18,6 @@ is in [`plan_backtest`](plan_backtest.md).
   "dataset_ids": ["dataset-c5c05e32848eba1bb3246578acb30f267b166c99e15dc3e3fff5251282078263"],
   "markets": ["KRW-ETH"],
   "range": {"start": "2026-11-24T00:00:00Z", "end": "2026-12-08T00:00:00Z"},
-  "strategies": [],
   "policy_selections": [
     {"policy_id": "policy-4de00c1b7c2d908950acb5bd017aec41f4f064045962a01c2f917d9973b265b9",
      "revision_id": "policy-revision-ea55192a516662ef2aecf34ceb14ee0d4f395d1f9666f69ec14d6394264fcc17",
@@ -50,9 +49,6 @@ is in [`plan_backtest`](plan_backtest.md).
     "ticks": [{"lower_bound": "0", "tick": "0.00000001"}]
   },
   "terminal_policy": "MARK_TO_MARKET",
-  "evidence_snapshot_id": null,
-  "pit_policy": "STRICT_PIT",
-  "evidence_unavailable": "CASH_WITH_MATCHED_CONTROL",
   "report_clock": {"timezone": "UTC", "min_annualization_days": 1, "risk_free_annual": 0.0},
   "seed": 20261209
 }

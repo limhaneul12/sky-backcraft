@@ -5,7 +5,8 @@ use super::account::validate_account_position_freshness;
 use super::{ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON, age_seconds};
 use crate::contracts::{
     AutomationIntentId, AutomationSessionId, AutomationSessionMode, AutomationSessionState,
-    CandleInterval, CandleObservation, LabError, UtcTimestamp, VerifiedProviderCoverage, Weight,
+    AutomationSide, CandleInterval, CandleObservation, LabError, UtcTimestamp,
+    VerifiedProviderCoverage, Weight,
 };
 use crate::jobs::JobService;
 use backcraft_engine::automation::{
@@ -20,6 +21,20 @@ use std::collections::BTreeMap;
 const AUTOMATION_CATCHUP_LIMIT: usize = 32;
 const AUTOMATION_MAX_CANDLES: u32 = 199;
 
+/// The HOLD reason of a bar saved while a reserved exit waits to be sent.
+const EXIT_WAITING_DISPOSITION: &str = "RESERVED_EXIT_AWAITING_SEND";
+
+/// What a pass over the due candles may do with them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DecisionPass {
+    /// Judge the newest fresh bar.
+    Current,
+    /// As `Current` for a session under a recovery reason.
+    RestartReplay,
+    /// Save every bar as a HOLD: the session's exit is reserved and unsent.
+    ExitWaiting,
+}
+
 impl JobService {
     #[expect(
         clippy::too_many_lines,
@@ -28,8 +43,16 @@ impl JobService {
     pub(super) async fn process_next_decision_batch(
         &self,
         record: &mut AutomationRuntimeRecord,
-        restart_replay: bool,
-    ) -> Result<(), LabError> {
+        pass: DecisionPass,
+    ) -> Result<bool, LabError> {
+        let restart_replay = pass == DecisionPass::RestartReplay;
+        let exit_waiting = pass == DecisionPass::ExitWaiting;
+        let now = UtcTimestamp::now();
+        if let Some(last) = record.view.last_finalized_candle_at
+            && catch_up_fetch(last, record.view.decision_interval, now)?.count == 0
+        {
+            return Ok(false);
+        }
         let decision_guard = if record.view.mode == AutomationSessionMode::Live {
             self.inner
                 .automation_live_venue
@@ -43,10 +66,9 @@ impl JobService {
         };
         let mut checkpoint = restore_checkpoint(record)?;
         verify_checkpoint_cursor(&checkpoint, &record.view)?;
-        let now = UtcTimestamp::now();
         let fetch = decision_fetch_count(record, &checkpoint, now)?;
         if fetch.count == 0 {
-            return Ok(());
+            return Ok(false);
         }
         let observations = self
             .poll_observations(
@@ -70,7 +92,7 @@ impl JobService {
             })
             .collect::<Vec<_>>();
         if candidates.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
 
         // A source that needs more bars than one bounded page can never be
@@ -78,12 +100,16 @@ impl JobService {
         // failures below stay transient and propagate.
         let plan = match cross_source_fetch_plan(&checkpoint, UtcTimestamp::now()) {
             Ok(plan) => plan,
+            // As at a candle gap below: no recovery while an exit waits.
+            Err(error @ LabError::DataGap(_)) if exit_waiting => {
+                return Err(LabError::BlockedEvidence(error.to_string()));
+            }
             Err(error @ LabError::DataGap(_)) => {
                 self.hold_automation_source_gap(record, &error).await?;
                 *record = self
                     .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
                     .await?;
-                return Ok(());
+                return Ok(true);
             }
             Err(error) => return Err(error),
         };
@@ -98,7 +124,9 @@ impl JobService {
             let observation = candidates[index].clone();
             let is_last_available = index + 1 == candidates.len();
             let paused = record.view.state == AutomationSessionState::Paused;
-            let fence = if paused {
+            let fence = if exit_waiting {
+                Some(EXIT_WAITING_DISPOSITION)
+            } else if paused {
                 Some("SESSION_PAUSED")
             } else {
                 [ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON]
@@ -114,7 +142,7 @@ impl JobService {
             // newest fresh bar still gets its hard stop judged (see
             // `protective_stop_under_fence`).
             let protective_scope = super::in_protective_scope(&record.view);
-            let protective_bar = fresh_last && protective_scope;
+            let protective_bar = fresh_last && protective_scope && !exit_waiting;
             let boundary_gap = match record.view.last_finalized_candle_at {
                 Some(cursor) => observation.candle.open_time_utc != cursor,
                 None => {
@@ -159,6 +187,15 @@ impl JobService {
                             observation.candle.open_time_utc
                         )));
                     }
+                    // A gap recovery keeps no hard stop and would take the
+                    // reserved exit with it. The cursor stops here instead:
+                    // the exit can still go out until the feed age releases
+                    // it, and the next pass then enters the recovery.
+                    AutomationCursorGap::RecoveryRequired if exit_waiting => {
+                        return Err(LabError::BlockedEvidence(
+                            "RESERVED_EXIT_BEFORE_CANDLE_GAP_RECOVERY".into(),
+                        ));
+                    }
                     AutomationCursorGap::RecoveryRequired => {
                         // Storage re-judges the evidence in the same transaction
                         // that enters recovery; evidence that changed meanwhile
@@ -168,7 +205,7 @@ impl JobService {
                             .fail_closed_candle_gap(record, &observation, page_exceeded)
                             .await?
                         {
-                            AutomationCursorGap::RecoveryRequired => Ok(()),
+                            AutomationCursorGap::RecoveryRequired => Ok(true),
                             _ => Err(LabError::BlockedEvidence(
                                 "AUTOMATION_GAP_EVIDENCE_CHANGED_DURING_PROCESSING".into(),
                             )),
@@ -195,12 +232,15 @@ impl JobService {
                     crate::contracts::DecisionPreparationStatus::AwaitingPolicySources,
                 )
                 .await?;
+                if exit_waiting && matches!(error, LabError::DataGap(_)) {
+                    return Err(LabError::BlockedEvidence(error.to_string()));
+                }
                 if matches!(error, LabError::DataGap(_)) {
                     self.hold_automation_source_gap(record, &error).await?;
                     *record = self
                         .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
                         .await?;
-                    return Ok(());
+                    return Ok(true);
                 }
                 return Err(error);
             }
@@ -214,8 +254,9 @@ impl JobService {
                     checkpoint.episode_opened_at = None;
                     checkpoint.held_decision_bars = 0;
                 } else {
-                    // No order is in flight while catching up, so a position
-                    // held at the cursor is still held: count the real bar and
+                    // No sent order is in flight while catching up (an exit
+                    // may wait unsent), so a position held at the cursor is
+                    // still held: count the real bar and
                     // keep its low for the next fresh bar's protection check.
                     if checkpoint.episode_opened_at.is_some() {
                         checkpoint.held_decision_bars = checkpoint
@@ -243,7 +284,7 @@ impl JobService {
                         self.protective_stop_under_fence(
                             record,
                             &observation,
-                            &checkpoint,
+                            &mut checkpoint,
                             decision_guard.as_ref(),
                         )
                         .await?,
@@ -326,7 +367,7 @@ impl JobService {
                     crate::contracts::DecisionPreparationStatus::PrivateReadinessBlocked,
                 )
                 .await?;
-                return Ok(());
+                return Ok(true);
             }
 
             self.refresh_account(record.view.mode, &record.account_identity)
@@ -368,12 +409,30 @@ impl JobService {
                 let worst_low = catch_up_low.map_or(observation.candle.low, |low| {
                     low.min(observation.candle.low)
                 });
-                let breached_protection = position.protection.filter(|protection| {
-                    backcraft_engine::automation::protection::evaluate_protection_breached(
-                        protection,
+                let ratcheted = position.protection.map(|base| {
+                    backcraft_engine::engine::protection::compute_ratcheted_position_protection(
+                        position.actual_qty,
+                        base.average_fill_price,
+                        base.strategy_reference_price,
+                        checkpoint.episode_peak_price,
+                        Some(observation.candle.high),
+                        record.view.risk.hard_stop_loss_bps,
+                        record.view.risk.trailing_stop_bps,
+                        record.view.risk.breakeven_trigger_bps,
+                        record.view.risk.breakeven_offset_bps,
+                        base.estimated_liquidation_price,
+                    )
+                });
+                if let Some(ref result) = ratcheted {
+                    checkpoint.episode_peak_price = result.updated_peak;
+                }
+                let breached_protection = ratcheted.as_ref().and_then(|result| {
+                    backcraft_engine::engine::protection::evaluate_protection_breached(
+                        &result.state,
                         worst_low,
                         observation.candle.close,
                     )
+                    .then_some(result)
                 });
                 if breached_protection.is_some() {
                     apply_protection_breach(&mut evaluation, &mut checkpoint)?;
@@ -399,16 +458,31 @@ impl JobService {
                         .reentry_cooldown
                         .hold_entry(&mut evaluation, position.actual_weight);
                 }
-                let action =
-                    action_for_target(evaluation.constrained_target_weight, position.actual_weight);
+                let action = if position.equity_krw.is_none()
+                    && breached_protection.is_none()
+                    && position.actual_qty.get() > Decimal::ZERO
+                    && evaluation.constrained_target_weight.get() > Decimal::ZERO
+                {
+                    "HOLD"
+                } else {
+                    action_for_target(evaluation.constrained_target_weight, position.actual_weight)
+                };
                 let mut evaluation_json =
                     evaluation_to_value(&evaluation, Some(position.actual_weight));
-                if let Some(protection) = breached_protection.as_ref() {
+                if let Some(result) = breached_protection {
                     record_protection_breach_in_evaluation_json(
                         &mut evaluation_json,
-                        protection,
+                        &result.state,
                         &observation.candle,
                     );
+                    if let Some(kind) = result.active_trigger_kind {
+                        evaluation_json["hard_stop_loss_breached"]["trigger_kind"] =
+                            serde_json::json!(kind.reason_code());
+                    }
+                    if let Some(peak) = result.updated_peak {
+                        evaluation_json["hard_stop_loss_breached"]["episode_peak_price"] =
+                            serde_json::json!(peak);
+                    }
                     if let Some(low) = catch_up_low {
                         evaluation_json["hard_stop_loss_breached"]["catch_up_low"] =
                             serde_json::json!(low);
@@ -460,9 +534,9 @@ impl JobService {
                 .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
                 .await?;
             *record = refreshed;
-            return Ok(());
+            return Ok(true);
         }
-        Ok(())
+        Ok(true)
     }
 
     fn preparation_fact(
@@ -547,11 +621,39 @@ impl JobService {
     /// it is. Any
     /// precondition that is not known to hold leaves the bar a HOLD that says
     /// why.
+    fn protective_stop_precondition_block(
+        &self,
+        record: &AutomationRuntimeRecord,
+        decision_guard: Option<&(
+            backcraft_upbit::upbit::live_order_control::LiveOrderSendGate,
+            u64,
+        )>,
+    ) -> Option<&'static str> {
+        if !decision_guard.is_some_and(|(gate, _)| gate.is_enabled()) {
+            return Some("LIVE_ORDER_SENDING_OFF_OR_UNAVAILABLE");
+        }
+        if !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, record.view.mode) {
+            return Some("PRIVATE_ACCOUNT_RECOVERY_REQUIRED");
+        }
+        if !record.view.account_risk.as_ref().is_some_and(|projection| {
+            !projection.risk.emergency_latched && projection.risk.live_grant_active
+        }) {
+            return Some("EMERGENCY_LATCH_OR_LIVE_GRANT_INACTIVE");
+        }
+        if !record.view.risk.has_position_protection() {
+            return Some("HARD_STOP_NOT_CONFIGURED");
+        }
+        if record.view.unresolved_order_count != 0 {
+            return Some("OWN_ORDER_UNRESOLVED");
+        }
+        None
+    }
+
     async fn protective_stop_under_fence(
         &self,
         record: &AutomationRuntimeRecord,
         observation: &CandleObservation,
-        checkpoint: &AutomationCheckpoint,
+        checkpoint: &mut AutomationCheckpoint,
         decision_guard: Option<&(
             backcraft_upbit::upbit::live_order_control::LiveOrderSendGate,
             u64,
@@ -560,22 +662,8 @@ impl JobService {
         let not_evaluated = |reason: &str| {
             ProtectiveStop::Hold(serde_json::json!({"evaluated": false, "reason": reason}))
         };
-        if !decision_guard.is_some_and(|(gate, _)| gate.is_enabled()) {
-            return Ok(not_evaluated("LIVE_ORDER_SENDING_OFF_OR_UNAVAILABLE"));
-        }
-        if !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, record.view.mode) {
-            return Ok(not_evaluated("PRIVATE_ACCOUNT_RECOVERY_REQUIRED"));
-        }
-        if !record.view.account_risk.as_ref().is_some_and(|projection| {
-            !projection.risk.emergency_latched && projection.risk.live_grant_active
-        }) {
-            return Ok(not_evaluated("EMERGENCY_LATCH_OR_LIVE_GRANT_INACTIVE"));
-        }
-        if !matches!(record.view.risk.hard_stop_loss_bps, Some(1..=10_000)) {
-            return Ok(not_evaluated("HARD_STOP_NOT_CONFIGURED"));
-        }
-        if record.view.unresolved_order_count != 0 {
-            return Ok(not_evaluated("OWN_ORDER_UNRESOLVED"));
+        if let Some(reason) = self.protective_stop_precondition_block(record, decision_guard) {
+            return Ok(not_evaluated(reason));
         }
         let close = observation.candle.close;
         let facts = self.protective_stop_facts(record, close).await;
@@ -589,9 +677,22 @@ impl JobService {
             }
         };
         if facts.session_quantity.get().is_zero() {
+            checkpoint.episode_peak_price = None;
             return Ok(not_evaluated("SESSION_HOLDS_NO_POSITION"));
         }
-        if !facts.protection.protection_active {
+        let ratcheted = backcraft_engine::engine::protection::compute_ratcheted_position_protection(
+            facts.session_quantity,
+            facts.protection.average_fill_price,
+            facts.protection.strategy_reference_price,
+            checkpoint.episode_peak_price,
+            Some(observation.candle.high),
+            record.view.risk.hard_stop_loss_bps,
+            record.view.risk.trailing_stop_bps,
+            record.view.risk.breakeven_trigger_bps,
+            record.view.risk.breakeven_offset_bps,
+            facts.protection.estimated_liquidation_price,
+        );
+        if !ratcheted.state.protection_active {
             return Ok(not_evaluated("HARD_STOP_NOT_ARMED"));
         }
         // As `advance_position_checkpoint`: a bar that closed before the
@@ -609,8 +710,8 @@ impl JobService {
             .map_or(observation.candle.low, |low| {
                 low.min(observation.candle.low)
             });
-        let breached = backcraft_engine::automation::protection::evaluate_protection_breached(
-            &facts.protection,
+        let breached = backcraft_engine::engine::protection::evaluate_protection_breached(
+            &ratcheted.state,
             worst_low,
             close,
         );
@@ -624,7 +725,9 @@ impl JobService {
             "evaluated": true,
             "breached": breached,
             "fence_reason": disposition,
-            "stop_loss_trigger_price": facts.protection.stop_loss_trigger_price,
+            "stop_loss_trigger_price": ratcheted.state.stop_loss_trigger_price,
+            "trigger_kind": ratcheted.active_trigger_kind.map(backcraft_engine::engine::protection::RatchetedProtectionKind::reason_code),
+            "episode_peak_price": ratcheted.updated_peak,
             "worst_low": worst_low,
             "close": close,
             "session_quantity": facts.session_quantity,
@@ -632,8 +735,10 @@ impl JobService {
             "account_observed_at_utc": facts.account_observed_at,
         });
         if !breached {
+            checkpoint.episode_peak_price = ratcheted.updated_peak;
             return Ok(ProtectiveStop::Hold(detail));
         }
+        checkpoint.episode_peak_price = None;
         let mut evaluation = serde_json::json!({
             "decision_time_utc": observation.candle.close_time_utc,
             "constrained_target_weight": Weight::new(Decimal::ZERO)?,
@@ -642,13 +747,318 @@ impl JobService {
         evaluation[backcraft_storage::storage::PROTECTIVE_EXIT_MARKER] = detail;
         record_protection_breach_in_evaluation_json(
             &mut evaluation,
-            &facts.protection,
+            &ratcheted.state,
             &observation.candle,
         );
         if let Some(low) = checkpoint.catch_up_low {
             evaluation["hard_stop_loss_breached"]["catch_up_low"] = serde_json::json!(low);
         }
         Ok(ProtectiveStop::Exit(evaluation))
+    }
+
+    /// Evaluate real-time intrabar position protection (hard stop, breakeven
+    /// stop, trailing stop) against the cached live WebSocket orderbook's
+    /// `best_bid_price` between finalized candle closes.
+    ///
+    /// Never modifies `last_finalized_candle_at_utc`, `checkpoint.last_observation`,
+    /// or `checkpoint.evaluator`. Returns `Ok(true)` only when a new intrabar
+    /// protective `SELL` intent was durably persisted for immediate admission.
+    fn resolve_intrabar_mark_price(
+        &self,
+        market: &crate::contracts::MarketId,
+        now: UtcTimestamp,
+        max_age: i64,
+    ) -> Option<(crate::contracts::PriceKrw, UtcTimestamp, &'static str)> {
+        if let Some((book, _source)) = self.peek_realtime_orderbook(market) {
+            let book_age = now
+                .0
+                .signed_duration_since(book.observed_at_utc.0)
+                .num_seconds();
+            if (-5..=max_age).contains(&book_age) {
+                return Some((
+                    book.best_bid_price,
+                    book.observed_at_utc,
+                    "ORDERBOOK_BEST_BID",
+                ));
+            }
+        }
+        let tick = self.peek_realtime_ws_trade(market)?;
+        let observed_age = now
+            .0
+            .signed_duration_since(tick.observed_at_utc.0)
+            .num_seconds();
+        let trade_age = now
+            .0
+            .signed_duration_since(tick.trade_at_utc.0)
+            .num_seconds();
+        if (-5..=max_age).contains(&observed_age) && (-5..=max_age).contains(&trade_age) {
+            return Some((
+                tick.trade_price,
+                tick.observed_at_utc,
+                "WEBSOCKET_LAST_TRADE",
+            ));
+        }
+        None
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "intrabar protection checks live orderbook/trade freshness, episode position, ratcheted peak, and atomic interior intent"
+    )]
+    pub(super) async fn evaluate_intrabar_realtime_protection(
+        &self,
+        record: &mut AutomationRuntimeRecord,
+    ) -> Result<bool, LabError> {
+        if record.view.mode != AutomationSessionMode::Live
+            || !record.view.risk.has_position_protection()
+            || !(record.view.state == AutomationSessionState::Running
+                || super::in_protective_scope(&record.view))
+            || record.view.unresolved_order_count != 0
+            || record
+                .view
+                .releasable_quantity
+                .is_none_or(|qty| qty.get() <= Decimal::ZERO)
+        {
+            return Ok(false);
+        }
+        let is_running = record.view.state == AutomationSessionState::Running;
+        let decision_guard = self
+            .inner
+            .automation_live_venue
+            .live_order_send_gate()
+            .map(|gate| {
+                let generation = gate.generation();
+                (gate, generation)
+            });
+        let send_allowed = if is_running {
+            self.inner.automation_live_venue.live_trading_enabled()
+        } else {
+            decision_guard
+                .as_ref()
+                .is_some_and(|(gate, _)| gate.is_enabled())
+        };
+        if !send_allowed {
+            return Ok(false);
+        }
+        if !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, record.view.mode) {
+            return Ok(false);
+        }
+        if !record.view.account_risk.as_ref().is_some_and(|projection| {
+            !projection.risk.emergency_latched && projection.risk.live_grant_active
+        }) {
+            return Ok(false);
+        }
+        if let Some(feed) = &self.inner.public_market_feed {
+            feed.watch_microstructure_market(record.view.market.clone());
+        }
+        let now = UtcTimestamp::now();
+        let max_book_age = i64::from(
+            record
+                .view
+                .risk
+                .max_orderbook_age_seconds
+                .unwrap_or(15)
+                .max(1),
+        );
+        let Some((best_bid, mark_observed_at, price_source)) =
+            self.resolve_intrabar_mark_price(&record.view.market, now, max_book_age)
+        else {
+            return Ok(false);
+        };
+        let (actual_qty, base_protection, episode_opened_at, sellable_qty, account_observed_at) =
+            if is_running {
+                let read = match self
+                    .read_account_position(&record.view.session_id, best_bid, now)
+                    .await
+                {
+                    Ok(pos)
+                        if validate_account_position_freshness(
+                            &pos,
+                            now,
+                            record.view.risk.max_balance_age_seconds,
+                        )
+                        .is_ok() =>
+                    {
+                        Ok(pos)
+                    }
+                    Ok(_) | Err(LabError::BlockedEvidence(_)) => {
+                        match self
+                            .refresh_account(record.view.mode, &record.account_identity)
+                            .await
+                        {
+                            Err(error @ LabError::Cancelled(_)) => return Err(error),
+                            _ => {
+                                self.read_account_position(
+                                    &record.view.session_id,
+                                    best_bid,
+                                    UtcTimestamp::now(),
+                                )
+                                .await
+                            }
+                        }
+                    }
+                    Err(error) => Err(error),
+                };
+                let Ok(position) = read else {
+                    return Ok(false);
+                };
+                let Some(protection) = position.protection else {
+                    return Ok(false);
+                };
+                (
+                    position.actual_qty,
+                    protection,
+                    position.episode_opened_at,
+                    record
+                        .view
+                        .releasable_quantity
+                        .unwrap_or(position.actual_qty),
+                    position.account_observed_at,
+                )
+            } else {
+                let Ok(facts) = self.protective_stop_facts(record, best_bid).await else {
+                    return Ok(false);
+                };
+                (
+                    facts.session_quantity,
+                    facts.protection,
+                    facts.episode_opened_at,
+                    facts.sellable_quantity,
+                    facts.account_observed_at,
+                )
+            };
+        if actual_qty.get() <= Decimal::ZERO
+            || sellable_qty.get() <= Decimal::ZERO
+            || episode_opened_at.is_none_or(|opened| opened > now)
+        {
+            return Ok(false);
+        }
+        let mut checkpoint = restore_checkpoint(record)?;
+        verify_checkpoint_cursor(&checkpoint, &record.view)?;
+        let ratcheted = backcraft_engine::engine::protection::compute_ratcheted_position_protection(
+            actual_qty,
+            base_protection.average_fill_price,
+            base_protection.strategy_reference_price,
+            checkpoint.episode_peak_price,
+            Some(best_bid),
+            record.view.risk.hard_stop_loss_bps,
+            record.view.risk.trailing_stop_bps,
+            record.view.risk.breakeven_trigger_bps,
+            record.view.risk.breakeven_offset_bps,
+            base_protection.estimated_liquidation_price,
+        );
+        if !ratcheted.state.protection_active {
+            return Ok(false);
+        }
+        let breached = backcraft_engine::engine::protection::evaluate_protection_breached(
+            &ratcheted.state,
+            best_bid,
+            best_bid,
+        );
+        if !breached {
+            if ratcheted.updated_peak != checkpoint.episode_peak_price {
+                checkpoint.episode_peak_price = ratcheted.updated_peak;
+                let checkpoint_json = serde_json::to_string(&checkpoint)?;
+                let session_id = record.view.session_id.clone();
+                let saved_json = checkpoint_json.clone();
+                self.inner
+                    .database
+                    .call("automation_update_checkpoint_peak", move |store| {
+                        store.automation_update_checkpoint_json(&session_id, &saved_json, now)
+                    })
+                    .await?;
+                record.checkpoint_json = checkpoint_json;
+            }
+            return Ok(false);
+        }
+        // Breached intrabar: clear peak & arm cooldown without modifying
+        // `last_observation`, `evaluator`, or `last_finalized_candle_at_utc`.
+        checkpoint.episode_peak_price = None;
+        checkpoint.reentry_cooldown =
+            backcraft_engine::engine::protection::ReentryCooldown::after_hard_stop(
+                record.view.risk.reentry_cooldown_bars,
+            );
+        let trigger_kind = ratcheted
+            .active_trigger_kind
+            .unwrap_or(backcraft_engine::engine::protection::RatchetedProtectionKind::HardStopLoss);
+        let mut reasons = vec!["HARD_STOP_LOSS_BREACHED".to_owned()];
+        if trigger_kind.reason_code() != "HARD_STOP_LOSS_BREACHED" {
+            reasons.push(trigger_kind.reason_code().to_owned());
+        }
+        let mut evaluation_json = serde_json::json!({
+            "constrained_target_weight": Weight::new(Decimal::ZERO)?,
+            "reasons": reasons,
+            "hard_stop_loss_breached": {
+                "reason": trigger_kind.reason_code(),
+                "trigger_kind": trigger_kind.reason_code(),
+                "strategy_reference_price": ratcheted.state.strategy_reference_price,
+                "stop_loss_trigger_price": ratcheted.state.stop_loss_trigger_price,
+                "episode_peak_price": ratcheted.updated_peak,
+                "intrabar_best_bid": best_bid,
+            },
+            backcraft_storage::storage::INTRABAR_PROTECTION_MARKER: {
+                "trigger_kind": trigger_kind.reason_code(),
+                "price_source": price_source,
+                "best_bid_price_krw": best_bid,
+                "stop_trigger_price_krw": ratcheted.state.stop_loss_trigger_price,
+                "episode_peak_price_krw": ratcheted.updated_peak,
+                "orderbook_observed_at_utc": mark_observed_at,
+                "breakeven_armed": ratcheted.breakeven_armed,
+            },
+        });
+        if !is_running {
+            let disposition = if record.view.state == AutomationSessionState::Paused {
+                "SESSION_PAUSED"
+            } else {
+                ACCOUNT_FLOW_FENCE_REASON
+            };
+            evaluation_json["recovery_disposition"] = serde_json::json!(disposition);
+            evaluation_json[backcraft_storage::storage::PROTECTIVE_EXIT_MARKER] = serde_json::json!({
+                "evaluated": true,
+                "breached": true,
+                "intrabar": true,
+                "fence_reason": disposition,
+                "stop_loss_trigger_price": ratcheted.state.stop_loss_trigger_price,
+                "trigger_kind": trigger_kind.reason_code(),
+                "best_bid": best_bid,
+                "session_quantity": actual_qty,
+                "sellable_quantity": sellable_qty,
+                "account_observed_at_utc": account_observed_at,
+            });
+        }
+        let checkpoint_json = serde_json::to_string(&checkpoint)?;
+        let session_id = record.view.session_id.clone();
+        let recorded_at = UtcTimestamp::now();
+        let intent_id = self
+            .inner
+            .database
+            .call("automation_record_intrabar_decision", move |store| {
+                let rejection = send_generation_rejection(decision_guard.as_ref());
+                store.automation_record_intrabar_decision(
+                    &session_id,
+                    best_bid,
+                    &checkpoint_json,
+                    "SELL",
+                    evaluation_json,
+                    recorded_at,
+                    rejection,
+                )
+            })
+            .await?;
+        if let Some(ref intent) = intent_id {
+            tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_intrabar_protection_breached",
+                session_id = %record.view.session_id,
+                market = %record.view.market,
+                intent_id = %intent,
+                trigger_kind = trigger_kind.reason_code(),
+                best_bid = %best_bid.get(),
+                stop_trigger = ?ratcheted.state.stop_loss_trigger_price.map(backcraft_contracts::PriceKrw::get),
+                "intrabar realtime protection breached; protective SELL queued before bar close"
+            );
+        }
+        Ok(intent_id.is_some())
     }
 
     /// The protective facts for judging the stop. Under the flow fence no
@@ -1116,17 +1526,11 @@ pub(super) fn evaluation_to_value(
         "constrained_target_weight": evaluation.constrained_target_weight,
         "reasons": evaluation.reasons,
         "indicators": evaluation.indicators,
-        "evidence_effect": evaluation.evidence_effect,
         "policy_ref": evaluation.policy_ref,
         "policy_trace": evaluation.policy_trace,
-        "base_state_before": evaluation.base_state_before,
-        "base_state_after": evaluation.base_state_after,
     });
     if let Some(weight) = actual_weight {
         value["actual_weight_at_decision"] = serde_json::json!(weight);
-    }
-    if let Some(trace) = &evaluation.decision_trace {
-        value["decision_trace"] = serde_json::json!(trace);
     }
     value
 }
@@ -1147,6 +1551,7 @@ pub(super) fn apply_protection_breach(
     evaluation.state_after = crate::contracts::PositionState::Cash;
     checkpoint.episode_opened_at = None;
     checkpoint.held_decision_bars = 0;
+    checkpoint.episode_peak_price = None;
     Ok(())
 }
 
@@ -1283,6 +1688,37 @@ pub(super) fn catch_up_fetch(
     })
 }
 
+/// Whether a reservation carried over unsent has to be released: once the feed
+/// is older than the send claim accepts. That age may be up to a day, and the
+/// candle cursor stands still while an entry waits, so an entry also goes one
+/// catch-up batch before the backlog outgrows a feed page, in bars of the
+/// finest interval the policy reads. While an exit waits the candles are
+/// saved, so its age grows only when the feed itself is down; a released stop
+/// might then never be decided again, so the bar bound does not apply to it.
+pub(super) fn reservation_outlived_feed(
+    record: &AutomationRuntimeRecord,
+    side: AutomationSide,
+    now: UtcTimestamp,
+) -> bool {
+    let Some(last) = record.view.last_finalized_candle_at else {
+        return false;
+    };
+    let age = now.0.signed_duration_since(last.0).num_seconds();
+    if age > i64::from(record.view.risk.max_feed_age_seconds) {
+        return true;
+    }
+    let finest = record
+        .frozen_policy
+        .definition
+        .declared_source_intervals()
+        .into_iter()
+        .fold(record.view.decision_interval, CandleInterval::min);
+    let bars = age.div_euclid(finest.duration().num_seconds());
+    side == AutomationSide::Bid
+        && usize::try_from(bars)
+            .is_ok_and(|bars| bars >= AUTOMATION_MAX_CANDLES as usize - AUTOMATION_CATCHUP_LIMIT)
+}
+
 /// Whether an unexplained gap before this page's first candidate is the
 /// clamped backlog: more slots were due than one page holds, and the full
 /// page holds only candles after the cursor. A short backlog never is.
@@ -1355,6 +1791,7 @@ pub(super) fn advance_position_checkpoint(
     if position.actual_qty.get() == Decimal::ZERO {
         checkpoint.episode_opened_at = None;
         checkpoint.held_decision_bars = 0;
+        checkpoint.episode_peak_price = None;
         return Ok(backcraft_engine::strategy::PositionView {
             actual_qty: position.actual_qty,
             actual_weight: position.actual_weight,
@@ -1448,9 +1885,9 @@ mod breach_tests {
     use crate::contracts::{
         AssetQuantity, AutomationDecisionRecord, AutomationIntentId, AutomationReviewAction,
         AutomationSessionId, CandleInterval, CandleObservation, CandleRecord, ContentHash,
-        IndicatorSnapshot, LabError, MarketId, ObservationId, PolicyDefinition, PolicyId,
-        PolicyProgram, PolicyRevisionId, PolicyRevisionRef, PositionState, PriceKrw, QuoteAmount,
-        ReasonCode, RecordedDecisionAction, StrategySpec, UtcTimestamp, Weight, observation_digest,
+        IndicatorSnapshot, LabError, MarketId, ObservationId, PolicyId, PolicyRevisionId,
+        PolicyRevisionRef, PositionState, PriceKrw, QuoteAmount, ReasonCode,
+        RecordedDecisionAction, UtcTimestamp, Weight, observation_digest,
     };
     use rust_decimal::Decimal;
 
@@ -1462,14 +1899,9 @@ mod breach_tests {
     fn protection_breach_records_reason_compatible_with_explanation_and_resets_checkpoint()
     -> Result<(), LabError> {
         let market = MarketId::parse_upbit("KRW-BTC")?;
-        let definition = PolicyDefinition {
-            schema_version: "1.0".into(),
-            name: "breach-test".into(),
-            description: "SYNTHETIC_TEST_ONLY".into(),
-            program: PolicyProgram::Builtin {
-                strategy: StrategySpec::BuyAndHold,
-            },
-        };
+        let mut definition =
+            backcraft_engine::engine::test_support::always_long_policy("breach-policy").definition;
+        definition.name = "breach-test".into();
         let policy_ref = PolicyRevisionRef {
             policy_id: PolicyId::new("breach-policy")?,
             revision_id: PolicyRevisionId::new("breach-rev")?,
@@ -1479,7 +1911,7 @@ mod breach_tests {
             reference: policy_ref.clone(),
             revision_number: 1,
             parent_revision_id: None,
-            family: crate::contracts::StrategyKind::BuyAndHold,
+            family: crate::contracts::StrategyKind::Other,
             origin: crate::contracts::PolicyOrigin::User,
             definition,
         };
@@ -1491,7 +1923,7 @@ mod breach_tests {
         let bar2_close = UtcTimestamp::parse_rfc3339("2026-01-01T00:02:00Z")?;
 
         let entry_price = PriceKrw::new(Decimal::from(100_000))?;
-        let protection = backcraft_engine::automation::protection::compute_position_protection(
+        let protection = backcraft_engine::engine::protection::compute_position_protection(
             AssetQuantity::new(Decimal::ONE)?,
             Some(entry_price),
             Some(entry_price),
@@ -1501,7 +1933,7 @@ mod breach_tests {
         let position = AutomationAccountPosition {
             actual_qty: AssetQuantity::new(Decimal::ONE)?,
             actual_weight: Weight::new(Decimal::ONE)?,
-            equity_krw: QuoteAmount::new(Decimal::from(100_000))?,
+            equity_krw: Some(QuoteAmount::new(Decimal::from(100_000))?),
             unreserved_krw: QuoteAmount::new(Decimal::ZERO)?,
             episode_opened_at: Some(opened_at),
             account_observed_at: bar1_close,
@@ -1532,7 +1964,7 @@ mod breach_tests {
             completed: true,
         };
         assert!(
-            backcraft_engine::automation::protection::evaluate_protection_breached(
+            backcraft_engine::engine::protection::evaluate_protection_breached(
                 &protection,
                 candle.low,
                 candle.close,
@@ -1556,12 +1988,8 @@ mod breach_tests {
                 completed_bars_seen: 1,
                 policy_values: Vec::new(),
             },
-            evidence_effect: None,
             policy_ref: Some(policy_ref.clone()),
             policy_trace: None,
-            decision_trace: None,
-            base_state_before: None,
-            base_state_after: None,
         };
         apply_protection_breach(&mut evaluation, &mut checkpoint)?;
         assert_eq!(evaluation.constrained_target_weight.get(), Decimal::ZERO);
@@ -1627,7 +2055,7 @@ mod breach_tests {
         let flat_position = AutomationAccountPosition {
             actual_qty: AssetQuantity::new(Decimal::ZERO)?,
             actual_weight: Weight::new(Decimal::ZERO)?,
-            equity_krw: QuoteAmount::new(Decimal::from(98_000))?,
+            equity_krw: Some(QuoteAmount::new(Decimal::from(98_000))?),
             unreserved_krw: QuoteAmount::new(Decimal::ZERO)?,
             episode_opened_at: None,
             account_observed_at: bar2_close,

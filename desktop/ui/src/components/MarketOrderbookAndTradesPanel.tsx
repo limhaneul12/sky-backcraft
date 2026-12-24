@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { RefreshCw } from 'lucide-react';
 import type { MarketCatalogSnapshotDto, MarketMicrostructureSnapshotDto } from '@/lib/api';
+import { formatKstHms } from '@/lib/decimal';
 import { useWorkbench } from '@/state/workbench';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
@@ -14,27 +15,18 @@ import {
   computeOrderbookStaleness,
   DEFAULT_MARKETS,
   DEFAULT_MAX_ORDERBOOK_AGE_SECONDS,
-  formatKstHms,
   formatObservedClockTitle,
   formatQueryErrorMessage,
   isMarketCatalogSnapshot,
   isMarketMicrostructureSnapshot,
-  parsePositiveNotional,
   sourceBadgeMeta,
-  type MarketOrderbookRiskGuard,
 } from './microstructure/microstructureModel';
-
-export type { MarketOrderbookRiskGuard } from './microstructure/microstructureModel';
 
 export interface MarketOrderbookAndTradesPanelProps {
   /** Pinned market from the selected session (e.g. "KRW-BTC"). When set, hides the market switcher buttons. */
   pinnedMarket?: string | null;
   /** Optional selectable markets list when unpinned (e.g. multi-market paper session). */
   availableMarkets?: readonly string[];
-  /** Optional BID order notional in KRW (e.g. session's max_order_notional_krw) for VWAP/slippage preview. */
-  estimateNotionalKrw?: string | null;
-  /** Optional session risk guard limits for spread / slippage / staleness display. */
-  riskGuard?: MarketOrderbookRiskGuard | null;
   /** Short badge next to a pinned market (e.g. "선택 세션 연동"). */
   syncLabel?: string;
   /** Pause automatic polling when false (defaults to true). */
@@ -132,8 +124,6 @@ function MicrostructureErrorBanner({ errorMessage, onRetry }: { errorMessage: st
 export function MarketOrderbookAndTradesPanel({
   pinnedMarket = null,
   availableMarkets,
-  estimateNotionalKrw = null,
-  riskGuard = null,
   syncLabel,
   active = true,
   className = '',
@@ -186,13 +176,12 @@ export function MarketOrderbookAndTradesPanel({
     () => catalog?.items.find((entry) => entry.market === activeMarket) ?? null,
     [catalog, activeMarket],
   );
-  const normalizedEstimateNotional = useMemo(() => parsePositiveNotional(estimateNotionalKrw), [estimateNotionalKrw]);
 
   const query = useQuery<MarketMicrostructureSnapshotDto>({
-    queryKey: ['market-microstructure', baseUrl, activeMarket, levelDepth, normalizedEstimateNotional ?? null],
+    queryKey: ['market-microstructure', baseUrl, activeMarket, levelDepth],
     queryFn: async ({ signal }) => {
       if (!client) throw new Error('호가·체결 클라이언트가 연결되어 있지 않습니다.');
-      const params = buildMicrostructureQueryParams(activeMarket, levelDepth, normalizedEstimateNotional);
+      const params = buildMicrostructureQueryParams(activeMarket, levelDepth);
       const result: unknown = await client.fetchMarketMicrostructure(params, signal);
       if (!isMarketMicrostructureSnapshot(result)) throw new Error('호가·체결 응답 형식이 예상 계약과 일치하지 않습니다.');
       return result;
@@ -206,11 +195,7 @@ export function MarketOrderbookAndTradesPanel({
   });
 
   const snapshot = query.data ?? null;
-  const maxOrderbookAgeSec =
-    riskGuard?.maxOrderbookAgeSeconds && riskGuard.maxOrderbookAgeSeconds > 0
-      ? riskGuard.maxOrderbookAgeSeconds
-      : DEFAULT_MAX_ORDERBOOK_AGE_SECONDS;
-  const staleness = computeOrderbookStaleness(snapshot?.evaluated_at_utc, snapshot?.orderbook?.provider_at_utc, maxOrderbookAgeSec);
+  const staleness = computeOrderbookStaleness(snapshot?.evaluated_at_utc, snapshot?.orderbook?.provider_at_utc, DEFAULT_MAX_ORDERBOOK_AGE_SECONDS);
   const sourceMeta = sourceBadgeMeta(snapshot?.orderbook_source ?? snapshot?.trades_source ?? null);
   const observedIso = snapshot?.orderbook?.observed_at_utc ?? snapshot?.evaluated_at_utc ?? null;
   const errorMessage = formatQueryErrorMessage(query.error);
@@ -250,7 +235,7 @@ export function MarketOrderbookAndTradesPanel({
             </span>
           ) : null}
           {staleness.isStale ? (
-            <StatusBadge tone="warn" glyph="stale" mono={false} title={`호가 기준 시각 대비 ${staleness.ageSeconds ?? '?'}초 경과 (임계치 ${maxOrderbookAgeSec}초)`}>
+            <StatusBadge tone="warn" glyph="stale" mono={false} title={`호가 기준 시각 대비 ${staleness.ageSeconds ?? '?'}초 경과 (임계치 ${DEFAULT_MAX_ORDERBOOK_AGE_SECONDS}초)`}>
               호가 지연{staleness.ageSeconds !== null ? ` · ${staleness.ageSeconds}초` : ''}
             </StatusBadge>
           ) : null}
@@ -302,7 +287,7 @@ export function MarketOrderbookAndTradesPanel({
           ) : null}
           <div className="grid grid-cols-1 min-[960px]:grid-cols-2 divide-y min-[960px]:divide-y-0 min-[960px]:divide-x divide-[var(--border)]">
             <div className={narrowTab === 'orderbook' ? 'block min-w-0' : 'hidden min-[960px]:block min-w-0'}>
-              <OrderbookLadderSection orderbook={snapshot.orderbook} liquidityEstimate={snapshot.liquidity_estimate} riskGuard={riskGuard} levelDepth={levelDepth} />
+              <OrderbookLadderSection orderbook={snapshot.orderbook} levelDepth={levelDepth} />
             </div>
             <div className={narrowTab === 'trades' ? 'block min-w-0' : 'hidden min-[960px]:block min-w-0'}>
               <TradeTapeSection trades={snapshot.recent_trades} summary={snapshot.trade_summary} />

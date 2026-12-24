@@ -2,7 +2,8 @@
 //! gating, protection evidence refresh and the active-window stop.
 
 use super::account::validate_account_position_freshness;
-use super::decision::restore_checkpoint;
+use super::decision::{DecisionPass, restore_checkpoint};
+use super::orders::PendingOrders;
 use super::{
     ACCOUNT_FLOW_FENCE_REASON, ORDER_READBACK_FENCE_REASON, age_seconds, automation_mode_enabled,
     in_protective_scope, verify_venue_mode,
@@ -121,7 +122,32 @@ impl JobService {
                 );
             }
         }
+        self.sync_sleep_inhibitor().await;
         Ok(())
+    }
+
+    pub(super) async fn sync_sleep_inhibitor(&self) {
+        let should_inhibit = match self
+            .inner
+            .database
+            .call("has_active_live_sleep_guard_scope", |store| {
+                store.has_active_live_sleep_guard_scope()
+            })
+            .await
+        {
+            Ok(active) => active,
+            Err(error) => {
+                tracing::debug!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
+                    event = "live_sleep_guard_scope_check_failed",
+                    error = %error
+                );
+                return;
+            }
+        };
+        if let Ok(mut inhibitor) = self.inner.sleep_inhibitor.lock() {
+            let _ = inhibitor.set_active(should_inhibit);
+        }
     }
 
     #[expect(
@@ -158,11 +184,29 @@ impl JobService {
             AutomationProofRecheck::ExitsInFlight(_) => true,
             AutomationProofRecheck::Recovered(_) => return Ok(()),
         };
+        if record.view.state != AutomationSessionState::Running
+            && self
+                .release_unsendable_orders(&record.view.session_id)
+                .await?
+        {
+            *record = self
+                .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                .await?;
+        }
         let pending_orders = self.load_pending_orders(&record.view.session_id).await?;
-        let (has_unresolved, dispatched) =
-            self.process_pending_orders(record, &pending_orders).await?;
-        if dispatched || has_unresolved || exits_only {
-            return Ok(());
+        match self
+            .process_pending_orders(record, &pending_orders, exits_only)
+            .await?
+        {
+            PendingOrders::Held => return Ok(()),
+            PendingOrders::ExitWaiting(cause) => {
+                // The bars go on; nothing on them is decided, so the waiting
+                // exit stays the session's only order.
+                self.save_candles_while_exit_waits(record).await?;
+                return Err(cause);
+            }
+            PendingOrders::Clear if exits_only => return Ok(()),
+            PendingOrders::Clear => {}
         }
 
         let user_controlled_state = matches!(
@@ -228,7 +272,17 @@ impl JobService {
                 if account_flow && self.process_pending_intents(record).await? {
                     return Ok(());
                 }
-                self.process_next_decision_batch(record, true).await?;
+                if account_flow && self.evaluate_intrabar_realtime_protection(record).await? {
+                    let refreshed = self
+                        .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                        .await?;
+                    *record = refreshed;
+                    let _processed = self.process_pending_intents(record).await?;
+                    return Ok(());
+                }
+                let _ = self
+                    .process_next_decision_batch(record, DecisionPass::RestartReplay)
+                    .await?;
                 if account_flow {
                     let _processed = self.process_pending_intents(record).await?;
                 }
@@ -262,7 +316,9 @@ impl JobService {
                 }
             }
             if record.view.state == AutomationSessionState::NeedsReconciliation {
-                self.process_next_decision_batch(record, true).await?;
+                let _ = self
+                    .process_next_decision_batch(record, DecisionPass::RestartReplay)
+                    .await?;
                 let refreshed = self
                     .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
                     .await?;
@@ -334,14 +390,26 @@ impl JobService {
             return Ok(());
         }
         self.refresh_live_protection_evidence(record).await?;
-        self.process_next_decision_batch(record, false).await?;
-        // The atomic decision write is the durable source for recovery. Read it
-        // back before converting a BUY/SELL intent into a reservation.
-        if record.view.state == AutomationSessionState::Running {
+        if self.evaluate_intrabar_realtime_protection(record).await? {
             let refreshed = self
                 .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
                 .await?;
             *record = refreshed;
+            let _processed = self.process_pending_intents(record).await?;
+            return Ok(());
+        }
+        let did_mutate = self
+            .process_next_decision_batch(record, DecisionPass::Current)
+            .await?;
+        // The atomic decision write is the durable source for recovery. Read it
+        // back before converting a BUY/SELL intent into a reservation.
+        if record.view.state == AutomationSessionState::Running {
+            if did_mutate {
+                let refreshed = self
+                    .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                    .await?;
+                *record = refreshed;
+            }
             let _processed = self.process_pending_intents(record).await?;
         }
         self.stop_flat_session_past_window(record).await
@@ -360,7 +428,7 @@ impl JobService {
                 .view
                 .releasable_quantity
                 .is_none_or(|qty| qty.get().is_zero())
-            || !matches!(record.view.risk.hard_stop_loss_bps, Some(1..=10_000))
+            || !record.view.risk.has_position_protection()
             || !crate::jobs::realtime_runtime::live_private_readiness_is_open(
                 self,
                 record.view.mode,
@@ -513,32 +581,21 @@ impl JobService {
         let balance_fresh = record.view.account_risk.as_ref().is_some_and(|risk| {
             risk.balance.freshness == crate::contracts::AutomationFreshness::Fresh
         });
-        // A protective exit stranded once its session left the protective
-        // scope would block Resume; storage releases nothing still in scope.
-        let session_id = record.view.session_id.clone();
-        let released = self
-            .inner
-            .database
-            .call(
-                "automation_release_stranded_protective_exits",
-                move |store| {
-                    store.automation_release_stranded_protective_exits(
-                        &session_id,
-                        UtcTimestamp::now(),
-                    )
-                },
-            )
-            .await?;
-        if released > 0 {
-            *record = self
-                .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
-                .await?;
-        }
         let protective = in_protective_scope(&record.view);
         if protective && self.process_pending_intents(record).await? {
             return Ok(());
         }
-        self.process_next_decision_batch(record, false).await?;
+        if protective && self.evaluate_intrabar_realtime_protection(record).await? {
+            let refreshed = self
+                .load_runtime_record(&record.view.session_id, UtcTimestamp::now())
+                .await?;
+            *record = refreshed;
+            let _processed = self.process_pending_intents(record).await?;
+            return Ok(());
+        }
+        let _ = self
+            .process_next_decision_batch(record, DecisionPass::Current)
+            .await?;
         if protective {
             let _processed = self.process_pending_intents(record).await?;
         }

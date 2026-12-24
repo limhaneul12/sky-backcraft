@@ -6,8 +6,9 @@
 //! without passing through `f64`.
 
 use backcraft_contracts::{
-    LabError, MAX_INSTRUMENT_QUERY_MARKETS, MarketCautionFlags, MarketId, PriceKrw,
-    UpbitInstrumentRule, UpbitKrwMarketEntry,
+    AssetQuantity, LabError, MAX_INSTRUMENT_QUERY_MARKETS, MarketCautionFlags, MarketId, PriceKrw,
+    QuoteAmount, SignedAmount, UpbitInstrumentRule, UpbitKrwMarketEntry, UpbitTickerSnapshot,
+    UtcTimestamp, decimal_from_json_number,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -277,6 +278,119 @@ pub fn decode_orderbook_instruments(
     Ok(rules)
 }
 
+#[derive(Debug, Deserialize)]
+struct UpbitTickerWire {
+    market: String,
+    trade_price: StringOrNumber,
+    high_price: StringOrNumber,
+    low_price: StringOrNumber,
+    signed_change_rate: StringOrNumber,
+    acc_trade_price_24h: StringOrNumber,
+    acc_trade_volume_24h: StringOrNumber,
+}
+
+impl StringOrNumber {
+    fn into_decimal(self, field: &str) -> Result<rust_decimal::Decimal, LabError> {
+        match self {
+            Self::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return Err(LabError::ContractParse(format!(
+                        "ticker {field} must not be empty"
+                    )));
+                }
+                trimmed
+                    .parse::<rust_decimal::Decimal>()
+                    .map_err(|error| LabError::ContractParse(format!("ticker {field}: {error}")))
+            }
+            Self::Number(number) => decimal_from_json_number(&number)
+                .map_err(|error| LabError::ContractParse(format!("ticker {field}: {error}"))),
+        }
+    }
+}
+
+/// Decode Upbit `GET /v1/ticker?markets=...` into exact-Decimal snapshots.
+///
+/// Rejects malformed JSON, non-KRW markets, duplicate market entries,
+/// non-positive prices, `high_price < low_price`, or negative 24h turnover/volume.
+///
+/// # Errors
+/// [`LabError::ContractParse`] on any schema or economic invariant violation.
+pub fn decode_krw_tickers(
+    body: &[u8],
+    observed_at_utc: UtcTimestamp,
+) -> Result<Vec<UpbitTickerSnapshot>, LabError> {
+    let raw: Vec<UpbitTickerWire> = serde_json::from_slice(body)?;
+    let mut seen = BTreeSet::new();
+    let mut snapshots = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let market = MarketId::parse_upbit(&entry.market).map_err(|error| {
+            LabError::ContractParse(format!("ticker market {}: {error}", entry.market))
+        })?;
+        let code = market.code();
+        if !seen.insert(code.clone()) {
+            return Err(LabError::ContractParse(format!(
+                "duplicate ticker market in Upbit response: {code}"
+            )));
+        }
+        let trade_price_krw = PriceKrw::new(entry.trade_price.into_decimal("trade_price")?)
+            .map_err(|error| {
+                LabError::ContractParse(format!("ticker {code} trade_price: {error}"))
+            })?;
+        let high_price_krw =
+            PriceKrw::new(entry.high_price.into_decimal("high_price")?).map_err(|error| {
+                LabError::ContractParse(format!("ticker {code} high_price: {error}"))
+            })?;
+        let low_price_krw =
+            PriceKrw::new(entry.low_price.into_decimal("low_price")?).map_err(|error| {
+                LabError::ContractParse(format!("ticker {code} low_price: {error}"))
+            })?;
+        if high_price_krw.get() < low_price_krw.get() {
+            return Err(LabError::ContractParse(format!(
+                "ticker {code} has high_price {} < low_price {}",
+                high_price_krw.get(),
+                low_price_krw.get()
+            )));
+        }
+        let signed_change_rate = SignedAmount::new(
+            entry
+                .signed_change_rate
+                .into_decimal("signed_change_rate")?,
+        )
+        .map_err(|error| {
+            LabError::ContractParse(format!("ticker {code} signed_change_rate: {error}"))
+        })?;
+        let acc_trade_price_24h_krw = QuoteAmount::new(
+            entry
+                .acc_trade_price_24h
+                .into_decimal("acc_trade_price_24h")?,
+        )
+        .map_err(|error| {
+            LabError::ContractParse(format!("ticker {code} acc_trade_price_24h: {error}"))
+        })?;
+        let acc_trade_volume_24h = AssetQuantity::new(
+            entry
+                .acc_trade_volume_24h
+                .into_decimal("acc_trade_volume_24h")?,
+        )
+        .map_err(|error| {
+            LabError::ContractParse(format!("ticker {code} acc_trade_volume_24h: {error}"))
+        })?;
+        snapshots.push(UpbitTickerSnapshot {
+            market,
+            trade_price_krw,
+            high_price_krw,
+            low_price_krw,
+            signed_change_rate,
+            acc_trade_price_24h_krw,
+            acc_trade_volume_24h,
+            observed_at_utc,
+        });
+    }
+    snapshots.sort_by_key(|snapshot| snapshot.market.code());
+    Ok(snapshots)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +526,66 @@ mod tests {
         // Reject missing expected market.
         let partial = br#"[{"market": "KRW-SOL", "quote_currency": "KRW", "tick_size": "100"}]"#;
         assert!(decode_orderbook_instruments(partial, &[sol, pepe]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn decode_krw_tickers_parses_exact_decimals_and_fails_closed_on_invalid_bounds()
+    -> Result<(), LabError> {
+        let now = UtcTimestamp::parse_rfc3339("2026-10-01T00:00:00Z")?;
+        let raw = br#"[
+            {
+                "market": "KRW-ETH",
+                "trade_price": 4500000,
+                "high_price": 4600000,
+                "low_price": 4400000,
+                "signed_change_rate": -0.0125,
+                "acc_trade_price_24h": 150000000000.5,
+                "acc_trade_volume_24h": 33333.12345678
+            },
+            {
+                "market": "KRW-BTC",
+                "trade_price": "100000000",
+                "high_price": "105000000",
+                "low_price": "98000000",
+                "signed_change_rate": "0.035",
+                "acc_trade_price_24h": "500000000000",
+                "acc_trade_volume_24h": "5000"
+            }
+        ]"#;
+        let tickers = decode_krw_tickers(raw, now)?;
+        assert_eq!(tickers.len(), 2);
+        assert_eq!(tickers[0].market.code(), "KRW-BTC");
+        assert_eq!(tickers[0].trade_price_krw.get(), Decimal::from(100_000_000));
+        assert_eq!(tickers[1].market.code(), "KRW-ETH");
+        assert_eq!(
+            tickers[1].signed_change_rate.get(),
+            Decimal::from_str("-0.0125")?
+        );
+
+        // Inverted high < low fails closed.
+        let inverted = br#"[{
+            "market": "KRW-BTC",
+            "trade_price": 100,
+            "high_price": 90,
+            "low_price": 100,
+            "signed_change_rate": 0,
+            "acc_trade_price_24h": 1000,
+            "acc_trade_volume_24h": 10
+        }]"#;
+        assert!(decode_krw_tickers(inverted, now).is_err());
+
+        // Negative turnover fails closed.
+        let neg_turnover = br#"[{
+            "market": "KRW-BTC",
+            "trade_price": 100,
+            "high_price": 110,
+            "low_price": 90,
+            "signed_change_rate": 0,
+            "acc_trade_price_24h": -1,
+            "acc_trade_volume_24h": 10
+        }]"#;
+        assert!(decode_krw_tickers(neg_turnover, now).is_err());
         Ok(())
     }
 }

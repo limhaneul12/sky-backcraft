@@ -345,7 +345,6 @@ pub enum AutomationProtectionBlocker {
     EmergencyStop,
     AdmissionBlocked,
     LiveSendDisabled,
-    OrderLimit,
     OrderBounds,
     OrderRulesUnknown,
     AdmissionUnknown,

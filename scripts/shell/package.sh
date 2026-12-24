@@ -51,7 +51,6 @@ verify_build_volume
   else
     "$BUN_BIN" install --frozen-lockfile
   fi
-  "$BUN_BIN" run sync-schemas
   "$BUN_BIN" run build
 )
 # Bind Keychain delivery to the exact helper packaged with this host.
@@ -114,24 +113,14 @@ verify_bundle "$STAGING_DIRECTORY/unpacked/Sky Backcraft.app"
 python3 "$REPOSITORY_ROOT/scripts/python/verify_helper.py" \
   --binary "$STAGING_DIRECTORY/unpacked/Sky Backcraft.app/Contents/MacOS/backcraft" \
   --expected-binary "$TARGET_DIRECTORY/release/backcraft"
-# Validate both deliverables before replacing either preceding output. The app
+# Validate the staged app before replacing the preceding output. The app
 # archive is temporary verification material, not a retained dist artifact.
-MCP_URL=$(python3 - "$REPOSITORY_ROOT/plugin-marketplace/plugins/sky-backcraft/mcp.json" <<'PY'
-import json
-import sys
-with open(sys.argv[1]) as source:
-    print(json.load(source)["mcpServers"]["sky-backcraft"]["url"])
-PY
-)
-PLUGIN_PATH="$STAGING_DIRECTORY/SkyBackcraft-plugin-marketplace.zip"
-python3 "$REPOSITORY_ROOT/scripts/python/package-plugin.py" --mcp-url "$MCP_URL" --output "$PLUGIN_PATH"
 python3 "$REPOSITORY_ROOT/scripts/python/dist_outputs.py" "$OUTPUT_DIRECTORY" \
-  --app "$STAGING_PATH" --plugin "$PLUGIN_PATH"
+  --app "$STAGING_PATH"
 # FileProvider can asynchronously retag the locally generated app copy.
 if xattr -p com.apple.quarantine "$APP_PATH" >/dev/null 2>&1; then
   xattr -dr com.apple.quarantine "$APP_PATH"
 fi
 
 echo "app: $APP_PATH"
-echo "plugin: $OUTPUT_DIRECTORY/SkyBackcraft-plugin-marketplace.zip"
-shasum -a 256 "$OUTPUT_DIRECTORY/SkyBackcraft-plugin-marketplace.zip"
+shasum -a 256 "$APP_PATH/Contents/MacOS/backcraft"

@@ -358,7 +358,7 @@ fn decisions_page(
             .count(),
     )?;
     let total_count = len_u64(matched.len())?;
-    let offset = page_request.start()?;
+    let offset = page_request.start();
     let start = usize::try_from(offset).map_err(|_| {
         LabError::InvalidConfig("decision page offset exceeds platform range".into())
     })?;

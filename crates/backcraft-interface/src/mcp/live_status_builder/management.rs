@@ -84,7 +84,7 @@ impl Remedy {
                 "그 세션을 먼저 종료한 뒤, 그 세션의 보유 기록을 해제해야 합니다. 해제는 아무것도 팔지 않고, 되돌릴 수 없습니다",
             ),
             RemedyKind::ServerSetting => Some(
-                "이 값은 서버 시작 설정(--live-order-control)이고 서버를 다시 시작해야 바뀝니다. 패키지 앱은 OAuth 인증이며 시스템 · 저장소의 \"Trading MCP 노출\"이 켜져 있을 때만 이 설정으로 서버를 시작합니다",
+                "이 값은 서버 시작 설정(--live-order-control)이고 서버를 다시 시작해야 바뀝니다. 패키지 앱은 Upbit API 키가 연결되어 있을 때 이 설정으로 서버를 시작합니다",
             ),
             RemedyKind::NewSession => Some(
                 "중지하십시오. 이 세션이 산 코인이 남아 있으면 먼저 업비트에서 팔거나 데스크톱에서 포지션 기록을 해제한 뒤 새 세션을 시작하십시오. 새 세션은 기존 포지션을 이어받지 않습니다. 시작은 그 계좌·마켓에 실행 중·일시정지·대조 필요 세션이 없고, 코인을 보유한 종료된 세션도 없을 때만 받아들여집니다",
@@ -192,7 +192,7 @@ const NOT_RESUMABLE_RECOVERY: &[&str] = &[
     "PROVIDER_ABSENCE_CONFIRMATION_TIMEOUT",
 ];
 
-const RESTART_CONDITIONS: &str = "거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며, 잔고·시세가 최신이고 미확정 주문이 없고 손실 기준이 검증되어야 합니다";
+const RESTART_CONDITIONS: &str = "거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며, 잔고·시세가 최신이고 미확정 주문과 자금 흐름 불일치가 없어야 합니다";
 
 pub(super) fn recovery_head(code: &str) -> &str {
     code.split(':').next().unwrap_or(code)
@@ -238,26 +238,24 @@ pub(super) fn recovery_remedy(
         return Remedy::new(RemedyKind::NewSession, "이 세션은 재개할 수 없습니다");
     }
     match head {
-        "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK" => {
-            if matches!(
-                state,
-                Some(AutomationSessionState::Paused | AutomationSessionState::Stopped)
-            ) {
-                Remedy::new(
-                    RemedyKind::ResumeSession,
-                    format!(
-                        "재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 복구 사유가 풀리려면 {RESTART_CONDITIONS}. 사유가 풀려도 일시정지였던 세션은 일시정지로 남습니다"
-                    ),
-                )
-            } else {
-                Remedy::new(
-                    RemedyKind::ResumeTradingControl,
-                    format!(
-                        "재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 서버가 세션을 RUNNING으로 되돌리려면 {RESTART_CONDITIONS}"
-                    ),
-                )
+        "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK" => match state {
+            // STOPPED is terminal: storage accepts a resume only from PAUSED.
+            Some(AutomationSessionState::Stopped) => {
+                Remedy::new(RemedyKind::NewSession, "이 세션은 재개할 수 없습니다")
             }
-        }
+            Some(AutomationSessionState::Paused) => Remedy::new(
+                RemedyKind::ResumeSession,
+                format!(
+                    "재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 복구 사유가 풀리려면 {RESTART_CONDITIONS}. 사유가 풀려도 일시정지였던 세션은 일시정지로 남습니다"
+                ),
+            ),
+            _ => Remedy::new(
+                RemedyKind::ResumeTradingControl,
+                format!(
+                    "재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 서버가 세션을 RUNNING으로 되돌리려면 {RESTART_CONDITIONS}"
+                ),
+            ),
+        },
         "ORDER_READBACK_REQUIRED" => Remedy::new(
             RemedyKind::WaitServer,
             "주문 대조가 끝나면 서버가 풀어 줍니다. 계좌의 모든 주문이 종료되고, 거래 제어가 실행 중이며, 잔고·시세가 최신이어야 합니다",
@@ -343,8 +341,6 @@ pub(super) enum ReasonCode {
     LiveGrantInactive,
     ExitOrdersBlocked,
     UnresolvedOrder,
-    OpenOrderLimit,
-    IntervalOrderLimit,
     BalanceNotFresh,
     FeedNotFresh,
     AdmissionUnrecognised,
@@ -371,8 +367,6 @@ impl ReasonCode {
             Self::LiveGrantInactive => "LIVE_GRANT_INACTIVE",
             Self::ExitOrdersBlocked => "EXIT_ORDERS_BLOCKED",
             Self::UnresolvedOrder => "UNRESOLVED_ORDER",
-            Self::OpenOrderLimit => "OPEN_ORDER_LIMIT",
-            Self::IntervalOrderLimit => "INTERVAL_ORDER_LIMIT",
             Self::BalanceNotFresh => "BALANCE_NOT_FRESH",
             Self::FeedNotFresh => "FEED_NOT_FRESH",
             Self::AdmissionUnrecognised => "ADMISSION_UNRECOGNISED",
@@ -400,6 +394,8 @@ pub(super) struct PositionManagement {
     pub(super) reasons: Vec<Reason>,
     pub(super) stop_loss: StopLoss,
     pub(super) max_feed_age_seconds: i64,
+    pub(super) last_finalized_age_seconds: Option<i64>,
+    pub(super) last_finalized_candle_at: Option<UtcTimestamp>,
     pub(super) recovery_reason: Option<String>,
     pub(super) session_state: AutomationSessionState,
     /// `capabilities.can_resume`; `None` when the projection is absent.
@@ -408,6 +404,94 @@ pub(super) struct PositionManagement {
     /// A held position outside RUNNING whose hard stop the server still sends
     /// (`protective_exit.rs`): see [`protective_stop_active`].
     pub(super) protective_stop: bool,
+}
+
+impl PositionManagement {
+    pub(super) fn to_dto(&self) -> super::super::PositionManagementDto {
+        super::super::PositionManagementDto {
+            status: match self.status {
+                ManagementStatus::Managed => super::super::PositionManagementStatusDto::Managed,
+                ManagementStatus::Unmanaged => super::super::PositionManagementStatusDto::Unmanaged,
+                ManagementStatus::AtRisk => super::super::PositionManagementStatusDto::AtRisk,
+                ManagementStatus::Flat => super::super::PositionManagementStatusDto::Flat,
+            },
+            position: holding_to_dto(self.position),
+            reasons: self
+                .reasons
+                .iter()
+                .map(|reason| super::super::PositionManagementReasonDto {
+                    code: reason.code.as_str().to_owned(),
+                    severity: match reason.severity {
+                        Severity::Unmanaged => super::super::PositionReasonSeverityDto::Unmanaged,
+                        Severity::AtRisk => super::super::PositionReasonSeverityDto::AtRisk,
+                    },
+                    detail: reason.detail.clone(),
+                })
+                .collect(),
+            stop_loss: match self.stop_loss {
+                StopLoss::Armed => super::super::StopLossStateDto::Armed,
+                StopLoss::None => super::super::StopLossStateDto::None,
+                StopLoss::Inactive => super::super::StopLossStateDto::Inactive,
+                StopLoss::Unknown => super::super::StopLossStateDto::Unknown,
+            },
+            protective_stop: self.protective_stop,
+            max_feed_age_seconds: self.max_feed_age_seconds,
+            last_finalized_age_seconds: self.last_finalized_age_seconds,
+            last_finalized_candle_at: self.last_finalized_candle_at,
+            recovery_reason: self.recovery_reason.clone(),
+            session_state: self.session_state,
+            can_resume: self.can_resume,
+            order_control_available: self.order_control_available,
+        }
+    }
+}
+
+const fn holding_to_dto(holding: Holding) -> super::super::PositionHoldingDto {
+    match holding {
+        Holding::Held => super::super::PositionHoldingDto::Held,
+        Holding::None => super::super::PositionHoldingDto::None,
+        Holding::Unknown => super::super::PositionHoldingDto::Unknown,
+    }
+}
+
+pub(super) fn position_holding_dto(
+    session: &AutomationSessionView,
+) -> super::super::PositionHoldingDto {
+    holding_to_dto(position_holding(session))
+}
+
+pub(super) fn hard_stop_runs_dto(
+    state: AutomationSessionState,
+    recovery_reason: Option<&str>,
+) -> super::super::HardStopRunsDto {
+    let head = recovery_reason.map(recovery_head);
+    if matches!(
+        head,
+        Some("ORDER_READBACK_REQUIRED" | "PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK")
+    ) {
+        return super::super::HardStopRunsDto::DoesNotRun;
+    }
+    if head == Some("LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION") {
+        return if matches!(
+            state,
+            AutomationSessionState::Running
+                | AutomationSessionState::Paused
+                | AutomationSessionState::NeedsReconciliation
+        ) {
+            super::super::HardStopRunsDto::Runs
+        } else {
+            super::super::HardStopRunsDto::Unknown
+        };
+    }
+    if matches!(
+        state,
+        AutomationSessionState::Running | AutomationSessionState::Paused
+    ) && head.is_none()
+    {
+        super::super::HardStopRunsDto::Runs
+    } else {
+        super::super::HardStopRunsDto::Unknown
+    }
 }
 
 /// The shared control reads; `None` means the control did not say, never off.
@@ -763,20 +847,16 @@ pub(super) fn derive_position_management(input: &ManagementInputs<'_>) -> Positi
             "UNRESOLVED_VENUE_ORDER_READBACK_REQUIRED" => {
                 reasons.add(ReasonCode::UnresolvedOrder, Severity::Unmanaged, None);
             }
-            "OPEN_ORDER_LIMIT_REACHED" => {
-                reasons.add(ReasonCode::OpenOrderLimit, Severity::Unmanaged, None);
-            }
-            "INTERVAL_ORDER_LIMIT_REACHED" => {
-                reasons.add(ReasonCode::IntervalOrderLimit, Severity::AtRisk, None);
-            }
-            // These only block new risk: the exposure cap is waived for exits, and capital
-            // checks run only for an order that is not risk-reducing
-            // (`validate_shared_order_risk`) and the pre-send claim check only for a buy, so
-            // neither refuses an exit or the hard stop.
+            // These only block new risk: the exposure cap, open-order count, and per-interval
+            // order limit are waived for exits, and capital checks run only for an order that is
+            // not risk-reducing (`validate_shared_order_risk`) and the pre-send claim check only
+            // for a buy, so none refuses an exit or the hard stop.
             "ASSET_EXPOSURE_UNKNOWN"
             | "CAPITAL_ALLOCATION_REQUIRED"
             | "LIVE_ENTRY_EXIT_GUARANTEE_MISSING"
             | "CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK"
+            | "OPEN_ORDER_LIMIT_REACHED"
+            | "INTERVAL_ORDER_LIMIT_REACHED"
             | "STRATEGY_LOSS_LIMIT_REACHED" => {}
             _ if code.starts_with("BALANCE_SNAPSHOT_NOT_FRESH") => {
                 balance_levels.extend(Level::from_code_suffix(code));
@@ -836,33 +916,6 @@ pub(super) fn derive_position_management(input: &ManagementInputs<'_>) -> Positi
         );
     }
 
-    // Order-loop guards apply to exits too (`validate_shared_order_risk`: `>=`).
-    if let Some(value) = risk {
-        let open = value.risk.open_order_count;
-        let open_limit = value.risk.open_order_limit;
-        if open >= open_limit {
-            reasons.add(
-                ReasonCode::OpenOrderLimit,
-                Severity::Unmanaged,
-                Some(format!("{open}/{open_limit}")),
-            );
-        }
-        let limit = value.risk.orders_per_interval_limit;
-        match value.risk.orders_in_interval {
-            None => reasons.add(
-                ReasonCode::IntervalOrderLimit,
-                Severity::AtRisk,
-                Some("unknown".to_owned()),
-            ),
-            Some(used) if used >= limit => reasons.add(
-                ReasonCode::IntervalOrderLimit,
-                Severity::AtRisk,
-                Some(format!("{used}/{limit}")),
-            ),
-            Some(_) => {}
-        }
-    }
-
     if running {
         match age_seconds {
             None => reasons.add(ReasonCode::NoFinalizedCandle, Severity::AtRisk, None),
@@ -917,6 +970,8 @@ pub(super) fn derive_position_management(input: &ManagementInputs<'_>) -> Positi
         reasons: final_reasons,
         stop_loss,
         max_feed_age_seconds: tolerance,
+        last_finalized_age_seconds: age_seconds,
+        last_finalized_candle_at: session.last_finalized_candle_at,
         recovery_reason,
         session_state: session.state,
         can_resume: risk.map(|value| value.capabilities.can_resume),
@@ -1000,22 +1055,7 @@ impl PositionManagement {
                 |codes| format!("청산 주문도 승인되지 않습니다 ({codes})"),
             ),
             ReasonCode::UnresolvedOrder => {
-                "계좌에 확정되지 않은 주문이 있어 새 주문(청산 포함)이 승인되지 않습니다".to_owned()
-            }
-            ReasonCode::OpenOrderLimit => format!(
-                "미체결 주문 한도에 도달해 청산 주문도 승인되지 않습니다{}",
-                detail.map(|text| format!(" ({text})")).unwrap_or_default()
-            ),
-            ReasonCode::IntervalOrderLimit => {
-                if detail == Some("unknown") {
-                    "이번 봉의 주문 횟수를 확인하지 못해 청산이 승인되지 않을 수 있습니다"
-                        .to_owned()
-                } else {
-                    format!(
-                        "이번 봉의 주문 횟수 한도에 도달해 청산이 이번 봉에는 승인되지 않습니다{}",
-                        detail.map(|text| format!(" ({text})")).unwrap_or_default()
-                    )
-                }
+                "계좌에 확정되지 않은 주문이 있어, 확정될 때까지 새 매수는 승인되지 않고 청산 주문은 나가지 않습니다".to_owned()
             }
             ReasonCode::BalanceNotFresh => format!(
                 "잔고 확인이 최신이 아닙니다 ({}). 최신이 아니면 청산 주문이 승인되지 않습니다",

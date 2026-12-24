@@ -1,5 +1,7 @@
 //! Reserved-order send claim, submit, identifier readback and reconciliation.
 
+use super::admission::account_read_predates_booking;
+use super::decision::{DecisionPass, reservation_outlived_feed};
 use super::{
     AUTOMATION_LIVE_DISABLED_REASON, automation_mode_enabled, bounded_reason, client_error,
     is_terminal_order_state, read_and_reconcile_clock, verify_venue_mode,
@@ -7,22 +9,36 @@ use super::{
 use crate::contracts::venue::{VenueClientError, VenueOrderChance, VenueOrderDetail};
 use crate::contracts::{
     AutomationOrderIdentifier, AutomationOrderState, AutomationSessionMode, AutomationSessionState,
-    LabError, UtcTimestamp,
+    AutomationSide, LabError, UtcTimestamp,
 };
 use crate::jobs::JobService;
 use backcraft_engine::automation::{
-    AutomationOrderDispatch, AutomationPendingOrder, AutomationRuntimeRecord,
+    AutomationOrderDispatch, AutomationPendingOrder, AutomationRuntimeRecord, VenueAdapter,
     validate_submit_ack_identity,
 };
+use backcraft_storage::storage::{ACCOUNT_ORDER_UNRESOLVED_REASON, ClaimedOrderRejection};
 use backcraft_upbit::upbit::client::UpbitOrderDetail;
 use rust_decimal::Decimal;
 
+/// What the session's stored orders leave to do in this pass.
+pub(super) enum PendingOrders {
+    /// No order holds the session.
+    Clear,
+    /// An order was sent in this pass or is still open at the venue.
+    Held,
+    /// A reserved exit could not be sent yet, for this cause, and waits.
+    ExitWaiting(LabError),
+}
+
 impl JobService {
+    /// `exits_only`: the session goes into recovery once its reserved exits
+    /// are out, so it saves no candle while one waits.
     pub(super) async fn process_pending_orders(
         &self,
-        record: &AutomationRuntimeRecord,
+        record: &mut AutomationRuntimeRecord,
         orders: &[AutomationPendingOrder],
-    ) -> Result<(bool, bool), LabError> {
+        exits_only: bool,
+    ) -> Result<PendingOrders, LabError> {
         let mut unresolved = false;
         for order in orders {
             if order.session_id != record.view.session_id
@@ -56,24 +72,156 @@ impl JobService {
                 }
             }
         }
-        // In the protective scope (account-flow fence, LIVE pause) a reserved
-        // protective exit is still sent; the send claim refuses, and so
-        // releases, every other order there.
-        if unresolved
-            || !(record.view.state == AutomationSessionState::Running
-                || super::in_protective_scope(&record.view))
-        {
-            return Ok((unresolved, false));
+        if unresolved {
+            return Ok(PendingOrders::Held);
         }
-        if let Some(order) = orders
+        // In the protective scope (account-flow fence, LIVE pause) a reserved
+        // protective exit is still sent. No other session that is not RUNNING
+        // has a reserved order left (`release_unsendable_orders`).
+        if !(record.view.state == AutomationSessionState::Running
+            || super::in_protective_scope(&record.view))
+        {
+            return Ok(PendingOrders::Clear);
+        }
+        let Some(order) = orders
             .iter()
             .find(|order| order.state == AutomationOrderState::Reserved)
-        {
-            self.dispatch_reserved_order(order, record.view.mode)
-                .await?;
-            return Ok((false, true));
+        else {
+            return Ok(PendingOrders::Clear);
+        };
+        let side = order.request.side;
+        let identifier = &order.request.client_identifier;
+        // Judged before anything that can keep the order RESERVED. A waiting
+        // exit lets the session go on saving candles, so its cursor is behind
+        // only while the process or the feed was down: read what is due before
+        // calling the feed stale. A waiting entry saves none and is released.
+        if reservation_outlived_feed(record, side, UtcTimestamp::now()) {
+            if side == AutomationSide::Ask && !exits_only {
+                let cursor = record.view.last_finalized_candle_at;
+                self.save_candles_while_exit_waits(record).await?;
+                if record.view.last_finalized_candle_at > cursor
+                    && reservation_outlived_feed(record, side, UtcTimestamp::now())
+                {
+                    // More than one batch behind: the next pass reads on.
+                    return Ok(PendingOrders::Held);
+                }
+            }
+            if reservation_outlived_feed(record, side, UtcTimestamp::now()) {
+                // Refused as the send claim would refuse it.
+                let refusal =
+                    LabError::BlockedEvidence("finalized feed became stale before send".into());
+                self.reject_reserved_order(identifier, &refusal.to_string(), UtcTimestamp::now())
+                    .await?;
+                if side == AutomationSide::Ask {
+                    tracing::warn!(
+                        target: crate::log_target::AUTOMATION_SERVICE,
+                        event = "automation_reserved_exit_released_unsent",
+                        session_id = %record.view.session_id,
+                        client_identifier = %identifier,
+                        reason = %refusal
+                    );
+                }
+                return Err(refusal);
+            }
         }
-        Ok((false, false))
+        let sent = match self.refresh_waiting_exit_balance(record, side).await {
+            Ok(()) => self.dispatch_reserved_order(order, record.view.mode).await,
+            Err(error) => Err(error),
+        };
+        match sent {
+            Ok(()) => Ok(PendingOrders::Held),
+            Err(error @ LabError::Cancelled(_)) => Err(error),
+            Err(error) if side == AutomationSide::Ask && !exits_only => {
+                let waiting = self
+                    .read_order_view(identifier)
+                    .await?
+                    .is_some_and(|view| view.state == AutomationOrderState::Reserved);
+                if waiting {
+                    Ok(PendingOrders::ExitWaiting(error))
+                } else {
+                    Err(error)
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Save the due candles of a session whose reserved exit is unsent. A
+    /// failure only leaves the candles for the next pass: it must not hide
+    /// why the exit waits.
+    pub(super) async fn save_candles_while_exit_waits(
+        &self,
+        record: &mut AutomationRuntimeRecord,
+    ) -> Result<(), LabError> {
+        match self
+            .process_next_decision_batch(record, DecisionPass::ExitWaiting)
+            .await
+        {
+            Err(error) if !matches!(error, LabError::Cancelled(_)) => {
+                tracing::warn!(
+                    target: crate::log_target::AUTOMATION_SERVICE,
+                    event = "automation_candles_not_saved_while_exit_waits",
+                    session_id = %record.view.session_id,
+                    error = %error
+                );
+                Ok(())
+            }
+            result => result.map(|_| ()),
+        }
+    }
+
+    /// The send claim rejects an exit over a stale balance read, and an exit
+    /// that waited may have outlived the one it was admitted on: take a fresh
+    /// read first. A failed read keeps the exit waiting.
+    async fn refresh_waiting_exit_balance(
+        &self,
+        record: &AutomationRuntimeRecord,
+        side: AutomationSide,
+    ) -> Result<(), LabError> {
+        let mode = record.view.mode;
+        if side != AutomationSide::Ask
+            || !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, mode)
+            || record.view.account_risk.as_ref().is_some_and(|risk| {
+                risk.balance.freshness == crate::contracts::AutomationFreshness::Fresh
+            })
+        {
+            return Ok(());
+        }
+        match self.refresh_account(mode, &record.account_identity).await {
+            // The divergent read is recorded and has fenced the session: the
+            // send claim decides what may still go out.
+            Err(LabError::BlockedEvidence(reason))
+                if reason.starts_with("LIVE_ACCOUNT_FLOW_UNRECONCILED") =>
+            {
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    /// Reject the reserved orders a session that is not RUNNING cannot send.
+    /// Returns whether any record changed.
+    pub(super) async fn release_unsendable_orders(
+        &self,
+        session_id: &crate::contracts::AutomationSessionId,
+    ) -> Result<bool, LabError> {
+        let id = session_id.clone();
+        let released = self
+            .inner
+            .database
+            .call("automation_release_unsendable_orders", move |store| {
+                store.automation_release_unsendable_orders(&id, UtcTimestamp::now())
+            })
+            .await?;
+        if released > 0 {
+            tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_reserved_orders_released_under_fence",
+                session_id = %session_id,
+                released
+            );
+        }
+        Ok(released > 0)
     }
 
     pub(super) async fn dispatch_reserved_order(
@@ -134,6 +282,9 @@ impl JobService {
                 "reserved order is scoped to a different venue account".into(),
             ));
         }
+        // Only the cycle that admitted (and so just guarded) the order hands
+        // over its chance; without one the reservation is a carried-over one.
+        let carried_over = cached_chance.is_none();
         let chance = match cached_chance {
             Some(chance) => chance,
             None => venue
@@ -147,6 +298,22 @@ impl JobService {
             &chance,
             mode,
         )?;
+        // Released rather than kept for a retry, as at the send claim: a kept
+        // reservation holds cash and the session's next decisions, its hard
+        // stop included. Exits are never held back by these guards.
+        if carried_over
+            && mode == AutomationSessionMode::Live
+            && order.request.side == AutomationSide::Bid
+            && let Err(reason) = Box::pin(self.recheck_reserved_live_entry(order)).await
+        {
+            self.reject_reserved_order(
+                &order.request.client_identifier,
+                &reason,
+                UtcTimestamp::now(),
+            )
+            .await?;
+            return Err(LabError::BlockedEvidence(reason));
+        }
         let identifier = order.request.client_identifier.clone();
         let now = UtcTimestamp::now();
         let risk_guard = self.inner.risk_guard.clone();
@@ -201,11 +368,34 @@ impl JobService {
                         &error,
                         LabError::BlockedEvidence(reason)
                             if reason == "PRIVATE_ACCOUNT_RECOVERY_REQUIRED"
+                                || (reason == ACCOUNT_ORDER_UNRESOLVED_REASON
+                                    && order.request.side == AutomationSide::Ask)
                     ) {
                         // A transient private recovery fence is not evidence
-                        // that the intent is invalid. Keep the unclaimed
-                        // reservation durable for the next ready coordinator
-                        // pass; there has been no provider effect.
+                        // that the intent is invalid, and neither is another
+                        // order's unknown outcome: an exit waits for it, an
+                        // entry does not. Keep the unclaimed reservation for
+                        // the next coordinator pass; there has been no
+                        // provider effect.
+                        return Err(error);
+                    }
+                    if order.request.side == AutomationSide::Ask
+                        && account_read_predates_booking(&error)
+                    {
+                        // An exit waits for a newer read, too. The read that
+                        // followed the booking was not recorded if it fell into
+                        // the same second, and the old one still counts as
+                        // fresh: ask again here for the next pass.
+                        if let Err(read_error) =
+                            self.refresh_account(mode, &order.account_identity).await
+                        {
+                            tracing::warn!(
+                                target: crate::log_target::AUTOMATION_SERVICE,
+                                event = "automation_waiting_exit_account_read_failed",
+                                client_identifier = %order.request.client_identifier,
+                                error = %read_error
+                            );
+                        }
                         return Err(error);
                     }
                     // The exact readback proves no send claim committed. A
@@ -280,25 +470,37 @@ impl JobService {
         dispatch: AutomationOrderDispatch,
         send_generation: Option<u64>,
     ) -> Result<(), LabError> {
+        let identifier = &dispatch.request.client_identifier;
+        // Nothing below leaves this process before `submit_order`: every
+        // refusal up to there closes the claim, which would otherwise hold
+        // the whole account for an order the venue never saw.
         if !automation_mode_enabled(mode, self.live_execution_policy()) {
-            return Err(LabError::BlockedEvidence(
-                AUTOMATION_LIVE_DISABLED_REASON.into(),
-            ));
+            return self
+                .reject_claimed_order(identifier, ClaimedOrderRejection::LiveTradingDisabled)
+                .await;
         }
         let venue = self.automation_venue(mode);
-        verify_venue_mode(venue, mode)?;
-        if venue.account_identity() != order.account_identity {
-            return Err(LabError::Conflict(
-                "claimed order is scoped to a different venue account".into(),
-            ));
+        let scope = verify_venue_mode(venue, mode).and_then(|()| {
+            if venue.account_identity() == order.account_identity {
+                Ok(())
+            } else {
+                Err(LabError::Conflict(
+                    "claimed order is scoped to a different venue account".into(),
+                ))
+            }
+        });
+        if let Err(error) = scope {
+            self.reject_claimed_order(identifier, ClaimedOrderRejection::VenueAccountScopeMismatch)
+                .await?;
+            return Err(error);
         }
         if !crate::jobs::realtime_runtime::live_private_readiness_is_open(self, mode) {
-            self.reject_claimed_order_before_send(
-                &dispatch.request.client_identifier,
-                "PRIVATE_ACCOUNT_RECOVERY_REQUIRED",
-            )
-            .await?;
-            return Ok(());
+            return self
+                .reject_claimed_order(
+                    identifier,
+                    ClaimedOrderRejection::PrivateAccountRecoveryRequired,
+                )
+                .await;
         }
         let effect_authorization = if mode == AutomationSessionMode::Mock {
             self.inner.risk_guard.with_mock_order_admission(|| Ok(()))
@@ -306,23 +508,21 @@ impl JobService {
             self.inner.risk_guard.authorize_order_effect()
         };
         if let Err(error) = effect_authorization {
-            self.record_admission_deferral(
-                &order.session_id,
-                crate::contracts::AdmissionDeferredTarget::ClaimedOrder(
-                    order.request.client_identifier.clone(),
-                ),
-                crate::contracts::AdmissionDeferredReason::EffectAuthorizationBlocked,
-                Some(error.to_string().chars().take(512).collect()),
-            )
-            .await?;
             tracing::warn!(
                 target: crate::log_target::AUTOMATION_SERVICE,
                 event = "automation_order_effect_blocked_after_claim",
-                client_identifier = %dispatch.request.client_identifier,
+                client_identifier = %identifier,
                 error = %error,
-                disposition = "KEEP_SUBMITTED_UNKNOWN_AND_READ_BACK_IDENTIFIER_ONLY"
+                disposition = "REJECT_UNSENT_CLAIM"
             );
-            return Ok(());
+            let paused = matches!(&error, LabError::BlockedEvidence(reason)
+                if reason == "TRADING_PAUSE_BLOCKS_ORDER_CLAIM");
+            let rejection = if paused {
+                ClaimedOrderRejection::TradingPause
+            } else {
+                ClaimedOrderRejection::EmergencyStop
+            };
+            return self.reject_claimed_order(identifier, rejection).await;
         }
         match venue
             .submit_order(&dispatch.request, dispatch.decision_mark, send_generation)
@@ -339,27 +539,25 @@ impl JobService {
                         error = %error,
                         disposition = "DISCARD_ACK_AND_READ_BACK_EXACT_DURABLE_IDENTIFIER"
                     );
+                } else {
+                    self.record_submit_acknowledgement(identifier, acknowledgement.uuid)
+                        .await;
                 }
                 // POST responses can omit trade details or nullable market-buy
                 // fields. Only the exact identifier GET is complete enough to
                 // reconcile; the durable claim remains UNKNOWN until then.
                 self.readback_pending_order(order, mode).await.map(|_| ())
             }
-            Err(VenueClientError::LiveOrderControlDenied) => {
-                self.reject_claimed_order_before_send(
-                    &dispatch.request.client_identifier,
-                    "LIVE_ORDER_SENDING_DISABLED",
-                )
-                .await
-            }
-            Err(VenueClientError::PrivateAccountNotReady) => {
-                self.reject_claimed_order_before_send(
-                    &dispatch.request.client_identifier,
-                    "PRIVATE_ACCOUNT_RECOVERY_REQUIRED",
-                )
-                .await
-            }
             Err(error) => {
+                if let Some(rejection) = submit_refusal(&error) {
+                    tracing::warn!(
+                        target: crate::log_target::AUTOMATION_SERVICE,
+                        event = "automation_submit_refused",
+                        client_identifier = %identifier,
+                        reason = %rejection.reason()
+                    );
+                    return self.reject_claimed_order(identifier, rejection).await;
+                }
                 tracing::warn!(
                     target: crate::log_target::AUTOMATION_SERVICE,
                     event = "automation_submit_reply_unknown",
@@ -376,28 +574,45 @@ impl JobService {
         }
     }
 
-    async fn reject_claimed_order_before_send(
+    /// Keep the acknowledged venue UUID. A failure is only logged: the order is
+    /// at the venue either way and is read back next.
+    async fn record_submit_acknowledgement(
         &self,
         identifier: &AutomationOrderIdentifier,
-        reason: &str,
+        venue_uuid: String,
+    ) {
+        let acknowledged = identifier.clone();
+        let recorded = self
+            .inner
+            .database
+            .call("automation_record_venue_order_uuid", move |store| {
+                store.automation_record_venue_order_uuid(&acknowledged, &venue_uuid)
+            })
+            .await;
+        if let Err(error) = recorded {
+            tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_submit_ack_not_recorded",
+                client_identifier = %identifier,
+                error = %error
+            );
+        }
+    }
+
+    async fn reject_claimed_order(
+        &self,
+        identifier: &AutomationOrderIdentifier,
+        rejection: ClaimedOrderRejection,
     ) -> Result<(), LabError> {
         let readback_identifier = identifier.clone();
         let identifier = identifier.clone();
-        let reason = bounded_reason(reason);
         let now = UtcTimestamp::now();
         match self
             .inner
             .database
-            .call(
-                "automation_reject_claimed_order_before_send",
-                move |store| {
-                    store.automation_reject_claimed_order_before_send_with_reason(
-                        &identifier,
-                        now,
-                        &reason,
-                    )
-                },
-            )
+            .call("automation_reject_claimed_order", move |store| {
+                store.automation_reject_claimed_order(&identifier, now, &rejection)
+            })
             .await
         {
             Err(error @ LabError::OutcomeUnknown(_)) => {
@@ -412,6 +627,43 @@ impl JobService {
             }
             result => result,
         }
+    }
+
+    /// Look one of our orders up at the venue by its identifier and, when the
+    /// venue knows none, by the venue UUID on record. The outer error is
+    /// local, the inner one the venue's.
+    pub(super) async fn look_up_order(
+        &self,
+        venue: &dyn VenueAdapter,
+        identifier: &AutomationOrderIdentifier,
+    ) -> Result<Result<Option<VenueOrderDetail>, VenueClientError>, LabError> {
+        let by_identifier = venue.order_by_identifier(identifier).await;
+        if !matches!(by_identifier, Ok(None)) {
+            return Ok(by_identifier);
+        }
+        let Some(uuid) = self
+            .read_order_view(identifier)
+            .await?
+            .and_then(|view| view.venue_order_uuid)
+        else {
+            return Ok(Ok(None));
+        };
+        let mut detail = match venue.order_by_uuid(&uuid).await {
+            Ok(Some(detail)) => detail,
+            missing => return Ok(missing),
+        };
+        if detail.uuid != uuid
+            || detail
+                .identifier
+                .as_deref()
+                .is_some_and(|other| other != identifier.as_str())
+        {
+            return Ok(Err(VenueClientError::InvalidParams(
+                "exchange lookup by UUID returned a different order".into(),
+            )));
+        }
+        detail.identifier = Some(identifier.as_str().to_owned());
+        Ok(Ok(Some(detail)))
     }
 
     pub(super) async fn readback_pending_order(
@@ -431,9 +683,9 @@ impl JobService {
                 "pending order is scoped to a different venue account".into(),
             ));
         }
-        match venue
-            .order_by_identifier(&order.request.client_identifier)
-            .await
+        match self
+            .look_up_order(venue, &order.request.client_identifier)
+            .await?
         {
             Ok(Some(detail)) => {
                 match self
@@ -459,13 +711,8 @@ impl JobService {
                 }
             }
             Ok(None) => {
-                if order.state != AutomationOrderState::NeedsReconciliation {
-                    self.mark_order_needs_reconciliation(
-                        &order.request.client_identifier,
-                        "VENUE_IDENTIFIER_NOT_FOUND_OUTCOME_REMAINS_UNKNOWN",
-                    )
+                self.resolve_order_not_found(&order.request.client_identifier)
                     .await?;
-                }
                 self.read_order_view(&order.request.client_identifier).await
             }
             Err(error) => {
@@ -514,6 +761,32 @@ impl JobService {
             }
             Err(error) => Err(error),
         }
+    }
+
+    /// The venue answered that it has no order for this identifier. The order
+    /// is held, and released once storage finds that proof enough; returns
+    /// whether it was released now.
+    pub(super) async fn resolve_order_not_found(
+        &self,
+        identifier: &AutomationOrderIdentifier,
+    ) -> Result<bool, LabError> {
+        let id = identifier.clone();
+        let now = read_and_reconcile_clock();
+        let released = self
+            .inner
+            .database
+            .call("automation_resolve_order_not_found", move |store| {
+                store.automation_resolve_order_not_found(&id, now)
+            })
+            .await?;
+        if released {
+            tracing::warn!(
+                target: crate::log_target::AUTOMATION_SERVICE,
+                event = "automation_order_not_found_released",
+                client_identifier = %identifier
+            );
+        }
+        Ok(released)
     }
 
     pub(super) async fn mark_order_needs_reconciliation(
@@ -591,4 +864,45 @@ impl JobService {
             })
             .await
     }
+}
+
+/// Why a failed submit left no order at the venue; `None` while it may have.
+fn submit_refusal(error: &VenueClientError) -> Option<ClaimedOrderRejection> {
+    Some(match error {
+        // Raised before the request is sent.
+        VenueClientError::LiveOrderControlDenied => ClaimedOrderRejection::LiveOrderSendingDisabled,
+        VenueClientError::LiveTradingDisabled => ClaimedOrderRejection::LiveTradingDisabled,
+        VenueClientError::PrivateAccountNotReady => {
+            ClaimedOrderRejection::PrivateAccountRecoveryRequired
+        }
+        VenueClientError::RateLimited { .. } => ClaimedOrderRejection::RequestThrottled,
+        VenueClientError::ProviderBlocked => ClaimedOrderRejection::RequestsBlocked,
+        VenueClientError::Auth(_) => ClaimedOrderRejection::RequestSigningFailed,
+        VenueClientError::InvalidParams(_) => ClaimedOrderRejection::RequestInvalid,
+        // The venue's own refusal, not a proxy's page. A timeout (408) and a
+        // conflict (409) do not say that the order was not taken.
+        VenueClientError::Api { status, body }
+            if (400..500).contains(status) && !matches!(status, 408 | 409) =>
+        {
+            ClaimedOrderRejection::VenueRejected(venue_error_name(body)?)
+        }
+        VenueClientError::Api { .. }
+        | VenueClientError::Network(_)
+        | VenueClientError::Json(_)
+        | VenueClientError::ResponseTooLarge { .. }
+        | VenueClientError::PrivateBaselineLimit { .. }
+        | VenueClientError::PrivateBaselineByteLimit { .. } => return None,
+    })
+}
+
+/// The `error.name` of an Upbit error body. An answer about the identifier
+/// itself is no refusal: a duplicate means the venue has seen this order.
+fn venue_error_name(body: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    let name = body.pointer("/error/name")?.as_str()?;
+    let bounded = (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'));
+    (bounded && !name.contains("identifier")).then(|| name.to_owned())
 }

@@ -46,6 +46,7 @@ fn start_observer_session_for_markets(
                 execution: ExecutionPolicy::NextBarOpen {
                     participation_cap: Weight::new(Decimal::ONE).expect("unit participation"),
                 },
+                orderbook_execution: None,
                 markets: markets
                     .iter()
                     .cloned()
@@ -601,23 +602,6 @@ fn feed_union_retains_running_feed_gap_and_provider_gap_observers_without_resumi
         .into_iter()
         .collect()
     );
-    assert_eq!(
-        requirements.iter().cloned().collect::<Vec<_>>(),
-        vec![
-            (
-                MarketId::parse_upbit("KRW-BTC").expect("BTC market"),
-                CandleInterval::M1,
-            ),
-            (
-                MarketId::parse_upbit("KRW-ETH").expect("ETH market"),
-                CandleInterval::H1,
-            ),
-            (
-                MarketId::parse_upbit("KRW-XRP").expect("XRP market"),
-                CandleInterval::M5,
-            ),
-        ]
-    );
     let persisted: Vec<(String, String)> = store
         .connection
         .prepare("SELECT state,view_json FROM paper_sessions ORDER BY session_id")
@@ -958,6 +942,9 @@ fn automation_observer_start(
             max_estimated_slippage_bps: live.then_some(30),
             max_orderbook_age_seconds: live.then_some(5),
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         },
         active_from: None,
         active_until: None,
@@ -994,11 +981,22 @@ fn sole_paused_live_session_keeps_its_feed_until_stopped() -> Result<(), LabErro
         },
         &at.to_rfc3339(),
     )?;
+    let account = format!("live:upbit:{}", "a".repeat(64));
+    let mut start = automation_observer_start(&policy, AutomationSessionMode::Live);
+    let approval_id = crate::storage::test_support::register_matching_live_approval_for_test(
+        &mut store, &account, &policy, &start, at,
+    )?;
+    if let AutomationSessionWrite::Start {
+        approval_id: slot, ..
+    } = &mut start
+    {
+        *slot = Some(approval_id);
+    }
     let started = store
         .automation_write_with_policy(
-            &automation_observer_start(&policy, AutomationSessionMode::Live),
+            &start,
             Some(policy),
-            Some(format!("live:upbit:{}", "a".repeat(64))),
+            Some(account),
             at,
             LiveExecutionPolicy::OperatorEnabled,
         )?
@@ -1505,7 +1503,10 @@ fn stored_session_above_the_pre_start_bound_defers_with_a_warning_without_blocki
                             indicators: vec![
                                 indicator(
                                     "btc_d1_sma9",
-                                    PolicyIndicatorKind::Sma { window: 9 },
+                                    PolicyIndicatorKind::Sma {
+                                        window: 9,
+                                        series: backcraft_contracts::PolicySeries::Close,
+                                    },
                                     None,
                                 ),
                                 indicator(

@@ -25,7 +25,7 @@ fn signal() -> SignalRecord {
             accounting_event_time: at,
         },
         signal_id: SignalId::new("review-signal").expect("signal id"),
-        strategy: StrategyKind::BuyAndHold,
+        strategy: StrategyKind::Other,
         strategy_version: "fixture-v1".into(),
         policy_ref: None,
         policy_trace: None,
@@ -52,7 +52,6 @@ fn signal() -> SignalRecord {
             completed_bars_seen: 1,
             policy_values: Vec::new(),
         },
-        evidence_effect: None,
         outcome: SignalOutcome::Executed,
     }
 }
@@ -64,7 +63,6 @@ fn decision_quality_counts_explicit_not_captured_conditions_as_partial_capture()
         matched_rule_id: None,
         state_before: Vec::new(),
         state_after: Vec::new(),
-        evidence: None,
         condition_trace: Some(vec![backcraft_contracts::PolicyConditionTrace {
             scope: backcraft_contracts::PolicyConditionScope::RuleCondition {
                 rule_id: "entry-rule".into(),
@@ -95,13 +93,13 @@ fn decision_quality_counts_explicit_not_captured_conditions_as_partial_capture()
 }
 
 #[test]
-fn decision_quality_uses_saved_builtin_trace_when_policy_trace_is_absent() {
+fn decision_quality_uses_saved_decision_trace_when_policy_trace_is_absent() {
     let mut selected = signal();
     selected.decision_trace = Some(vec![backcraft_contracts::PolicyConditionTrace {
-        scope: backcraft_contracts::PolicyConditionScope::BuiltinStrategy {
-            strategy: selected.strategy,
+        scope: backcraft_contracts::PolicyConditionScope::RuleCondition {
+            rule_id: "entry".into(),
         },
-        ast_path: "builtin:entry:condition".into(),
+        ast_path: "rule:entry:condition".into(),
         role: backcraft_contracts::PolicyConditionRole::Unspecified,
         outcome: backcraft_contracts::PolicyConditionOutcome::True,
         engine_result: Some(true),

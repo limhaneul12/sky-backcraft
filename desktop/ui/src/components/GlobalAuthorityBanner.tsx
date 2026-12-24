@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { classifyControl, type ControlFreshnessView } from '@/lib/liveops/controlFreshness';
+import { CONTROL_STALE_MS, classifyControl, type ControlFreshnessView } from '@/lib/liveops/controlFreshness';
 import { liveOrderControlStatusQuery, tradingControlStatusQuery } from '@/lib/liveops/queries';
 import { useWorkbench } from '@/state/workbench';
-import { RelativeTime, useNow } from './ui/RelativeTime';
+import { RelativeTime, sinceRefresh, useNow } from './ui/RelativeTime';
 import { StatusGlyph, type StatusGlyphKind } from './ui/StatusGlyph';
 
 export interface ControlSnapshot {
@@ -47,7 +47,8 @@ export function useControlSnapshot(nowMs: number = Date.now()): ControlSnapshot 
     classifyControl({
       isLoading: query.isLoading,
       isError: query.isError,
-      isFetching: query.isFetching,
+      // Same bound as the activity bundle: a read in flight past it does not vouch for the last one.
+      isFetching: query.isFetching && (!query.dataUpdatedAt || nowMs - query.dataUpdatedAt <= CONTROL_STALE_MS),
       hasData: query.data !== undefined,
       observedAtMs: query.dataUpdatedAt || null,
       nowMs: Math.max(nowMs, query.dataUpdatedAt),
@@ -81,7 +82,7 @@ export const LIVE_STRIP_WINDOW_MS = 60_000;
  * starts counts as a change the operator has not yet seen, so the strip shows once; it never
  * comes back for as long as sending stays on. An unknown read keeps the earlier value.
  */
-export function useLiveSendOnSince(liveSendEnabled: boolean | null): number | null {
+function useLiveSendOnSince(liveSendEnabled: boolean | null): number | null {
   const [onSince, setOnSince] = useState<number | null>(null);
   useEffect(() => {
     if (liveSendEnabled === true) setOnSince((prev) => prev ?? Date.now());
@@ -154,7 +155,7 @@ export function GlobalAuthorityBanner() {
 
   const confirmed = (
     <>
-      제어 확인 <RelativeTime atMs={control.confirmedAtMs} />
+      제어 갱신 <RelativeTime atMs={control.confirmedAtMs} />
     </>
   );
 
@@ -184,10 +185,14 @@ export function GlobalAuthorityBanner() {
         glyph="error"
         message={
           <>
-            실주문 전송 상태 미확인 — 마지막으로 확인된 상태는 켜짐 (<RelativeTime atMs={control.sendConfirmedAtMs} />)
+            실주문 전송 상태 미확인 — 마지막으로 확인된 상태는 켜짐 (갱신 <RelativeTime atMs={control.sendConfirmedAtMs} />)
           </>
         }
-        detail="지금도 켜져 있을 수 있습니다 · 제어 조회가 실패했거나 갱신되지 않았습니다"
+        detail={
+          control.sendFreshness.kind === 'FAILED'
+            ? '지금도 켜져 있을 수 있습니다 · 제어 조회가 실패했습니다'
+            : '지금도 켜져 있을 수 있습니다 · 새로 읽은 값이 아닙니다'
+        }
         action={{ label: '지금 재조회', onClick: control.refetch }}
       />
     );
@@ -213,8 +218,8 @@ export function GlobalAuthorityBanner() {
         glyph="stale"
         message={
           <>
-            제어 상태 미갱신 (마지막 확인 <RelativeTime atMs={control.confirmedAtMs} />) — 다른 곳에서 바꾼 설정이
-            아직 반영되지 않았을 수 있습니다
+            제어 상태를 {sinceRefresh(control.confirmedAtMs === null ? null : now - control.confirmedAtMs)} — 다른 곳에서
+            바꾼 설정이 아직 반영되지 않았을 수 있습니다
           </>
         }
         action={{ label: '지금 재조회', onClick: control.refetch }}

@@ -1,4 +1,4 @@
-use super::{CLI_ONLY_TOOL_NAMES, LabMcpService, McpExposure, result_text};
+use super::{LabMcpService, McpExposure, result_text};
 use crate::contracts::{
     AssetQuantity, AutomationAccountDayBaselineInput, AutomationAssetValuationBasis,
     AutomationBaselineAssetInput, AutomationBaselineSource, AutomationOrderIdentifier,
@@ -6,7 +6,7 @@ use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, PolicyId, PolicyRevisionId, PolicyRevisionRef,
     PolicyWrite, QuoteAmount, RequestId, UtcTimestamp,
 };
-use crate::oauth::OAuthPermissions;
+use crate::local_auth::LocalTradingRole;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, Uri, header};
 use axum::middleware::{Next, from_fn};
@@ -19,7 +19,7 @@ use backcraft_upbit::upbit::UpbitExchangeService;
 use backcraft_upbit::upbit::client::UpbitPrivateClient;
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, ListToolsResult, object};
+use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, object};
 use rmcp::service::{RoleClient, RunningService};
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -37,8 +37,6 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-const TEST_RESOURCE_METADATA_URL: &str =
-    "https://mcp.example.test/.well-known/oauth-protected-resource";
 
 fn install_crypto_provider() -> Result<(), LabError> {
     if rustls::crypto::CryptoProvider::get_default().is_some() {
@@ -286,22 +284,21 @@ fn exact_decimal(value: &serde_json::Value) -> Result<Decimal, rust_decimal::Err
 }
 
 async fn insert_fixture_permission(mut request: Request<Body>, next: Next) -> Response<Body> {
-    // This test substitutes only the OAuth validator. RMCP's HTTP service and
-    // RequestContext propagation remain real; an unknown token deliberately
-    // reaches RMCP without a per-request OAuthPermissions extension.
-    let permissions = request
+    // This test substitutes only the loopback token validator. RMCP's HTTP service and
+    // RequestContext propagation remain real; an unknown token deliberately reaches RMCP
+    // without a per-request LocalTradingRole extension.
+    let role = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .and_then(|token| match token {
-            "research-fixture" => Some(OAuthPermissions::Research),
-            "read-fixture" => Some(OAuthPermissions::TradingRead),
-            "control-fixture" => Some(OAuthPermissions::TradingControl),
+            "read-fixture" => Some(LocalTradingRole::Read),
+            "control-fixture" => Some(LocalTradingRole::Control),
             _ => None,
         });
-    if let Some(permissions) = permissions {
-        request.extensions_mut().insert(permissions);
+    if let Some(role) = role {
+        request.extensions_mut().insert(role);
     }
     // Stands in for the binary's desktop gate, which inserts this after its
     // Host and desktop bearer-token checks.
@@ -393,39 +390,14 @@ fn assert_tool_denied(result: CallToolResult, expected: &str) {
     assert!(text.contains(expected), "unexpected denial: {text}");
 }
 
-fn assert_scope_challenge(result: CallToolResult, required_scope: &str) {
+fn assert_role_denied(result: CallToolResult, required_role: &str) {
     assert_eq!(result.is_error, Some(true), "expected a tool-level error");
     let wire = serde_json::to_value(&result).expect("serialize MCP tool result");
-    let challenges = wire["_meta"]["mcp/www_authenticate"]
-        .as_array()
-        .expect("OAuth denial must carry an MCP WWW-Authenticate challenge");
-    assert_eq!(challenges.len(), 1);
-    let challenge = challenges[0]
-        .as_str()
-        .expect("WWW-Authenticate challenge must be a string");
-    assert!(challenge.starts_with(&format!(
-        "Bearer resource_metadata=\"{TEST_RESOURCE_METADATA_URL}\", error=\"insufficient_scope\""
-    )));
-    assert!(challenge.contains("error_description=\""));
-    assert!(
-        challenge.contains(&format!("scope=\"{required_scope}\"")),
-        "missing required scope in challenge: {challenge}"
-    );
-    assert!(result_text(result).contains("INSUFFICIENT_SCOPE"));
-}
-
-fn assert_tool_security_schemes(listed: &ListToolsResult, name: &str, expected_scopes: &[&str]) {
-    let tool = listed
-        .tools
-        .iter()
-        .find(|tool| tool.name.as_ref() == name)
-        .unwrap_or_else(|| panic!("tool {name} missing from catalog"));
-    let wire = serde_json::to_value(tool).expect("serialize listed tool descriptor");
-    assert_eq!(
-        &wire["_meta"]["securitySchemes"],
-        &serde_json::json!([{ "type": "oauth2", "scopes": expected_scopes }]),
-        "unexpected OAuth scopes for {name}"
-    );
+    let diagnostic = &wire["_meta"]["diagnostic"];
+    assert_eq!(diagnostic["rfc_error"], "insufficient_scope");
+    assert_eq!(diagnostic["required_scope"], required_role);
+    assert!(wire["_meta"].get("mcp/www_authenticate").is_none());
+    assert!(result_text(result).contains("INSUFFICIENT_ROLE"));
 }
 
 fn missing_policy_ref() -> Result<PolicyRevisionRef, Box<dyn Error>> {
@@ -464,6 +436,9 @@ fn typed_start_with_mode(
             max_estimated_slippage_bps: Some(30),
             max_orderbook_age_seconds: Some(5),
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         },
         active_from: None,
         active_until: None,
@@ -534,32 +509,33 @@ async fn assert_automation_lifecycle_readback(
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "one local Streamable HTTP journey proves OAuth scope propagation and its history/effect boundary"
+    reason = "one local Streamable HTTP journey proves local trading role propagation and its history/effect boundary"
 )]
-async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls()
+async fn streamable_http_local_roles_gate_private_history_and_durable_controls()
 -> Result<(), Box<dyn Error>> {
     install_crypto_provider()?;
     let root = TempRoot::new()?;
     let (private_server, private_fixture) = start_private_api_fixture().await?;
     let database = DatabaseOwner::open(root.0.clone())?;
-    let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()?
-        .into_iter()
-        .next()
-        .ok_or("repository omitted its built-in policy fixture")?;
-    definition.name = "OAuth MCP lifecycle transport fixture".into();
+    let mut definition =
+        backcraft_engine::engine::test_support::always_long_policy("local-mcp-lifecycle")
+            .definition;
+    definition.name = "Local trading MCP lifecycle transport fixture".into();
     let policy_write = PolicyWrite::Create {
-        request_id: RequestId::new("oauth-mcp-lifecycle-policy-create")?,
+        request_id: RequestId::new("local-mcp-lifecycle-policy-create")?,
         definition,
     };
     let lifecycle_policy = database
         .handle()
-        .call("mcp_oauth_lifecycle_policy_fixture", move |store| {
+        .call("mcp_local_lifecycle_policy_fixture", move |store| {
             store.write_policy(&policy_write, UtcTimestamp::now())
         })
         .await?;
     let upbit = UpbitClient::synthetic_local(&private_server.url)?;
     let private_client =
         UpbitPrivateClient::loopback_fixture(&private_server.url, LiveExecutionPolicy::Disabled)?;
+    let live_account_identity =
+        backcraft_engine::automation::VenueAdapter::account_identity(&private_client);
     let runtime = JobRuntime::start_with_venue(
         database.handle(),
         upbit.clone(),
@@ -574,84 +550,61 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         database.handle(),
         upbit,
         runtime.service(),
-        McpExposure::OAuth,
+        McpExposure::Trading,
         exchange,
         &exchange_controllers,
     )
     .with_operator_approval(approval_issuer()?)
-    .with_remote_trading_oauth(TEST_RESOURCE_METADATA_URL.to_owned());
+    .with_local_trading();
     let mcp_server = start_mcp_http_fixture(service).await?;
 
-    let research = connect_mcp(&mcp_server.url, Some("research-fixture")).await?;
     let unscoped = connect_mcp(&mcp_server.url, Some("missing-context-fixture")).await?;
     let read = connect_mcp(&mcp_server.url, Some("read-fixture")).await?;
     let control = connect_mcp(&mcp_server.url, Some("control-fixture")).await?;
 
     let assertions = async {
-        let catalog = research.peer().list_tools(None).await?;
+        let catalog = read.peer().list_tools(None).await?;
         assert!(
-            catalog.tools.iter().all(|tool| tool
-                .meta
-                .as_ref()
-                .is_some_and(|meta| meta.0.contains_key("securitySchemes"))),
-            "every OAuth tool must declare its security scheme in the compatibility metadata"
-        );
-        assert!(
-            catalog
-                .tools
-                .iter()
-                .all(|tool| !CLI_ONLY_TOOL_NAMES.contains(&tool.name.as_ref())),
-            "scoped OAuth trading catalogs never carry the CLI-only authoring tools"
-        );
-        assert_tool_security_schemes(&catalog, "realtime_status", &["mcp"]);
-        assert_tool_security_schemes(&catalog, "upbit_account_balances", &["mcp", "trading:read"]);
-        assert_tool_security_schemes(
-            &catalog,
-            "automation_session_write",
-            &["mcp", "trading:read", "trading:control"],
-        );
-        assert_tool_security_schemes(
-            &catalog,
-            "trading_control",
-            &["mcp", "trading:read", "trading:control"],
-        );
-        assert_tool_security_schemes(
-            &catalog,
-            "live_order_control",
-            &["mcp", "trading:read", "trading:control"],
+            catalog.tools.iter().all(|tool| {
+                tool.meta
+                    .as_ref()
+                    .is_none_or(|meta| !meta.0.contains_key("securitySchemes"))
+            }),
+            "local loopback trading tools must not emit OAuth securitySchemes metadata"
         );
 
-        let status = call_tool(&research, "realtime_status", serde_json::json!({})).await?;
+        let status = call_tool(&unscoped, "realtime_status", serde_json::json!({})).await?;
         assert_ne!(
             status.is_error,
             Some(true),
-            "the mcp scope alone still reads public feed health"
+            "unscoped caller still reads public feed health"
         );
         let caller = |status: serde_json::Value| status["caller"]["private_api"].clone();
         assert_eq!(caller(tool_json(status)?), "UNAVAILABLE_ON_THIS_EXPOSURE");
         let read_status = call_tool(&read, "realtime_status", serde_json::json!({})).await?;
-        assert_eq!(caller(tool_json(read_status)?), "SCOPED_OAUTH_TRADING_READ");
-        let research_private =
-            call_tool(&research, "upbit_account_balances", serde_json::json!({})).await?;
-        assert_scope_challenge(research_private, "mcp trading:read");
-        let research_control = call_tool(
-            &research,
+        assert_eq!(caller(tool_json(read_status)?), "LOCAL_TRADING_READ");
+        let control_status = call_tool(&control, "realtime_status", serde_json::json!({})).await?;
+        assert_eq!(
+            caller(tool_json(control_status)?),
+            "LOCAL_TRADING_READ_AND_CONTROL"
+        );
+        let unscoped_private =
+            call_tool(&unscoped, "upbit_account_balances", serde_json::json!({})).await?;
+        assert_role_denied(unscoped_private, "read");
+        let unscoped_control = call_tool(
+            &unscoped,
             "trading_control",
             serde_json::json!({"action":"status"}),
         )
         .await?;
-        assert_scope_challenge(research_control, "mcp trading:read");
-        let research_mutation =
-            call_tool(&research, "automation_session_write", serde_json::json!({})).await?;
-        assert_scope_challenge(research_mutation, "mcp trading:read trading:control");
+        assert_role_denied(unscoped_control, "read");
+        let unscoped_mutation =
+            call_tool(&unscoped, "automation_session_write", serde_json::json!({})).await?;
+        assert_role_denied(unscoped_mutation, "control");
         assert!(
             private_fixture.requests().is_empty(),
-            "scope challenges must be returned before private provider access"
+            "role denials must be returned before private provider access"
         );
-
-        let missing_context =
-            call_tool(&unscoped, "upbit_account_balances", serde_json::json!({})).await?;
-        assert_scope_challenge(missing_context, "mcp trading:read");
 
         let accounts =
             tool_json(call_tool(&read, "upbit_account_balances", serde_json::json!({})).await?)?;
@@ -716,7 +669,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         let sessions = call_tool(
             &read,
             "automation_session_query",
-            serde_json::json!({"action":"list", "offset":0, "limit":10}),
+            serde_json::json!({"action":"list", "cursor":0, "limit":10}),
         )
         .await?;
         assert_ne!(
@@ -742,14 +695,14 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             serde_json::Value::Object(read_start),
         )
         .await?;
-        assert_scope_challenge(denied_start, "mcp trading:read trading:control");
+        assert_role_denied(denied_start, "control");
         let request_readback = automation_request_readback(&read, &read_start_id).await?;
         assert_eq!(request_readback["state"], "NOT_RECORDED");
         let sessions_after_denied_start = tool_json(
             call_tool(
                 &read,
                 "automation_session_query",
-                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+                serde_json::json!({"action":"list", "cursor":0, "limit":10}),
             )
             .await?,
         )?;
@@ -770,7 +723,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             acknowledge("oauth-read-acknowledge-denied"),
         )
         .await?;
-        assert_scope_challenge(denied_acknowledgement, "mcp trading:read trading:control");
+        assert_role_denied(denied_acknowledgement, "control");
         let acknowledgement_readback =
             automation_request_readback(&read, &RequestId::new("oauth-read-acknowledge-denied")?)
                 .await?;
@@ -786,7 +739,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             }),
         )
         .await?;
-        assert_scope_challenge(denied_pause, "mcp trading:read trading:control");
+        assert_role_denied(denied_pause, "control");
         let after_denied_pause = tool_json(
             call_tool(
                 &read,
@@ -820,8 +773,8 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             "a granted control scope must not receive an auth challenge"
         );
         assert!(
-            !result_text(start_result).contains("explicitly scoped OAuth trading grant"),
-            "trading:control should pass scope admission and reach lifecycle policy validation"
+            !result_text(start_result).contains("local trading bearer token"),
+            "control role should pass role admission and reach lifecycle policy validation"
         );
         let rejected_start = automation_request_readback(&control, &control_start_id).await?;
         assert_eq!(rejected_start["state"], "REJECTED");
@@ -862,7 +815,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             call_tool(
                 &control,
                 "automation_session_query",
-                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+                serde_json::json!({"action":"list", "cursor":0, "limit":10}),
             )
             .await?,
         )?;
@@ -875,10 +828,31 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
         );
 
         let lifecycle_start_id = RequestId::new("oauth-control-lifecycle-start")?;
-        let lifecycle_start = typed_start(
+        let mut lifecycle_start = typed_start(
             lifecycle_start_id.clone(),
             lifecycle_policy.snapshot.reference.clone(),
         )?;
+        let appr_account = live_account_identity.clone();
+        let appr_policy = lifecycle_policy.snapshot.clone();
+        let appr_start = lifecycle_start.clone();
+        let lifecycle_approval_id = database
+            .handle()
+            .call("test_reg_appr_local_mcp_lifecycle", move |store| {
+                backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                    store,
+                    &appr_account,
+                    &appr_policy,
+                    &appr_start,
+                    UtcTimestamp::now(),
+                )
+            })
+            .await?;
+        if let AutomationSessionWrite::Start {
+            approval_id: slot, ..
+        } = &mut lifecycle_start
+        {
+            *slot = Some(lifecycle_approval_id);
+        }
         let lifecycle_start_args = write_object(&lifecycle_start)?;
         let mut invalid_start = serde_json::Value::Object(lifecycle_start_args.clone());
         invalid_start["request_id"] = serde_json::json!("invalid-risk-start");
@@ -889,7 +863,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             call_tool(
                 &read,
                 "automation_session_query",
-                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+                serde_json::json!({"action":"list", "cursor":0, "limit":10}),
             )
             .await?,
         )?;
@@ -914,7 +888,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             call_tool(
                 &read,
                 "automation_session_query",
-                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+                serde_json::json!({"action":"list", "cursor":0, "limit":10}),
             )
             .await?,
         )?;
@@ -971,21 +945,21 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             "LIVE start preserves absent activation limit"
         );
 
-        let research_review = call_tool(
-            &research,
+        let unscoped_review = call_tool(
+            &unscoped,
             "automation_session_query",
             serde_json::json!({
-                "action":"decisions", "session_id":session_id.as_str(), "offset":0, "limit":10
+                "action":"decisions", "session_id":session_id.as_str(), "cursor":0, "limit":10
             }),
         )
         .await?;
-        assert_scope_challenge(research_review, "mcp trading:read");
+        assert_role_denied(unscoped_review, "read");
         let decisions = tool_json(
             call_tool(
                 &read,
                 "automation_session_query",
                 serde_json::json!({
-                    "action":"decisions", "session_id":session_id.as_str(), "offset":0, "limit":10
+                    "action":"decisions", "session_id":session_id.as_str(), "cursor":0, "limit":10
                 }),
             )
             .await?,
@@ -1042,7 +1016,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             call_tool(
                 &control,
                 "automation_session_query",
-                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+                serde_json::json!({"action":"list", "cursor":0, "limit":10}),
             )
             .await?,
         )?;
@@ -1094,7 +1068,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
             })?,
         )
         .await?;
-        assert_scope_challenge(denied_lifecycle_pause, "mcp trading:read trading:control");
+        assert_role_denied(denied_lifecycle_pause, "control");
         assert_eq!(
             automation_request_readback(&read, &read_pause_id).await?["state"],
             "NOT_RECORDED"
@@ -1279,7 +1253,6 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
     }
     .await;
 
-    let research_cancel = research.cancel().await;
     let unscoped_cancel = unscoped.cancel().await;
     let read_cancel = read.cancel().await;
     let control_cancel = control.cancel().await;
@@ -1289,7 +1262,6 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
     let owner_result = database.shutdown();
 
     assertions?;
-    research_cancel?;
     unscoped_cancel?;
     read_cancel?;
     control_cancel?;
@@ -1301,7 +1273,7 @@ async fn streamable_http_oauth_scopes_gate_private_history_and_durable_controls(
 }
 
 #[tokio::test]
-async fn managed_live_send_switch_requires_scoped_control_and_reports_current_state()
+async fn managed_live_send_switch_enables_only_on_desktop_and_allows_mcp_control_disable()
 -> Result<(), Box<dyn Error>> {
     install_crypto_provider()?;
     let root = TempRoot::new()?;
@@ -1312,71 +1284,89 @@ async fn managed_live_send_switch_requires_scoped_control_and_reports_current_st
     let gate = exchange.live_order_send_gate().ok_or("no send gate")?;
     let upbit = UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?;
     let runtime = JobRuntime::start(owner.handle(), upbit.clone(), root.0.clone(), None).await?;
-    let service = LabMcpService::new_with_exchange_controllers(
+    let trading_service = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
-        upbit,
+        upbit.clone(),
         runtime.service(),
-        McpExposure::OAuth,
-        exchange,
+        McpExposure::Trading,
+        exchange.clone(),
         &exchange_controllers,
     )
     .with_operator_approval(approval_issuer()?)
-    .with_remote_trading_oauth(TEST_RESOURCE_METADATA_URL.to_owned());
-    let server = start_mcp_http_fixture(service).await?;
-    let research = connect_mcp(&server.url, Some("research-fixture")).await?;
+    .with_local_trading();
+    let desktop_service = LabMcpService::new_with_exchange_controllers(
+        owner.handle(),
+        upbit,
+        runtime.service(),
+        McpExposure::Desktop,
+        exchange,
+        &exchange_controllers,
+    )
+    .with_operator_approval(approval_issuer()?);
+    let server = start_mcp_http_fixture(trading_service).await?;
+    let desktop_server = start_mcp_http_fixture(desktop_service).await?;
     let unscoped = connect_mcp(&server.url, Some("missing-context-fixture")).await?;
     let read = connect_mcp(&server.url, Some("read-fixture")).await?;
     let control = connect_mcp(&server.url, Some("control-fixture")).await?;
+    let desktop = connect_mcp(&desktop_server.url, Some("native-desktop-fixture")).await?;
     let assertions = async {
-        for client in [&research, &unscoped] {
-            assert_scope_challenge(
-                call_tool(client, "live_order_control", serde_json::json!({"action":"status"})).await?,
-                "mcp trading:read",
-            );
-        }
+        assert_role_denied(
+            call_tool(&unscoped, "live_order_control", serde_json::json!({"action":"status"})).await?,
+            "read",
+        );
         let initial = tool_json(call_tool(&read, "live_order_control", serde_json::json!({"action":"status"})).await?)?;
         assert_eq!(initial["live_order_control_available"], true);
         assert_eq!(initial["live_trading_enabled"], false);
         assert_eq!(initial["exchange_read_mode"], "MOCK");
         let enable = serde_json::json!({"action":"enable", "request_id":"scope-enable", "expected_sequence":initial["sequence"], "expected_epoch":initial["boot_epoch"], "confirmation":"ENABLE_LIVE_ORDER_SENDING"});
-        assert_scope_challenge(
+        assert_role_denied(
             call_tool(&read, "live_order_control", enable.clone()).await?,
-            "mcp trading:read trading:control",
+            "control",
         );
         assert!(!gate.is_enabled());
-        let enabled = tool_json(call_tool(&control, "live_order_control", enable.clone()).await?)?;
+        // Local MCP control role cannot turn LIVE SEND ON — Desktop only.
+        let mcp_enable_refused = call_tool(&control, "live_order_control", enable.clone()).await?;
+        assert_tool_denied(mcp_enable_refused, "requires the owner on the Desktop app");
+        assert!(!gate.is_enabled());
+
+        // Desktop turns LIVE SEND ON.
+        let enabled = tool_json(call_tool(&desktop, "live_order_control", enable.clone()).await?)?;
         assert_eq!(enabled["receipt"]["outcome"], "ACKNOWLEDGED");
         assert!(gate.is_enabled());
+
         let current = tool_json(call_tool(&read, "live_order_control", serde_json::json!({"action":"status"})).await?)?;
         assert_eq!(current["live_trading_enabled"], true);
         let admission = tool_json(call_tool(&read, "trading_control", serde_json::json!({"action":"status"})).await?)?;
         assert_eq!(admission["live_trading_enabled"], true, "legacy projection must read the shared runtime gate");
         assert_ne!(admission["state"], "RUNNING", "enabling sends must not start trading admission");
+
+        // Local MCP control role CAN perform emergency disable.
         let disabled = tool_json(call_tool(&control, "live_order_control", serde_json::json!({"action":"disable", "request_id":"scope-disable", "expected_sequence":current["sequence"], "expected_epoch":current["boot_epoch"]})).await?)?;
         assert_eq!(disabled["live_trading_enabled"], false);
         assert!(!gate.is_enabled());
         let historical = tool_json(call_tool(&read, "live_order_control", serde_json::json!({"action":"request", "request_id":"scope-enable"})).await?)?;
         assert_eq!(historical["receipt"]["outcome"], "ACKNOWLEDGED");
         assert_eq!(historical["live_trading_enabled"], false, "historical receipt cannot restore ON");
-        let replay = call_tool(&control, "live_order_control", enable).await?;
+        let replay = call_tool(&desktop, "live_order_control", enable).await?;
         assert_ne!(replay.is_error, Some(true));
         assert!(!gate.is_enabled());
-        let sessions = tool_json(call_tool(&read, "automation_session_query", serde_json::json!({"action":"list", "offset":0, "limit":10})).await?)?;
+        let sessions = tool_json(call_tool(&read, "automation_session_query", serde_json::json!({"action":"list", "cursor":0, "limit":10})).await?)?;
         assert_eq!(sessions["total_count"], 0, "gate enable must not create a strategy session");
         Ok::<(), Box<dyn Error>>(())
     }.await;
-    research.cancel().await?;
     unscoped.cancel().await?;
     read.cancel().await?;
     control.cancel().await?;
+    desktop.cancel().await?;
     server.shutdown().await?;
+    desktop_server.shutdown().await?;
     runtime.shutdown().await?;
     owner.shutdown()?;
     assertions
 }
 
 #[tokio::test]
-async fn local_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
+async fn local_and_disabled_trading_exposures_do_not_route_trading_tools()
 -> Result<(), Box<dyn Error>> {
     install_crypto_provider()?;
     let root = TempRoot::new()?;
@@ -1388,11 +1378,11 @@ async fn local_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
         UpbitPrivateClient::loopback_fixture(&private_server.url, LiveExecutionPolicy::Disabled)?;
     let (exchange, exchange_controllers) =
         UpbitExchangeService::from_fixture_client(private_client, None);
-    let disabled_oauth = LabMcpService::new_with_exchange_controllers(
+    let disabled_trading = LabMcpService::new_with_exchange_controllers(
         owner.handle(),
         upbit.clone(),
         runtime.service(),
-        McpExposure::OAuth,
+        McpExposure::Trading,
         exchange.clone(),
         &exchange_controllers,
     );
@@ -1404,15 +1394,14 @@ async fn local_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
         exchange,
         &exchange_controllers,
     );
-    let disabled_server = start_mcp_http_fixture(disabled_oauth).await?;
+    let disabled_server = start_mcp_http_fixture(disabled_trading).await?;
     let local_server = start_mcp_http_fixture(local).await?;
-    let research = connect_mcp(&disabled_server.url, Some("research-fixture")).await?;
+    let read_client = connect_mcp(&disabled_server.url, Some("read-fixture")).await?;
     let anonymous = connect_mcp(&local_server.url, None).await?;
 
     let assertions = async {
-        // Without remote trading neither lane routes the trading tools, so neither
-        // can emit a scope challenge.
-        for client in [&research, &anonymous] {
+        // Without local trading enabled neither lane routes the trading tools.
+        for client in [&read_client, &anonymous] {
             assert!(
                 call_tool(client, "upbit_account_balances", serde_json::json!({}))
                     .await
@@ -1427,7 +1416,7 @@ async fn local_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
     }
     .await;
 
-    let research_cancel = research.cancel().await;
+    let read_cancel = read_client.cancel().await;
     let anonymous_cancel = anonymous.cancel().await;
     let disabled_result = disabled_server.shutdown().await;
     let local_result = local_server.shutdown().await;
@@ -1436,7 +1425,7 @@ async fn local_and_disabled_oauth_exposures_do_not_emit_scope_challenges()
     let owner_result = owner.shutdown();
 
     assertions?;
-    research_cancel?;
+    read_cancel?;
     anonymous_cancel?;
     disabled_result?;
     local_result?;
@@ -1669,7 +1658,7 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
             call_tool(
                 &desktop,
                 "automation_session_query",
-                serde_json::json!({"action":"list", "offset":0, "limit":10}),
+                serde_json::json!({"action":"list", "cursor":0, "limit":10}),
             )
             .await?,
         )?;
@@ -1706,10 +1695,8 @@ async fn native_desktop_trading_control_uses_trusted_attestation_without_order_e
 async fn seed_legacy_paused_mock_session(
     database: &backcraft_storage::storage::owner::DatabaseHandle,
 ) -> Result<(AutomationSessionId, u64), Box<dyn Error>> {
-    let (_, _, mut definition) = crate::contracts::builtin_policy_definitions()?
-        .into_iter()
-        .next()
-        .ok_or("repository omitted its built-in policy fixture")?;
+    let mut definition =
+        backcraft_engine::engine::test_support::always_long_policy("legacy-mock-resume").definition;
     definition.name = "Legacy MOCK resume retirement fixture".into();
     let policy_write = PolicyWrite::Create {
         request_id: RequestId::new("legacy-mock-resume-policy-create")?,
@@ -1851,3 +1838,6 @@ async fn legacy_paused_mock_session_rejects_mcp_resume_while_allowing_stop()
     owner_result?;
     Ok(())
 }
+
+#[path = "m1_money_boundaries_tests.rs"]
+mod m1_money_boundaries_tests;

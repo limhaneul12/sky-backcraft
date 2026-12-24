@@ -5,7 +5,7 @@ P&L and closed-trade statistics. Read-only. The desktop portfolio view reads the
 
 ## Access
 
-- Route: MCP only, with an OAuth grant that includes `trading:read`, or the native desktop.
+- Route: loopback Trading MCP (`backcraft mcp-stdio --role read` or `--role control`), or the native desktop.
 - CLI: not served (private trading reads are MCP-only), so `backcraft tools` does not list it. Use the MCP route.
 
 ## Request

@@ -1366,7 +1366,7 @@
       ]
     },
     "PolicyConditionScope": {
-      "description": "Rules AST or builtin strategy context in which an evaluator guard ran.",
+      "description": "Rules AST context in which an evaluator guard ran.",
       "oneOf": [
         {
           "type": "object",
@@ -1430,23 +1430,6 @@
           "additionalProperties": false,
           "required": [
             "kind"
-          ]
-        },
-        {
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "BUILTIN_STRATEGY"
-            },
-            "strategy": {
-              "$ref": "#/$defs/StrategyKind"
-            }
-          },
-          "additionalProperties": false,
-          "required": [
-            "kind",
-            "strategy"
           ]
         }
       ]
@@ -1754,19 +1737,6 @@
         "PARTIAL_CAPTURE",
         "NOT_CAPTURED",
         "NOT_DECISION_EVENT"
-      ]
-    },
-    "StrategyKind": {
-      "type": "string",
-      "enum": [
-        "S1",
-        "S2",
-        "S3",
-        "S4",
-        "S5",
-        "BUY_AND_HOLD",
-        "S1_COVERAGE_CONTROL",
-        "OTHER"
       ]
     },
     "UnifiedDecisionRationale": {

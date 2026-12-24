@@ -1,4 +1,4 @@
-import type { CandleInterval, ContentHash, DecimalString, StrategyKind, UtcTimestamp } from './common';
+import type { CandleInterval, ContentHash, StrategyKind, UtcTimestamp } from './common';
 
 export interface PolicyRevisionRef {
   policy_id: string;
@@ -17,35 +17,6 @@ export type PolicyConditionRole =
   | 'CLASSIFICATION';
 
 export type CompareOp = 'GT' | 'GTE' | 'LT' | 'LTE' | 'EQ';
-
-export interface StateParameters {
-  ema_length: number;
-  vol_length: number;
-  k: number;
-}
-
-export type BuiltinStrategySpec =
-  | { kind: 'S1'; state: StateParameters }
-  | { kind: 'S2'; entry_length: number; exit_length: number }
-  | {
-      kind: 'S3';
-      trend_length: number;
-      rsi_length: number;
-      entry_threshold: number;
-      exit_threshold: number;
-      max_holding_bars: number;
-      signal_expiry_bars: number;
-    }
-  | {
-      kind: 'S4';
-      state: StateParameters;
-      target_annual_vol: number;
-      vol_floor: number;
-      rebalance_band: DecimalString;
-    }
-  | { kind: 'S5'; state: StateParameters }
-  | { kind: 'BUY_AND_HOLD' }
-  | { kind: 'S1_COVERAGE_CONTROL'; state: StateParameters };
 
 export type PolicyIndicatorKind =
   | { kind: 'OPEN' }
@@ -118,8 +89,6 @@ export type NumericExpr =
   | { op: 'MOVE_SINCE_LAST_FILL_BPS' }
   | { op: 'UTC_HOUR' }
   | { op: 'UTC_MINUTE' }
-  | { op: 'EVIDENCE_MULTIPLIER' }
-  | { op: 'EVIDENCE_COVERAGE' }
   | { op: 'ADD'; left: NumericExpr; right: NumericExpr }
   | { op: 'SUB'; left: NumericExpr; right: NumericExpr }
   | { op: 'MUL'; left: NumericExpr; right: NumericExpr }
@@ -170,9 +139,7 @@ export interface RulesProgram {
   condition_roles?: PolicyConditionRoleDeclaration[];
 }
 
-export type PolicyProgram =
-  | { kind: 'BUILTIN'; strategy: BuiltinStrategySpec | Record<string, unknown> }
-  | { kind: 'RULES'; program: RulesProgram };
+export type PolicyProgram = { kind: 'RULES'; program: RulesProgram };
 
 export interface PolicyDefinition {
   schema_version: string;
@@ -184,7 +151,7 @@ export interface PolicyDefinition {
 export interface PolicyHeader {
   policy_id: string;
   family: StrategyKind;
-  origin: 'BUILTIN' | 'USER';
+  origin: 'USER';
   created_at: UtcTimestamp;
   name: string;
   head: PolicyRevisionRef;
@@ -197,7 +164,7 @@ export interface PolicyRevision {
     revision_number: number;
     parent_revision_id: string | null;
     family: StrategyKind;
-    origin: 'BUILTIN' | 'USER';
+    origin: 'USER';
     definition: PolicyDefinition;
   };
   request_id: string;
@@ -208,7 +175,7 @@ export interface PolicyOverviewEntry {
   policy_id: string;
   name: string;
   description: string;
-  origin: 'USER' | 'BUILTIN';
+  origin: 'USER';
   family: string;
   head_revision_id: string;
   revision_count: number;

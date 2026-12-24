@@ -138,7 +138,7 @@ fn private_pipe_delivers_one_frame_and_eof_without_key_arguments() {
             .take(1024)
             .read_to_end(&mut frame)
             .expect("EOF");
-        let prefix_len = if mode == "public" { 64 } else { 128 };
+        let prefix_len = 64;
         assert!(
             frame[..prefix_len]
                 .iter()
@@ -158,20 +158,14 @@ fn private_pipe_delivers_one_frame_and_eof_without_key_arguments() {
         return;
     }
     let pin = test_binary_pin();
-    for mode in ["public", "oauth", "keys"] {
+    for mode in ["local", "keys"] {
         let token = SecretToken::generate_hex_64().expect("token");
-        let owner = (mode != "public").then(|| SecretToken::generate_hex_64().expect("owner"));
         let pair =
             (mode == "keys").then(|| Pair::new(&"A".repeat(40), &"S".repeat(40)).expect("valid"));
         let mut digest = Sha256::new();
         digest.update(token.as_str().as_bytes());
-        if let Some(code) = &owner {
-            digest.update(code.as_str().as_bytes());
-        }
         let mut command = Command::new(std::env::current_exe().expect("test binary"));
-        command
-            .env("SERVICE_DESKTOP_ACCESS_TOKEN", "dummy")
-            .env("BACKCRAFT_OAUTH_OWNER_CODE", "dummy");
+        command.env("SERVICE_DESKTOP_ACCESS_TOKEN", "dummy");
         configure_protocol(&mut command, pair.is_some());
         command
             .env(CHILD, mode)
@@ -186,8 +180,7 @@ fn private_pipe_delivers_one_frame_and_eof_without_key_arguments() {
             ]);
         let child = process::spawn(&command).expect("suspended signed fixture");
         let (mut child, mut output, _error) =
-            deliver_to_signed_child(child, &token, owner.as_ref(), pair, Some(&pin))
-                .expect("delivery");
+            deliver_to_signed_child(child, &token, pair, Some(&pin)).expect("delivery");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             if let Some(status) = child.try_wait().expect("pipe reader") {
@@ -210,23 +203,13 @@ fn private_pipe_delivers_one_frame_and_eof_without_key_arguments() {
 fn swapped_process_receives_no_frame_even_when_original_path_is_restored() {
     let pin = test_binary_pin();
     let token = SecretToken::generate_hex_64().expect("token");
-    let owner = SecretToken::generate_hex_64().expect("owner");
     let pair = Pair::new(&"A".repeat(40), &"S".repeat(40)).expect("valid");
-    for (code, keys) in [
-        (None, None),
-        (Some(&owner), None),
-        (Some(&owner), Some(pair)),
-    ] {
-        assert_no_delivery_to_swapped_child(&pin, &token, code, keys);
+    for keys in [None, Some(pair)] {
+        assert_no_delivery_to_swapped_child(&pin, &token, keys);
     }
 }
 
-fn assert_no_delivery_to_swapped_child(
-    pin: &str,
-    token: &SecretToken,
-    owner: Option<&SecretToken>,
-    pair: Option<Pair>,
-) {
+fn assert_no_delivery_to_swapped_child(pin: &str, token: &SecretToken, pair: Option<Pair>) {
     let root = tempdir().expect("fixture");
     let dir = root.path().join("Contents/MacOS");
     std::fs::create_dir_all(&dir).expect("fixture");
@@ -254,7 +237,7 @@ fn assert_no_delivery_to_swapped_child(
     std::fs::remove_file(&helper).expect("remove swap");
     std::fs::write(&helper, b"abc").expect("restore");
     verify_helper(&helper, &host, sha).expect("a path recheck alone would pass");
-    assert!(deliver_to_signed_child(child, token, owner, pair, Some(pin)).is_err());
+    assert!(deliver_to_signed_child(child, token, pair, Some(pin)).is_err());
     assert!(!marker.exists());
     let reaped = Command::new("/bin/ps")
         .args(["-p", &pid, "-o", "state="])

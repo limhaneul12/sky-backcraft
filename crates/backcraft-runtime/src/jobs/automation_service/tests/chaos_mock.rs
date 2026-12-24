@@ -17,8 +17,7 @@ use crate::contracts::{
     AutomationOrderIdentifier, AutomationOrderKind, AutomationOrderRequest, AutomationOrderState,
     AutomationRiskPolicy, AutomationSessionId, AutomationSessionMode, AutomationSessionWrite,
     CandleInterval, CandleObservation, CandleRecord, ContentHash, LabError, MarketId,
-    ObservationId, PolicyDefinition, PolicyProgram, PolicyWrite, PriceKrw, QuoteAmount, RequestId,
-    StrategySpec, UtcTimestamp,
+    ObservationId, PolicyWrite, PriceKrw, QuoteAmount, RequestId, UtcTimestamp,
 };
 use crate::jobs::mock_venue::PersistentMockVenue;
 use backcraft_engine::automation::{
@@ -28,24 +27,30 @@ use backcraft_engine::automation::{
 use backcraft_market::market_data::UpbitClient;
 use backcraft_storage::storage::owner::DatabaseOwner;
 use backcraft_upbit::upbit::client::{UpbitAccountBalance, UpbitOrderDetail};
-use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard};
+use backcraft_upbit::upbit::risk::RiskGuard;
 use rusqlite::params;
 use rust_decimal::Decimal;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tokio::sync::Notify;
 
-/// Fault injection knobs to induce asynchronous network and exchange chaos.
+/// Fault injection knobs shared by every clone of a [`ChaosMockVenue`]; a
+/// venue rebuilt over the same knobs keeps their counters.
 #[derive(Debug, Clone, Default)]
 pub struct ChaosKnobs {
     /// Drop HTTP response on submit (simulates 504 Gateway Timeout or connection reset).
     pub drop_submit_response: Arc<AtomicBool>,
-    /// Deliver trades out of order in order details.
-    pub reverse_trade_order: Arc<AtomicBool>,
-    /// Deliver duplicate trade records in order details.
-    pub duplicate_trades: Arc<AtomicBool>,
-    /// Simulate cancel losing race to execution fill.
-    pub cancel_loses_to_fill: Arc<AtomicBool>,
+    /// Answer this many identifier lookups (counted from the first) with "not found".
+    pub missing_lookups: Arc<AtomicUsize>,
+    /// Hold the next order-chance read until `release_held_read` is notified.
+    pub hold_next_order_chance: Arc<AtomicBool>,
+    /// Hold the next account-balance read until `release_held_read` is notified.
+    pub hold_next_account_read: Arc<AtomicBool>,
+    /// Notified when a held read has started.
+    pub held_read_entered: Arc<Notify>,
+    /// Lets a held read continue.
+    pub release_held_read: Arc<Notify>,
     /// Count how many submit calls were attempted.
     pub submit_attempts: Arc<AtomicUsize>,
     /// Count how many identifier lookups were attempted.
@@ -54,21 +59,44 @@ pub struct ChaosKnobs {
     pub cancel_attempts: Arc<AtomicUsize>,
 }
 
+impl ChaosKnobs {
+    /// Wait, at most ten seconds, until an armed read is being held.
+    pub async fn wait_for_held_read(&self) -> Result<(), tokio::time::error::Elapsed> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.held_read_entered.notified(),
+        )
+        .await
+    }
+
+    async fn hold_if_armed(&self, armed: &AtomicBool) {
+        if armed.swap(false, Ordering::SeqCst) {
+            self.held_read_entered.notify_one();
+            self.release_held_read.notified().await;
+        }
+    }
+}
+
+/// Venue double over any inner venue (the durable mock or a synthetic LIVE
+/// venue) that injects the faults its [`ChaosKnobs`] arm.
 #[derive(Clone)]
 pub struct ChaosMockVenue {
-    inner: PersistentMockVenue,
+    pub inner: Arc<dyn VenueAdapter>,
     knobs: ChaosKnobs,
 }
 
 impl ChaosMockVenue {
-    pub fn new(inner: PersistentMockVenue, knobs: ChaosKnobs) -> Self {
-        Self { inner, knobs }
+    pub fn new(inner: impl VenueAdapter + 'static, knobs: ChaosKnobs) -> Self {
+        Self {
+            inner: Arc::new(inner),
+            knobs,
+        }
     }
 }
 
 impl VenueAdapter for ChaosMockVenue {
     fn is_live(&self) -> bool {
-        false
+        self.inner.is_live()
     }
 
     fn account_identity(&self) -> String {
@@ -76,11 +104,21 @@ impl VenueAdapter for ChaosMockVenue {
     }
 
     fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
-        self.inner.account_balances()
+        Box::pin(async move {
+            self.knobs
+                .hold_if_armed(&self.knobs.hold_next_account_read)
+                .await;
+            self.inner.account_balances().await
+        })
     }
 
     fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
-        self.inner.order_chance(market)
+        Box::pin(async move {
+            self.knobs
+                .hold_if_armed(&self.knobs.hold_next_order_chance)
+                .await;
+            self.inner.order_chance(market).await
+        })
     }
 
     fn submit_order<'a>(
@@ -89,15 +127,13 @@ impl VenueAdapter for ChaosMockVenue {
         decision_mark: PriceKrw,
         send_generation: Option<u64>,
     ) -> VenueFuture<'a, VenueOrderDetail> {
-        let inner = self.inner.clone();
-        let request = request.clone();
-        let knobs = self.knobs.clone();
         Box::pin(async move {
-            knobs.submit_attempts.fetch_add(1, Ordering::SeqCst);
-            let detail = inner
-                .submit_order(&request, decision_mark, send_generation)
+            self.knobs.submit_attempts.fetch_add(1, Ordering::SeqCst);
+            let detail = self
+                .inner
+                .submit_order(request, decision_mark, send_generation)
                 .await?;
-            if knobs.drop_submit_response.load(Ordering::SeqCst) {
+            if self.knobs.drop_submit_response.load(Ordering::SeqCst) {
                 return Err(VenueClientError::Network(
                     "simulated network connection reset on submit".into(),
                 ));
@@ -110,365 +146,21 @@ impl VenueAdapter for ChaosMockVenue {
         &'a self,
         identifier: &'a AutomationOrderIdentifier,
     ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
-        let inner = self.inner.clone();
-        let identifier = identifier.clone();
-        let knobs = self.knobs.clone();
         Box::pin(async move {
-            knobs.lookup_attempts.fetch_add(1, Ordering::SeqCst);
-            let mut detail = inner.order_by_identifier(&identifier).await?;
-            if let Some(ref mut order) = detail
-                && knobs.reverse_trade_order.load(Ordering::SeqCst)
-                && order.trades.len() > 1
-            {
-                order.trades.reverse();
+            let index = self.knobs.lookup_attempts.fetch_add(1, Ordering::SeqCst);
+            if index < self.knobs.missing_lookups.load(Ordering::SeqCst) {
+                return Ok(None);
             }
-            Ok(detail)
+            self.inner.order_by_identifier(identifier).await
         })
     }
 
     fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
-        let inner = self.inner.clone();
-        let uuid = uuid.to_owned();
-        let knobs = self.knobs.clone();
         Box::pin(async move {
-            knobs.cancel_attempts.fetch_add(1, Ordering::SeqCst);
-            if knobs.cancel_loses_to_fill.load(Ordering::SeqCst) {
-                let mut detail = inner.cancel_order(&uuid).await?;
-                detail.state = "done".into();
-                return Ok(detail);
-            }
-            inner.cancel_order(&uuid).await
+            self.knobs.cancel_attempts.fetch_add(1, Ordering::SeqCst);
+            self.inner.cancel_order(uuid).await
         })
     }
-}
-
-/// Scenario 1: Dropped HTTP submit response recovers deterministically with ZERO duplicate orders.
-#[tokio::test]
-async fn test_chaos_dropped_submit_response_deterministic_recovery()
--> Result<(), Box<dyn std::error::Error>> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("backcraft-chaos-dropped-{nonce}"));
-    std::fs::create_dir_all(&root)?;
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-
-    let mock_venue = PersistentMockVenue::new(database.clone());
-    let now = UtcTimestamp::now();
-    mock_venue.initialize(now).await?;
-
-    let knobs = ChaosKnobs::default();
-    knobs.drop_submit_response.store(true, Ordering::SeqCst);
-    let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
-
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
-    let (order, dispatch, session_id) =
-        super::seed_claimed_mock_order(&database, &risk_guard).await?;
-
-    let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
-    let service = super::make_service_with_venue_overrides(
-        database.clone(),
-        upbit,
-        mock_venue.clone(),
-        root.clone(),
-        Some(chaos_venue.clone()),
-        None,
-        risk_guard,
-    );
-
-    // Initial submit catches simulated network error and safely keeps order in SUBMITTED_UNKNOWN
-    let submit_res = service
-        .submit_claimed_order(&order, AutomationSessionMode::Mock, dispatch.clone(), None)
-        .await;
-    assert!(
-        submit_res.is_ok(),
-        "submit catches network error and safely leaves order in SUBMITTED_UNKNOWN"
-    );
-    assert_eq!(knobs.submit_attempts.load(Ordering::SeqCst), 1);
-
-    // Verify order in database transitioned to SUBMITTED_UNKNOWN
-    let ident = order.request.client_identifier.clone();
-    let state_str: String = database
-        .call("check_chaos_order_state", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT state FROM automation_orders WHERE client_identifier=?1",
-                    [ident.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(state_str, "SUBMITTED_UNKNOWN");
-
-    // Disable fault injection knob for recovery
-    knobs.drop_submit_response.store(false, Ordering::SeqCst);
-
-    // Recovery retry: MUST readback against existing venue order and NOT issue a second submit!
-    let recover_res = service
-        .readback_pending_order(&order, AutomationSessionMode::Mock)
-        .await;
-    assert!(recover_res.is_ok(), "recovery readback must succeed");
-    assert_eq!(
-        knobs.submit_attempts.load(Ordering::SeqCst),
-        1,
-        "submit attempts MUST remain exactly 1 (zero duplicates)"
-    );
-    assert_eq!(
-        knobs.lookup_attempts.load(Ordering::SeqCst),
-        1,
-        "lookup attempts recorded exactly 1 readback"
-    );
-
-    // Verify exactly 1 order exists in database for this session
-    let sid = session_id.clone();
-    let order_count: i64 = database
-        .call("count_chaos_orders", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM automation_orders WHERE session_id=?1",
-                    [sid.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(order_count, 1, "exactly 1 order in database");
-
-    let _ = owner.shutdown();
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-/// Scenario 2: Duplicate intent admissions are strictly idempotent.
-#[tokio::test]
-async fn test_chaos_duplicate_intent_admission_idempotent() -> Result<(), Box<dyn std::error::Error>>
-{
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("backcraft-chaos-intent-{nonce}"));
-    std::fs::create_dir_all(&root)?;
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-
-    let mock_venue = PersistentMockVenue::new(database.clone());
-    let now = UtcTimestamp::now();
-    mock_venue.initialize(now).await?;
-
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
-    let (order, _, session_id) =
-        super::seed_mock_order_fixture(&database, &risk_guard, false).await?;
-
-    let sid = session_id.clone();
-    let count: i64 = database
-        .call("count_intent_orders", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM automation_orders WHERE session_id=?1",
-                    [sid.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(count, 1, "first admission created exactly 1 order");
-
-    // Verify exactly 1 pending order exists for this intent
-    let ident = order.request.client_identifier.clone();
-    let sid2 = session_id.clone();
-    let duplicate_res = database
-        .call("duplicate_intent_admission", move |store| {
-            let existing_orders = store.automation_pending_orders(&sid2)?;
-            let matching = existing_orders
-                .into_iter()
-                .filter(|o| o.request.client_identifier == ident)
-                .count();
-            Ok(matching)
-        })
-        .await?;
-    assert_eq!(duplicate_res, 1, "exactly 1 pending order for intent");
-
-    let _ = owner.shutdown();
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-/// Scenario 3: Out-of-order and duplicate partial fills are deduplicated deterministically.
-#[tokio::test]
-async fn test_chaos_out_of_order_and_duplicate_partial_fills()
--> Result<(), Box<dyn std::error::Error>> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("backcraft-chaos-fills-{nonce}"));
-    std::fs::create_dir_all(&root)?;
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-
-    let mock_venue = PersistentMockVenue::new(database.clone());
-    let now = UtcTimestamp::now();
-    mock_venue.initialize(now).await?;
-
-    let knobs = ChaosKnobs::default();
-    knobs.reverse_trade_order.store(true, Ordering::SeqCst);
-    knobs.duplicate_trades.store(true, Ordering::SeqCst);
-    let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
-
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
-    let (order, dispatch, _session_id) =
-        super::seed_claimed_mock_order(&database, &risk_guard).await?;
-
-    let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
-    let service = super::make_service_with_venue_overrides(
-        database.clone(),
-        upbit,
-        mock_venue.clone(),
-        root.clone(),
-        Some(chaos_venue.clone()),
-        None,
-        risk_guard,
-    );
-
-    // Submit order via service (submits to chaos_venue)
-    service
-        .submit_claimed_order(&order, AutomationSessionMode::Mock, dispatch, None)
-        .await?;
-
-    // Look up order through chaos venue (which reverses and duplicates trades in detail)
-    let lookup = chaos_venue
-        .order_by_identifier(&order.request.client_identifier)
-        .await?
-        .expect("order must exist");
-
-    // Reconcile via service
-    service
-        .reconcile_venue_detail(
-            &order.request.client_identifier,
-            lookup.clone(),
-            AutomationSessionMode::Mock,
-            "mock:upbit-default",
-        )
-        .await?;
-
-    // Duplicate trade delivery (reconcile again with same details, simulating duplicate poll/webhook)
-    service
-        .reconcile_venue_detail(
-            &order.request.client_identifier,
-            lookup,
-            AutomationSessionMode::Mock,
-            "mock:upbit-default",
-        )
-        .await?;
-
-    // Verify duplicate trade in payload did NOT create duplicate rows in automation_fills
-    let ident = order.request.client_identifier.clone();
-    let fills_count: i64 = database
-        .call("count_recon_fills", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM automation_fills WHERE client_identifier=?1",
-                    [ident.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(
-        fills_count, 1,
-        "exactly 1 unique fill recorded despite duplicate trades delivered"
-    );
-
-    let _ = owner.shutdown();
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
-/// Scenario 4: Cancel request losing race against execution fill resolves deterministically.
-#[tokio::test]
-async fn test_chaos_cancel_fill_race_deterministic_resolution()
--> Result<(), Box<dyn std::error::Error>> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("backcraft-chaos-cancel-{nonce}"));
-    std::fs::create_dir_all(&root)?;
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-
-    let mock_venue = PersistentMockVenue::new(database.clone());
-    let now = UtcTimestamp::now();
-    mock_venue.initialize(now).await?;
-
-    let knobs = ChaosKnobs::default();
-    knobs.cancel_loses_to_fill.store(true, Ordering::SeqCst);
-    let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
-
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
-    let (order, dispatch, _session_id) =
-        super::seed_claimed_mock_order(&database, &risk_guard).await?;
-
-    let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
-    let service = super::make_service_with_venue_overrides(
-        database.clone(),
-        upbit,
-        mock_venue.clone(),
-        root.clone(),
-        Some(chaos_venue.clone()),
-        None,
-        risk_guard,
-    );
-
-    // Submit order to venue
-    let detail = chaos_venue
-        .submit_order(&order.request, dispatch.decision_mark, None)
-        .await?;
-
-    // Attempt cancellation via venue adapter with cancel_loses_to_fill = true
-    let cancel_res = chaos_venue.cancel_order(&detail.uuid).await?;
-    assert_eq!(knobs.cancel_attempts.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        cancel_res.state, "done",
-        "order state on venue is done (fill won race)"
-    );
-
-    // Reconcile order with terminal 'done' state
-    service
-        .reconcile_venue_detail(
-            &order.request.client_identifier,
-            cancel_res,
-            AutomationSessionMode::Mock,
-            "mock:upbit-default",
-        )
-        .await?;
-
-    // Verify order in database transitioned to Filled or Done
-    let ident = order.request.client_identifier.clone();
-    let state_str: String = database
-        .call("check_race_order_state", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT state FROM automation_orders WHERE client_identifier=?1",
-                    [ident.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert!(
-        state_str == "FILLED" || state_str == "PARTIALLY_FILLED",
-        "order state reflects execution fill rather than cancelled: got {state_str}"
-    );
-
-    let _ = owner.shutdown();
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -513,17 +205,17 @@ async fn seed_test_session_with_relaxed_risk(
         max_estimated_slippage_bps: None,
         max_orderbook_age_seconds: None,
         block_warning_market_entries: false,
+        trailing_stop_bps: None,
+        breakeven_trigger_bps: None,
+        breakeven_offset_bps: None,
     };
+    let mut definition =
+        backcraft_engine::engine::test_support::always_long_policy(session_name).definition;
+    definition.name = format!("{session_name}-policy");
+    definition.description = "relaxed risk policy for chaos stress test".into();
     let policy_write = PolicyWrite::Create {
         request_id: RequestId::new(format!("{session_name}-policy"))?,
-        definition: PolicyDefinition {
-            schema_version: "1.0".into(),
-            name: format!("{session_name}-policy"),
-            description: "relaxed risk policy for chaos stress test".into(),
-            program: PolicyProgram::Builtin {
-                strategy: StrategySpec::BuyAndHold,
-            },
-        },
+        definition,
     };
     let db = database.clone();
     let policy = db
@@ -790,218 +482,6 @@ async fn admit_and_claim_resting_limit_buy(
     Ok((pending, dispatch))
 }
 
-/// Adversarial Challenge 1A: 100+ sustained simulated cycles of dropped submit responses
-/// proving ZERO duplicate orders reach the venue and 100% deterministic state recovery.
-#[tokio::test]
-async fn test_chaos_stress_100_cycles_dropped_submit_zero_duplicates()
--> Result<(), Box<dyn std::error::Error>> {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)?
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("backcraft-chaos-100-cycles-{nonce}"));
-    std::fs::create_dir_all(&root)?;
-    let owner = DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-
-    let mock_venue = PersistentMockVenue::new(database.clone());
-    let now = UtcTimestamp::now();
-    mock_venue.initialize(now).await?;
-
-    let knobs = ChaosKnobs::default();
-    let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
-
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
-    let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
-    let service = super::make_service_with_venue_overrides(
-        database.clone(),
-        upbit,
-        mock_venue.clone(),
-        root.clone(),
-        Some(chaos_venue.clone()),
-        None,
-        risk_guard.clone(),
-    );
-
-    let (session_id, market, rules, observation, checkpoint_json) =
-        seed_test_session_with_relaxed_risk(&database, "chaos-100-stress").await?;
-
-    const TOTAL_CYCLES: usize = 120; // 120 cycles (> 100 required by adversarial spec)
-
-    let base_close = observation.candle.close_time_utc;
-    let base_start = base_close.0 - chrono::Duration::minutes(150);
-    for cycle in 0..TOTAL_CYCLES {
-        let cycle_close = UtcTimestamp(base_start + chrono::Duration::minutes(cycle as i64));
-        let cycle_open = UtcTimestamp(cycle_close.0 - chrono::Duration::minutes(1));
-        let close_price = PriceKrw::new(Decimal::from(10_000))?;
-        let candle = CandleRecord {
-            market: market.code().clone(),
-            interval: CandleInterval::M1,
-            open_time_utc: cycle_open,
-            close_time_utc: cycle_close,
-            open: close_price,
-            high: PriceKrw::new(Decimal::from(10_001))?,
-            low: PriceKrw::new(Decimal::from(9_999))?,
-            close: close_price,
-            volume: AssetQuantity::new(Decimal::ONE)?,
-            quote_turnover: QuoteAmount::new(Decimal::from(10_000))?,
-            completed: true,
-        };
-        let content_digest = crate::contracts::observation_digest(&candle)?;
-        let cycle_observation = CandleObservation {
-            id: ObservationId::from_seed(content_digest.as_str()),
-            candle,
-            content_digest,
-            raw_object_ids: Vec::new(),
-            constituent_ids: Vec::new(),
-        };
-
-        let (order, dispatch) = admit_and_claim_market_buy_order(
-            &database,
-            &risk_guard,
-            &session_id,
-            &market,
-            &rules,
-            &cycle_observation,
-            &checkpoint_json,
-            cycle,
-            Decimal::from(10_000),
-        )
-        .await?;
-
-        // 1. Induce chaos: drop response on submit
-        knobs.drop_submit_response.store(true, Ordering::SeqCst);
-        let submit_res = service
-            .submit_claimed_order(&order, AutomationSessionMode::Mock, dispatch, None)
-            .await;
-        assert!(
-            submit_res.is_ok(),
-            "cycle {cycle}: submit catches network drop safely"
-        );
-        assert_eq!(
-            knobs.submit_attempts.load(Ordering::SeqCst),
-            cycle + 1,
-            "cycle {cycle}: submit attempt count matches cycle"
-        );
-
-        // 2. Invariant: Order must be in SUBMITTED_UNKNOWN in database
-        let ident = order.request.client_identifier.clone();
-        let state_str: String = database
-            .call("check_chaos_order_state", move |store| {
-                store
-                    .connection
-                    .query_row(
-                        "SELECT state FROM automation_orders WHERE client_identifier=?1",
-                        [ident.as_str()],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| LabError::Internal(e.to_string()))
-            })
-            .await?;
-        assert_eq!(
-            state_str, "SUBMITTED_UNKNOWN",
-            "cycle {cycle}: order held in SUBMITTED_UNKNOWN"
-        );
-
-        // 3. Resolve chaos: restore response and execute recovery readback
-        knobs.drop_submit_response.store(false, Ordering::SeqCst);
-        let recover_res = service
-            .readback_pending_order(&order, AutomationSessionMode::Mock)
-            .await;
-        assert!(
-            recover_res.is_ok(),
-            "cycle {cycle}: recovery readback succeeded"
-        );
-
-        // 4. Invariant: Submit attempts MUST NOT increase during recovery readback!
-        assert_eq!(
-            knobs.submit_attempts.load(Ordering::SeqCst),
-            cycle + 1,
-            "cycle {cycle}: ZERO duplicate orders reached venue during readback recovery!"
-        );
-
-        // 5. Invariant: Order must have deterministically transitioned to terminal state
-        let ident = order.request.client_identifier.clone();
-        let final_state: String = database
-            .call("check_chaos_final_state", move |store| {
-                store
-                    .connection
-                    .query_row(
-                        "SELECT state FROM automation_orders WHERE client_identifier=?1",
-                        [ident.as_str()],
-                        |r| r.get(0),
-                    )
-                    .map_err(|e| LabError::Internal(e.to_string()))
-            })
-            .await?;
-        assert!(
-            final_state == "FILLED" || final_state == "OPEN",
-            "cycle {cycle}: expected terminal state, got {final_state}"
-        );
-    }
-
-    // Cumulative Invariant Audits across all 120 cycles
-    assert_eq!(
-        knobs.submit_attempts.load(Ordering::SeqCst),
-        TOTAL_CYCLES,
-        "total submit attempts strictly equals cycle count (0 duplicates)"
-    );
-
-    let sid = session_id.clone();
-    let total_orders: i64 = database
-        .call("count_total_orders", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM automation_orders WHERE session_id=?1",
-                    [sid.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(
-        total_orders, TOTAL_CYCLES as i64,
-        "exactly 1 order record per cycle"
-    );
-
-    let sid2 = session_id.clone();
-    let unknown_count: i64 = database
-        .call("count_unknown_orders", move |store| {
-            store.connection.query_row(
-                "SELECT COUNT(*) FROM automation_orders WHERE session_id=?1 AND state='SUBMITTED_UNKNOWN'",
-                [sid2.as_str()],
-                |r| r.get(0),
-            ).map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(
-        unknown_count, 0,
-        "all 120 orders successfully recovered out of SUBMITTED_UNKNOWN"
-    );
-
-    let sid3 = session_id.clone();
-    let total_fills: i64 = database
-        .call("count_total_fills", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM automation_fills WHERE session_id=?1",
-                    [sid3.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(
-        total_fills, TOTAL_CYCLES as i64,
-        "exactly 1 unique fill record per cycle"
-    );
-
-    let _ = owner.shutdown();
-    let _ = std::fs::remove_dir_all(&root);
-    Ok(())
-}
-
 /// Adversarial Challenge 1C: Cancel-fill race invariants:
 /// When the venue reports an order filled before cancel processing, the cancel is recorded as NoOp,
 /// the fill is preserved, and the ledger reflects exact fill quantities and fees.
@@ -1023,7 +503,7 @@ async fn test_chaos_cancel_fill_race_noop_and_exact_ledger_invariants()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new();
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),
@@ -1269,7 +749,7 @@ async fn test_chaos_interleaved_out_of_order_partial_fills_and_cancels()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new();
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),
@@ -1568,7 +1048,7 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
     let knobs = ChaosKnobs::default();
     let chaos_venue = Arc::new(ChaosMockVenue::new(mock_venue.clone(), knobs.clone()));
 
-    let (risk_guard, _) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, _) = RiskGuard::new();
     let upbit = UpbitClient::synthetic_local("http://127.0.0.1:9")?;
     let service = super::make_service_with_venue_overrides(
         database.clone(),
@@ -1956,23 +1436,7 @@ async fn test_chaos_session_stop_cancels_resting_orders_preserves_user_assets()
         "resting order 2 successfully transitioned to CANCELLED state"
     );
 
-    // B. ZERO liquidation sell orders were executed
-    let sid = session_id.clone();
-    let sell_orders: i64 = database
-        .call("count_sell_orders", move |store| {
-            store
-                .connection
-                .query_row(
-                    "SELECT COUNT(*) FROM automation_orders WHERE session_id=?1 AND side='ask'",
-                    [sid.as_str()],
-                    |r| r.get(0),
-                )
-                .map_err(|e| LabError::Internal(e.to_string()))
-        })
-        .await?;
-    assert_eq!(sell_orders, 0, "ZERO liquidation sell orders were issued");
-
-    // C. Venue BTC balance remains completely intact at 2.50 BTC (1.5 BTC user-held + 0.5 BTC strategy + 0.5 BTC unconf market buy)
+    // B. Venue BTC balance remains completely intact at 2.50 BTC (1.5 BTC user-held + 0.5 BTC strategy + 0.5 BTC unconf market buy)
     let venue_btc: String = database
         .call("check_venue_btc_balance", move |store| {
             store

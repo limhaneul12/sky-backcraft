@@ -313,6 +313,39 @@
       ],
       "type": "object"
     },
+    "PaperOrderbookExecutionPolicy": {
+      "additionalProperties": false,
+      "description": "Optional real-time live orderbook VWAP execution policy for simulated paper sessions.\n\nWhen present, genuinely live finalized candles execute immediately at\n`candle.close_time_utc` against a fresh `OrderbookSnapshot` VWAP (no synthetic\nslippage double-counting), while historical catch-up candles automatically\nfall back to causal `NextBarOpen` execution so current live orderbooks never\nleak backward into past bars.",
+      "properties": {
+        "max_estimated_slippage_bps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_orderbook_age_seconds": {
+          "default": 15,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_spread_bps": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BasisPoints"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PassiveFraction": {
       "enum": [
         "QUARTER",
@@ -398,6 +431,16 @@
             "$ref": "#/$defs/PaperMarketStart"
           },
           "type": "array"
+        },
+        "orderbook_execution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PaperOrderbookExecutionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "policy_ref": {
           "$ref": "#/$defs/PolicyRevisionRef"
@@ -542,6 +585,16 @@
         "$ref": "#/$defs/PaperMarketStart"
       },
       "type": "array"
+    },
+    "orderbook_execution": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PaperOrderbookExecutionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "policy_ref": {
       "$ref": "#/$defs/PolicyRevisionRef"

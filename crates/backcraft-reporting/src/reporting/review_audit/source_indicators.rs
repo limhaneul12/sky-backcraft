@@ -1,4 +1,6 @@
-use backcraft_contracts::policy::{PolicyIndicator, PolicyIndicatorKind, PolicyProgram};
+use backcraft_contracts::policy::{
+    PolicyIndicator, PolicyIndicatorKind, PolicyProgram, PolicySeries,
+};
 use backcraft_contracts::{
     CandleInterval, CandleObservation, ContentHash, IndicatorSeedEvidence,
     IndicatorSourceReference, IndicatorSourceSeries, LabError, MarketId, NamedPolicyValue,
@@ -11,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::common::{
     AuditFindings, MAX_AUDIT_BARS, MAX_SERIES, MAX_VALUES, check_serialized_bound, decimal_to_f64,
-    digest_value, tolerance, validate_observation, validate_total_links,
+    tolerance, validate_observation, validate_total_links,
 };
 
 pub const SOURCE_INDICATOR_ABSOLUTE_TOLERANCE: f64 = 1.0e-12;
@@ -95,9 +97,7 @@ pub fn audit_source_indicators(
 ) -> Result<ReviewAuditReport, LabError> {
     validate_source_input(input)?;
 
-    let PolicyProgram::Rules { program } = &input.policy.definition.program else {
-        return unsupported_source_audit(input, Code::BuiltinPolicyUnsupported, "policy.program");
-    };
+    let PolicyProgram::Rules { program } = &input.policy.definition.program;
     if program.indicators.is_empty()
         || program.indicators.iter().any(|indicator| {
             indicator
@@ -206,7 +206,7 @@ fn unsupported_source_audit(
     let mut findings = AuditFindings::new(
         ReviewAuditKind::SourceIndicatorAudit,
         ReviewAuditBasis::RecomputedFromRetainedSourceBars,
-        digest_value(input)?,
+        ContentHash::of_value(input)?,
         vec![input.policy.reference.definition_digest.clone()],
     );
     findings.unsupported(code, path);
@@ -276,7 +276,7 @@ fn source_evidence_digests(
         })
         .collect::<Vec<_>>();
     projections.sort_by_key(|series| series.interval.duration().num_seconds());
-    let evidence_digest = digest_value(&SourceEvidenceProjection {
+    let evidence_digest = ContentHash::of_value(&SourceEvidenceProjection {
         policy: &input.policy,
         saved_policy_ref: &input.saved_policy_ref,
         market: &input.market,
@@ -617,21 +617,22 @@ fn same_observation(left: &CandleObservation, right: &CandleObservation) -> bool
 
 fn indicator_warmup(kind: &PolicyIndicatorKind) -> Result<usize, LabError> {
     Ok(match kind {
-        PolicyIndicatorKind::Sma { window }
-        | PolicyIndicatorKind::Ema { window }
+        PolicyIndicatorKind::Sma { window, .. }
+        | PolicyIndicatorKind::Ema { window, .. }
+        | PolicyIndicatorKind::Vwap { window }
         | PolicyIndicatorKind::BollingerUpper { window, .. }
         | PolicyIndicatorKind::BollingerLower { window, .. }
         | PolicyIndicatorKind::BollingerBandwidth { window, .. }
         | PolicyIndicatorKind::BollingerPercentB { window, .. }
-        | PolicyIndicatorKind::ZScore { window }
-        | PolicyIndicatorKind::DrawdownFromHigh { window } => *window,
-        PolicyIndicatorKind::Rsi { window }
-        | PolicyIndicatorKind::SampleVol { window }
-        | PolicyIndicatorKind::AnnualVol { window }
-        | PolicyIndicatorKind::PriorHigh { window }
-        | PolicyIndicatorKind::PriorLow { window }
+        | PolicyIndicatorKind::ZScore { window, .. }
+        | PolicyIndicatorKind::DrawdownFromHigh { window, .. } => *window,
+        PolicyIndicatorKind::Rsi { window, .. }
+        | PolicyIndicatorKind::SampleVol { window, .. }
+        | PolicyIndicatorKind::AnnualVol { window, .. }
+        | PolicyIndicatorKind::PriorHigh { window, .. }
+        | PolicyIndicatorKind::PriorLow { window, .. }
         | PolicyIndicatorKind::Atr { window }
-        | PolicyIndicatorKind::Roc { window } => window
+        | PolicyIndicatorKind::Roc { window, .. } => window
             .checked_add(1)
             .ok_or_else(|| LabError::ResourceLimit("source indicator warmup overflow".into()))?,
         PolicyIndicatorKind::MacdLine { slow_window, .. } => *slow_window,
@@ -698,9 +699,9 @@ fn recompute_indicator(
     }
     if matches!(
         &indicator.indicator,
-        PolicyIndicatorKind::SampleVol { window: 1 }
-            | PolicyIndicatorKind::AnnualVol { window: 1 }
-            | PolicyIndicatorKind::ZScore { window: 0 | 1 }
+        PolicyIndicatorKind::SampleVol { window: 1, .. }
+            | PolicyIndicatorKind::AnnualVol { window: 1, .. }
+            | PolicyIndicatorKind::ZScore { window: 0 | 1, .. }
     ) {
         return IndicatorResult::Unsupported(format!(
             "indicators.{}.sample_variance_requires_two_returns",
@@ -737,82 +738,80 @@ fn recompute_indicator_value(
     series: &PreparedSeries<'_>,
     interval: CandleInterval,
 ) -> Option<f64> {
+    use PolicyIndicatorKind as K;
+    use backcraft_engine::strategy::indicators::{BollingerOutput as B, MacdOutput as M};
     match kind {
-        PolicyIndicatorKind::Open => current_field(series, "open"),
-        PolicyIndicatorKind::High => current_field(series, "high"),
-        PolicyIndicatorKind::Low => current_field(series, "low"),
-        PolicyIndicatorKind::Close => current_field(series, "close"),
-        PolicyIndicatorKind::Volume => current_field(series, "volume"),
-        PolicyIndicatorKind::QuoteTurnover => current_field(series, "quote_turnover"),
-        PolicyIndicatorKind::Sma { window } => sma(series, *window),
-        PolicyIndicatorKind::Ema { window } => ema(series, *window),
-        PolicyIndicatorKind::Rsi { window } => rsi(series, *window),
-        PolicyIndicatorKind::SampleVol { window } => sample_vol(series, *window),
-        PolicyIndicatorKind::AnnualVol { window } => {
-            sample_vol(series, *window).and_then(|value| annualize(value, interval))
+        K::Open => current_field(series, "open"),
+        K::High => current_field(series, "high"),
+        K::Low => current_field(series, "low"),
+        K::Close => current_field(series, "close"),
+        K::Volume => current_field(series, "volume"),
+        K::QuoteTurnover => current_field(series, "quote_turnover"),
+        K::Sma { window, series: s } => sma(series, *s, *window),
+        K::Ema { window, series: s } => ema(series, *s, *window),
+        K::Rsi { window, series: s } => rsi(series, *s, *window),
+        K::SampleVol { window, series: s } => sample_vol(series, *s, *window),
+        K::AnnualVol { window, series: s } => {
+            sample_vol(series, *s, *window).and_then(|value| annualize(value, interval))
         }
-        PolicyIndicatorKind::PriorHigh { window } => prior_extreme(series, *window, true),
-        PolicyIndicatorKind::PriorLow { window } => prior_extreme(series, *window, false),
-        PolicyIndicatorKind::Atr { window } => atr(series, *window),
-        PolicyIndicatorKind::BollingerUpper { window, multiplier } => bollinger(
-            series,
-            *window,
-            *multiplier,
-            backcraft_engine::strategy::indicators::BollingerOutput::Upper,
-        ),
-        PolicyIndicatorKind::BollingerLower { window, multiplier } => bollinger(
-            series,
-            *window,
-            *multiplier,
-            backcraft_engine::strategy::indicators::BollingerOutput::Lower,
-        ),
-        PolicyIndicatorKind::BollingerBandwidth { window, multiplier } => bollinger(
-            series,
-            *window,
-            *multiplier,
-            backcraft_engine::strategy::indicators::BollingerOutput::Bandwidth,
-        ),
-        PolicyIndicatorKind::BollingerPercentB { window, multiplier } => bollinger(
-            series,
-            *window,
-            *multiplier,
-            backcraft_engine::strategy::indicators::BollingerOutput::PercentB,
-        ),
-        PolicyIndicatorKind::MacdLine {
+        K::PriorHigh { window, series: s } => prior_extreme(series, *s, *window, true),
+        K::PriorLow { window, series: s } => prior_extreme(series, *s, *window, false),
+        K::Atr { window } => atr(series, *window),
+        K::Vwap { window } => vwap(series, *window),
+        K::BollingerUpper {
+            window,
+            multiplier,
+            series: s,
+        } => bollinger(series, *s, *window, *multiplier, B::Upper),
+        K::BollingerLower {
+            window,
+            multiplier,
+            series: s,
+        } => bollinger(series, *s, *window, *multiplier, B::Lower),
+        K::BollingerBandwidth {
+            window,
+            multiplier,
+            series: s,
+        } => bollinger(series, *s, *window, *multiplier, B::Bandwidth),
+        K::BollingerPercentB {
+            window,
+            multiplier,
+            series: s,
+        } => bollinger(series, *s, *window, *multiplier, B::PercentB),
+        K::MacdLine {
             fast_window,
             slow_window,
-        } => macd(
-            series,
-            *fast_window,
-            *slow_window,
-            None,
-            backcraft_engine::strategy::indicators::MacdOutput::Line,
-        ),
-        PolicyIndicatorKind::MacdSignal {
+            series: s,
+        } => macd(series, *s, *fast_window, *slow_window, None, M::Line),
+        K::MacdSignal {
             fast_window,
             slow_window,
             signal_window,
+            series: s,
         } => macd(
             series,
+            *s,
             *fast_window,
             *slow_window,
             Some(*signal_window),
-            backcraft_engine::strategy::indicators::MacdOutput::Signal,
+            M::Signal,
         ),
-        PolicyIndicatorKind::MacdHistogram {
+        K::MacdHistogram {
             fast_window,
             slow_window,
             signal_window,
+            series: s,
         } => macd(
             series,
+            *s,
             *fast_window,
             *slow_window,
             Some(*signal_window),
-            backcraft_engine::strategy::indicators::MacdOutput::Histogram,
+            M::Histogram,
         ),
-        PolicyIndicatorKind::ZScore { window } => z_score(series, *window),
-        PolicyIndicatorKind::Roc { window } => roc(series, *window),
-        PolicyIndicatorKind::DrawdownFromHigh { window } => drawdown_from_high(series, *window),
+        K::ZScore { window, series: s } => z_score(series, *s, *window),
+        K::Roc { window, series: s } => roc(series, *s, *window),
+        K::DrawdownFromHigh { window, series: s } => drawdown_from_high(series, *s, *window),
     }
 }
 
@@ -841,16 +840,26 @@ fn current_field(series: &PreparedSeries<'_>, field: &str) -> Option<f64> {
     decimal_to_f64(value, field).ok()
 }
 
-fn closes(series: &PreparedSeries<'_>) -> Option<Vec<f64>> {
+fn series_values(series: &PreparedSeries<'_>, selector: PolicySeries) -> Option<Vec<f64>> {
     series
         .bars
         .iter()
-        .map(|bar| decimal_to_f64(bar.candle.close.get(), "close").ok())
+        .map(|bar| {
+            let value = match selector {
+                PolicySeries::Open => bar.candle.open.get(),
+                PolicySeries::High => bar.candle.high.get(),
+                PolicySeries::Low => bar.candle.low.get(),
+                PolicySeries::Close => bar.candle.close.get(),
+                PolicySeries::Volume => bar.candle.volume.get(),
+                PolicySeries::QuoteTurnover => bar.candle.quote_turnover.get(),
+            };
+            decimal_to_f64(value, selector.code()).ok()
+        })
         .collect()
 }
 
-fn sma(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
-    let data = closes(series)?;
+fn sma(series: &PreparedSeries<'_>, selector: PolicySeries, window: usize) -> Option<f64> {
+    let data = series_values(series, selector)?;
     let tail = data.get(data.len().checked_sub(window)?..)?;
     if !tail_is_contiguous(series, window) {
         return None;
@@ -859,7 +868,7 @@ fn sma(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
     average.is_finite().then_some(average)
 }
 
-fn ema(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
+fn ema(series: &PreparedSeries<'_>, selector: PolicySeries, window: usize) -> Option<f64> {
     if series.source.seed.history_scope != SourceHistoryScope::CompleteFromSeed
         || series.source.seed.original_seed_observation_id.as_ref()
             != series.bars.first().map(|bar| &bar.id)
@@ -867,15 +876,15 @@ fn ema(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
     {
         return None;
     }
-    let data = closes(series)?;
+    let data = series_values(series, selector)?;
     if data.len() < window {
         return None;
     }
     let length = f64::from(u32::try_from(window).ok()?);
     let mut value = data[..window].iter().sum::<f64>() / length;
     let alpha = 2.0 / (length + 1.0);
-    for close in &data[window..] {
-        value = alpha.mul_add(*close - value, value);
+    for point in &data[window..] {
+        value = alpha.mul_add(*point - value, value);
         if !value.is_finite() {
             return None;
         }
@@ -883,7 +892,7 @@ fn ema(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn rsi(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
+fn rsi(series: &PreparedSeries<'_>, selector: PolicySeries, window: usize) -> Option<f64> {
     if series.source.seed.history_scope != SourceHistoryScope::CompleteFromSeed
         || series.source.seed.original_seed_observation_id.as_ref()
             != series.bars.first().map(|bar| &bar.id)
@@ -891,7 +900,7 @@ fn rsi(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
     {
         return None;
     }
-    let data = closes(series)?;
+    let data = series_values(series, selector)?;
     if data.len() < window.checked_add(1)? {
         return None;
     }
@@ -928,8 +937,8 @@ fn rsi(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
-fn sample_vol(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
-    let data = closes(series)?;
+fn sample_vol(series: &PreparedSeries<'_>, selector: PolicySeries, window: usize) -> Option<f64> {
+    let data = series_values(series, selector)?;
     let required = window.checked_add(1)?;
     let tail = data.get(data.len().checked_sub(required)?..)?;
     if !tail_is_contiguous(series, required) {
@@ -962,27 +971,44 @@ fn annualize(sigma: f64, interval: CandleInterval) -> Option<f64> {
     annual.is_finite().then_some(annual)
 }
 
-fn prior_extreme(series: &PreparedSeries<'_>, window: usize, maximum: bool) -> Option<f64> {
+fn prior_extreme(
+    series: &PreparedSeries<'_>,
+    selector: PolicySeries,
+    window: usize,
+    maximum: bool,
+) -> Option<f64> {
     let end = series.bars.len().checked_sub(1)?;
     let start = end.checked_sub(window)?;
     if !tail_is_contiguous(series, window.checked_add(1)?) {
         return None;
     }
-    let values = series.bars[start..end]
-        .iter()
-        .map(|bar| {
-            if maximum {
-                decimal_to_f64(bar.candle.high.get(), "prior high").ok()
-            } else {
-                decimal_to_f64(bar.candle.low.get(), "prior low").ok()
-            }
-        })
-        .collect::<Option<Vec<_>>>()?;
+    let values = series_values(series, selector)?;
+    let slice = values.get(start..end)?;
     if maximum {
-        values.into_iter().reduce(f64::max)
+        slice.iter().copied().reduce(f64::max)
     } else {
-        values.into_iter().reduce(f64::min)
+        slice.iter().copied().reduce(f64::min)
     }
+}
+
+fn vwap(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
+    let start = series.bars.len().checked_sub(window)?;
+    if !tail_is_contiguous(series, window) {
+        return None;
+    }
+    let mut pv_sum = 0.0;
+    let mut vol_sum = 0.0;
+    for bar in &series.bars[start..] {
+        let turnover = decimal_to_f64(bar.candle.quote_turnover.get(), "vwap turnover").ok()?;
+        let volume = decimal_to_f64(bar.candle.volume.get(), "vwap volume").ok()?;
+        pv_sum += turnover;
+        vol_sum += volume;
+    }
+    if vol_sum <= 0.0 {
+        return None;
+    }
+    let value = pv_sum / vol_sum;
+    value.is_finite().then_some(value)
 }
 
 fn atr(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
@@ -1007,11 +1033,12 @@ fn atr(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
 
 fn bollinger(
     series: &PreparedSeries<'_>,
+    selector: PolicySeries,
     window: usize,
     multiplier: f64,
     output: backcraft_engine::strategy::indicators::BollingerOutput,
 ) -> Option<f64> {
-    let data = closes(series)?;
+    let data = series_values(series, selector)?;
     let tail = data.get(data.len().checked_sub(window)?..)?;
     if !tail_is_contiguous(series, window) {
         return None;
@@ -1019,14 +1046,15 @@ fn bollinger(
     let mut state =
         backcraft_engine::strategy::indicators::Bollinger::new(window, multiplier, output);
     let mut last = None;
-    for close in tail {
-        last = state.update(*close).ok()?;
+    for point in tail {
+        last = state.update(*point).ok()?;
     }
     last
 }
 
 fn macd(
     series: &PreparedSeries<'_>,
+    selector: PolicySeries,
     fast_window: usize,
     slow_window: usize,
     signal_window: Option<usize>,
@@ -1039,7 +1067,7 @@ fn macd(
     {
         return None;
     }
-    let data = closes(series)?;
+    let data = series_values(series, selector)?;
     let mut state = backcraft_engine::strategy::indicators::Macd::new(
         fast_window,
         slow_window,
@@ -1047,48 +1075,52 @@ fn macd(
         output,
     );
     let mut last = None;
-    for close in data {
-        last = state.update(close).ok()?;
+    for point in data {
+        last = state.update(point).ok()?;
     }
     last
 }
 
-fn z_score(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
-    let data = closes(series)?;
+fn z_score(series: &PreparedSeries<'_>, selector: PolicySeries, window: usize) -> Option<f64> {
+    let data = series_values(series, selector)?;
     let tail = data.get(data.len().checked_sub(window)?..)?;
     if !tail_is_contiguous(series, window) {
         return None;
     }
     let mut state = backcraft_engine::strategy::indicators::ZScore::new(window);
     let mut last = None;
-    for close in tail {
-        last = state.update(*close).ok()?;
+    for point in tail {
+        last = state.update(*point).ok()?;
     }
     last
 }
 
-fn roc(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
-    let data = closes(series)?;
+fn roc(series: &PreparedSeries<'_>, selector: PolicySeries, window: usize) -> Option<f64> {
+    let data = series_values(series, selector)?;
     let required = window.checked_add(1)?;
     let tail = data.get(data.len().checked_sub(required)?..)?;
     if !tail_is_contiguous(series, required) {
         return None;
     }
     let prior = *tail.first()?;
-    let close = *tail.last()?;
-    let value = (close - prior) / prior;
+    let point = *tail.last()?;
+    let value = (point - prior) / prior;
     value.is_finite().then_some(value)
 }
 
-fn drawdown_from_high(series: &PreparedSeries<'_>, window: usize) -> Option<f64> {
-    let data = closes(series)?;
+fn drawdown_from_high(
+    series: &PreparedSeries<'_>,
+    selector: PolicySeries,
+    window: usize,
+) -> Option<f64> {
+    let data = series_values(series, selector)?;
     let tail = data.get(data.len().checked_sub(window)?..)?;
     if !tail_is_contiguous(series, window) {
         return None;
     }
-    let close = *tail.last()?;
-    let peak = tail.iter().copied().fold(close, f64::max);
-    let value = (peak - close) / peak;
+    let point = *tail.last()?;
+    let peak = tail.iter().copied().fold(point, f64::max);
+    let value = (peak - point) / peak;
     value.is_finite().then_some(value)
 }
 

@@ -21,7 +21,7 @@ use std::io::Read as _;
 use std::path::PathBuf;
 
 /// `(version, name, SHA-256 of the SQL file)` of every migration, in order.
-const MIGRATION_PINS: [(i64, &str, &str); 33] = [
+const MIGRATION_PINS: [(i64, &str, &str); 36] = [
     (
         1,
         "0001_initial",
@@ -187,13 +187,41 @@ const MIGRATION_PINS: [(i64, &str, &str); 33] = [
         "0033_strategy_capital_allocations",
         "2036d5123eda7f40cce217f9b66380e0f103e05cd72d79f80fdf599ed582d4fd",
     ),
+    (
+        34,
+        "0034_hot_read_indexes",
+        "47a6e604f2761f11425c9db17bebda19915077c20d8dc67c124ba86e834f16c1",
+    ),
+    (
+        35,
+        "0035_automation_tactical_order",
+        "224dc2cbef7c1d565d4c55b4775f5de727cb8a6ef014ecfbfdb1dd5edbdce029",
+    ),
+    (
+        36,
+        "0036_drop_retired_tables",
+        "7bf904565877d1778808d73a21d9a59c8b5914a1452a7687bfbc5d190c953fcc",
+    ),
 ];
 
 /// Migrations the compatibility fixture was written at.
 const FIXTURE_MIGRATIONS: usize = 28;
 
+/// Tables dropped by migration 0036; empty in the fixture and absent after upgrade.
+const TABLES_DROPPED_AFTER_FIXTURE: [&str; 9] = [
+    "dataset_derivations",
+    "dataset_observation_constituents",
+    "evidence_snapshot_members",
+    "evidence_snapshots",
+    "evidence_version_markets",
+    "evidence_version_sources",
+    "evidence_versions",
+    "oauth_public_clients",
+    "observation_constituents",
+];
+
 /// Tables added after the fixture was written; it upgrades to them empty.
-const TABLES_ADDED_AFTER_FIXTURE: [&str; 13] = [
+const TABLES_ADDED_AFTER_FIXTURE: [&str; 14] = [
     "automation_account_asset_flow_acknowledgements",
     "automation_account_capital_caps",
     "automation_adoption_audit_events",
@@ -206,12 +234,13 @@ const TABLES_ADDED_AFTER_FIXTURE: [&str; 13] = [
     "automation_strategy_approvals",
     "automation_strategy_capital_allocations",
     "automation_strategy_capital_events",
+    "automation_synthetic_observations",
     "trading_control_emergency_clears",
 ];
 
 /// Digest of the ordered `sqlite_master` dump of a freshly migrated database.
 const FRESH_SCHEMA_DIGEST: &str =
-    "021822a547f4db581ee060971c440449dca63b23ddb3be96f6e172856dd7a390";
+    "28b5a99e8a129cd13c3b699d47f05f7a2edaf26f94e0c8fb759bc250d41b666d";
 
 /// Digest of every row of every table in the compatibility fixture.
 const FIXTURE_ROWS_DIGEST: &str =
@@ -458,6 +487,29 @@ fn fill_receipts_survive_upgrade_vacuum_late_arrival_and_restart() {
     );
 }
 
+fn read_surviving_plans(
+    conn: &Connection,
+) -> Vec<(String, String, String, String, String, String)> {
+    conn.prepare(
+        "SELECT id, request_id, config_digest, input_digest, original_request_json, \
+         resolved_plan_json FROM plans ORDER BY id",
+    )
+    .expect("prepare plans query")
+    .query_map([], |row| {
+        Ok((
+            row.get(0)?,
+            row.get(1)?,
+            row.get(2)?,
+            row.get(3)?,
+            row.get(4)?,
+            row.get(5)?,
+        ))
+    })
+    .expect("query plans")
+    .collect::<Result<Vec<_>, _>>()
+    .expect("read plans")
+}
+
 #[test]
 fn a_database_written_before_the_move_upgrades_through_later_migrations_with_unchanged_rows() {
     let root = TempRoot::new("fixture");
@@ -471,7 +523,18 @@ fn a_database_written_before_the_move_upgrades_through_later_migrations_with_unc
     let before = Connection::open(&path).expect("open fixture");
     assert_eq!(ledger(&before), pinned_ledger()[..FIXTURE_MIGRATIONS]);
     assert_eq!(rows_digest(&before), FIXTURE_ROWS_DIGEST);
-    let rows_before = rows_digest_except(&before, &["schema_migrations"]);
+    for table in TABLES_DROPPED_AFTER_FIXTURE {
+        let rows: i64 = before
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count retired table before upgrade");
+        assert_eq!(rows, 0, "retired table {table} must be empty in fixture");
+    }
+    let plans_before = read_surviving_plans(&before);
+    let mut excluded_before = vec!["schema_migrations", "plans"];
+    excluded_before.extend(TABLES_DROPPED_AFTER_FIXTURE);
+    let rows_before = rows_digest_except(&before, &excluded_before);
     drop(before);
 
     let store = Store::open(&root.0).expect("open fixture with the current storage code");
@@ -508,7 +571,36 @@ fn a_database_written_before_the_move_upgrades_through_later_migrations_with_unc
 
     let after = Connection::open(&path).expect("reopen fixture");
     assert_eq!(ledger(&after), pinned_ledger());
-    let mut upgraded = vec!["schema_migrations"];
+    for table in TABLES_DROPPED_AFTER_FIXTURE {
+        let exists: i64 = after
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                [table],
+                |row| row.get(0),
+            )
+            .expect("check dropped table");
+        assert_eq!(exists, 0, "retired table {table} should be dropped by v36");
+    }
+    let plan_columns: Vec<String> = after
+        .prepare("PRAGMA table_info(plans)")
+        .expect("prepare plans table_info")
+        .query_map([], |row| row.get::<_, String>(1))
+        .expect("query plans table_info")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("read plans table_info");
+    assert_eq!(
+        plan_columns,
+        vec![
+            "id",
+            "request_id",
+            "config_digest",
+            "input_digest",
+            "original_request_json",
+            "resolved_plan_json"
+        ]
+    );
+    assert_eq!(read_surviving_plans(&after), plans_before);
+    let mut upgraded = vec!["schema_migrations", "plans"];
     upgraded.extend(TABLES_ADDED_AFTER_FIXTURE);
     assert_eq!(rows_digest_except(&after, &upgraded), rows_before);
     for table in TABLES_ADDED_AFTER_FIXTURE {

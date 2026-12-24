@@ -49,20 +49,12 @@ fn no_control_read_is_unknown_and_never_worded_off() {
     assert_eq!(status.source, None);
     assert_eq!(status.observed_at_utc, None);
 
-    let view = session_status_view(&live_session(), status.state);
-    assert_eq!(view.mode_label, "LIVE · 전송 미확인");
-    assert_eq!(
-        view.mode_glyph,
-        Some(super::super::LiveOpsGlyphDto::Unknown)
-    );
-    assert!(
-        !view.combined_label.contains("OFF"),
-        "{}",
-        view.combined_label
-    );
+    let view = session_status_view(&live_session());
+    assert!(!view.stop_only);
+    assert!(!view.has_error);
 
-    let roster = build_live_roster(&[live_session()], &HashMap::new(), status.state);
-    assert_eq!(roster[0].status_view.mode_label, "LIVE · 전송 미확인");
+    let roster = build_live_roster(&[live_session()], &HashMap::new());
+    assert_eq!(roster.len(), 1);
 
     // Without a session readiness read the control cell cannot say OFF either.
     let cell = build_control_cell(Some(&live_session()), None, false, status.state);
@@ -79,24 +71,16 @@ fn a_control_read_of_disabled_is_off_and_enabled_is_on() {
     assert_eq!(off.reason, None);
     assert_eq!(off.source.as_deref(), Some("TRADING_CONTROL"));
     assert_eq!(off.observed_at_utc.as_deref(), Some("2026-12-09T10:00:00Z"));
-    assert_eq!(
-        session_status_view(&live_session(), off.state).mode_label,
-        "LIVE · 전송 OFF"
-    );
 
     let on = live_send_status(None, Some(&trading_control(true)));
     assert_eq!(on.state, LiveSendStateDto::On);
-    assert_eq!(
-        session_status_view(&live_session(), on.state).mode_label,
-        "LIVE · 전송 ON"
-    );
 }
 
 #[tokio::test]
 async fn bundle_without_control_services_reports_unknown_live_send() {
     let root = LiveOpsTempRoot::new("live-send-unknown");
     let owner = DatabaseOwner::open(root.0.clone()).expect("open db");
-    let app = super::super::super::router(owner.handle(), None);
+    let app = super::super::super::router(owner.handle());
     let (status, body) = post_live_ops(app, b"{}").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["live_send_state"]["state"], "UNKNOWN");
@@ -133,14 +117,10 @@ fn readiness_fallback_gives_the_roster_and_the_gate_one_answer() {
     assert_eq!(resolved.source.as_deref(), Some("SESSION_READINESS"));
     assert_eq!(resolved.reason, None);
 
-    let roster = build_live_roster(
-        std::slice::from_ref(&session),
-        &HashMap::new(),
-        resolved.state,
-    );
+    let roster = build_live_roster(std::slice::from_ref(&session), &HashMap::new());
     let gate = build_gate_model(Some(&session), Some(&dashboard), None, None, None);
-    assert_eq!(roster[0].status_view.mode_label, "LIVE · 전송 ON");
-    assert_eq!(gate.cells[0].headline, roster[0].status_view.mode_label);
+    assert_eq!(roster.len(), 1);
+    assert_eq!(gate.cells[0].headline, "LIVE · 전송 ON");
 
     // A non-LIVE selection is no evidence about live sending.
     let mock = make_session(

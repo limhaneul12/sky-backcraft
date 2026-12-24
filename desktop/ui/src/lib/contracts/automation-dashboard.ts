@@ -48,7 +48,6 @@ export type AutomationProtectionBlocker =
   | 'EMERGENCY_STOP'
   | 'ADMISSION_BLOCKED'
   | 'LIVE_SEND_DISABLED'
-  | 'ORDER_LIMIT'
   | 'ORDER_BOUNDS'
   | 'ORDER_RULES_UNKNOWN'
   | 'ADMISSION_UNKNOWN';

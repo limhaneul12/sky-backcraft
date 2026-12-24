@@ -72,8 +72,6 @@ pub enum PreviewError {
         available: Decimal,
         required: Decimal,
     },
-    #[error("Preview expired at {expired_at}")]
-    Expired { expired_at: DateTime<Utc> },
     #[error("Orderbook liquidity guard rejected order ({code:?}): {detail}")]
     OrderbookLiquidityRejected {
         code: OrderbookGuardViolationCode,

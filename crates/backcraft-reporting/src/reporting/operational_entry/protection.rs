@@ -226,16 +226,9 @@ fn check_account(
         Some(amount) if amount < quantity.get() => blockers.push(Blocker::InsufficientFreeBalance),
         Some(_) => {}
     }
-    let usage = &account.risk;
-    if usage.open_order_count >= usage.open_order_limit
-        || usage
-            .orders_in_interval
-            .is_some_and(|used| used >= usage.orders_per_interval_limit)
-    {
-        blockers.push(Blocker::OrderLimit);
-    }
-    // Entry budgets are not exit gates. Storage owns the exact list of loss
-    // reasons waived only for a reducing sell with sufficient free balance.
+    // Entry budgets (including open-order and per-interval order limits) are not
+    // exit gates. Storage owns the exact list of loss reasons waived only for a
+    // reducing sell with sufficient free balance.
     let loss_only = account.effective_loss.admission_blocked && loss_waiver;
     // A held stop is not refused by the hold itself (judged above).
     let held = stop_runs_while_held(session);
@@ -259,15 +252,14 @@ fn check_account(
         && !blockers.contains(&Blocker::AdmissionBlocked)
     {
         blockers.push(Blocker::AdmissionBlocked);
-    } else if usage.orders_in_interval.is_none()
-        || (blockers
-            .iter()
-            .all(|reason| *reason == Blocker::OrderRulesUnknown)
-            && (unclassified
-                || (!account.capabilities.can_submit_orders
-                    && !loss_only
-                    && !held
-                    && !entry_only_cleared)))
+    } else if blockers
+        .iter()
+        .all(|reason| *reason == Blocker::OrderRulesUnknown)
+        && (unclassified
+            || (!account.capabilities.can_submit_orders
+                && !loss_only
+                && !held
+                && !entry_only_cleared))
     {
         blockers.push(Blocker::AdmissionUnknown);
     }

@@ -62,3 +62,28 @@ pub(crate) fn build_identity() -> Result<&'static BuildIdentity, LabError> {
         ))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_different_build_identity_is_refused() {
+        const OTHER: BuildIdentity = BuildIdentity {
+            git_revision: "other",
+            source_sha256: "3333333333333333333333333333333333333333333333333333333333333333",
+            lockfile_sha256: "4444444444444444444444444444444444444444444444444444444444444444",
+            toolchain: "other-toolchain",
+        };
+        // Tests share one process: install the identity tests already fall back
+        // to, then try a different one.
+        let current = *build_identity().expect("test identity");
+        let leaked: &'static BuildIdentity = Box::leak(Box::new(current));
+        assert!(install_build_identity(leaked).is_ok());
+        assert!(install_build_identity(leaked).is_ok());
+        assert!(matches!(
+            install_build_identity(&OTHER),
+            Err(LabError::Conflict(_))
+        ));
+    }
+}

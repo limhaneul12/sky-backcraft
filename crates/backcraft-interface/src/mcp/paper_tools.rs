@@ -178,7 +178,7 @@ impl LabMcpService {
         if query.requires_trading_read()
             && let Err(error) = self.require_trading_read(&context)
         {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let result = self.jobs.decision_analysis_query(query).await;
         match detail {

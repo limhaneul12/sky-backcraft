@@ -120,7 +120,6 @@ impl Server {
             .args(["--port", "0"])
             .args(extra)
             .env_remove("SERVICE_DESKTOP_ACCESS_TOKEN")
-            .env_remove("BACKCRAFT_OAUTH_OWNER_CODE")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log)?);
@@ -443,18 +442,6 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
             "CLI listing omitted {moved}"
         );
     }
-    for private in [
-        "live_order_control",
-        "trading_control",
-        "automation_session_write",
-    ] {
-        assert!(
-            !lines
-                .iter()
-                .any(|line| line.starts_with(&format!("{private}\t"))),
-            "{private} listed"
-        );
-    }
 
     let schema_output = cli(&root, &["tool-schema", "policy_write"], None)?;
     assert!(
@@ -544,7 +531,7 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
         &root,
         &["call", "policy_write", "--request", "-"],
         Some(
-            r#"{"action":"create","request_id":"cli-e2e-policy","definition":{"schema_version":"1.0","name":"CLI e2e policy","description":"loopback CLI authoring","program":{"kind":"BUILTIN","strategy":{"kind":"BUY_AND_HOLD"}}}}"#,
+            r#"{"action":"create","request_id":"cli-e2e-policy","definition":{"schema_version":"1.0","name":"CLI e2e policy","description":"loopback CLI authoring","program":{"kind":"RULES","program":{"indicators":[],"states":[],"rules":[],"fallback":{"kind":"WEIGHT","value":{"op":"CONSTANT","value":1.0}},"signal_expiry":{"kind":"END_OF_RANGE"}}}}}"#,
         ),
     )?;
     assert_eq!(created.status.code(), Some(0), "{}", text(&created.stderr));
@@ -579,12 +566,6 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     let main_names = listed_names(&listed)?;
     // Local `/mcp` serves only `realtime_status`; `lab_status` ran above on the CLI lane.
     assert_eq!(main_names, ["realtime_status"]);
-    for moved in CLI_ONLY_TOOLS {
-        assert!(
-            !main_names.iter().any(|name| name == moved),
-            "main lane lists {moved}"
-        );
-    }
     let (_, routed) = http_post(
         server.port,
         &main_host,
@@ -659,7 +640,7 @@ fn cli_commands_drive_a_running_server_through_the_loopback_endpoint() -> TestRe
     assert_eq!(automation.status.code(), Some(1));
     assert!(automation.stdout.is_empty());
     assert!(
-        text(&automation.stderr).contains("explicitly scoped OAuth trading grant"),
+        text(&automation.stderr).contains("local trading bearer token"),
         "{}",
         text(&automation.stderr)
     );
@@ -799,28 +780,52 @@ fn stale_or_missing_endpoint_reports_one_line_without_touching_storage() -> Test
 }
 
 #[test]
-fn oauth_server_keeps_main_mcp_protected_while_cli_endpoint_uses_its_file_token() -> TestResult {
+#[expect(
+    clippy::too_many_lines,
+    reason = "single real-process E2E verifies .mcp-endpoint.json permissions, read/control stdio roles, and Desktop-only live_order_control enable"
+)]
+fn local_trading_mcp_endpoint_and_stdio_bridge_enforce_roles_and_desktop_only_live_enable()
+-> TestResult {
     require_production_binary();
-    let workspace = Workspace::new("oauth")?;
+    let workspace = Workspace::new("local-trading-mcp")?;
     let root = workspace.0.join("data");
     let mut server = Server::spawn(
         &workspace,
         &root,
+        &["--trading-mcp", "--live-order-control"],
         &[
-            "--oauth",
-            "--public-url",
-            "https://cli-endpoint.invalid",
-            "--allow-host",
-            "cli-endpoint.invalid",
+            ("SERVICE_UPBIT_PRIVATE_ACCESS_KEY", &"a".repeat(32)),
+            ("SERVICE_UPBIT_PRIVATE_SECRET_KEY", &"b".repeat(32)),
         ],
-        &[("BACKCRAFT_OAUTH_OWNER_CODE", "owner-code-1234567890")],
     )?;
-    let descriptor = server.wait_for_descriptor(&root)?;
-    let token = descriptor["token"]
+    let cli_descriptor = server.wait_for_descriptor(&root)?;
+    let cli_token = cli_descriptor["token"]
         .as_str()
-        .ok_or("descriptor token")?
+        .ok_or("cli descriptor token")?
         .to_owned();
     server.wait_for_main_http()?;
+
+    let mcp_path = root.join(".mcp-endpoint.json");
+    let mcp_mode = std::fs::symlink_metadata(&mcp_path)?.permissions().mode() & 0o777;
+    assert_eq!(mcp_mode, 0o600, ".mcp-endpoint.json must be 0600");
+    let mcp_descriptor: serde_json::Value = serde_json::from_slice(&std::fs::read(&mcp_path)?)?;
+    assert_eq!(
+        mcp_descriptor["schema_version"],
+        "backcraft-mcp-endpoint-v1"
+    );
+    assert_eq!(
+        mcp_descriptor["url"],
+        format!("http://127.0.0.1:{}/mcp", server.port)
+    );
+    let read_token = mcp_descriptor["read_token"]
+        .as_str()
+        .ok_or("read_token")?
+        .to_owned();
+    let control_token = mcp_descriptor["control_token"]
+        .as_str()
+        .ok_or("control_token")?
+        .to_owned();
+    assert_ne!(read_token, control_token);
 
     let status = cli(&root, &["call", "lab_status", "--request", "-"], Some("{}"))?;
     assert_eq!(status.status.code(), Some(0), "{}", text(&status.stderr));
@@ -829,19 +834,204 @@ fn oauth_server_keeps_main_mcp_protected_while_cli_endpoint_uses_its_file_token(
 
     let main_host = format!("127.0.0.1:{}", server.port);
     assert_eq!(http_status(server.port, &main_host, &[])?, 401);
-    // The CLI token is not an OAuth credential on the main port.
+    // The CLI token is not accepted on the local trading MCP lane.
     assert_eq!(
         http_status(
             server.port,
             &main_host,
-            &[("Authorization", format!("Bearer {token}"))]
+            &[("Authorization", format!("Bearer {cli_token}"))]
         )?,
         401
     );
 
+    let run_stdio = |role: &str,
+                     frames: &[serde_json::Value]|
+     -> Result<Vec<serde_json::Value>, Box<dyn Error>> {
+        let mut input = String::new();
+        for frame in frames {
+            input.push_str(&serde_json::to_string(frame)?);
+            input.push('\n');
+        }
+        let output = cli(&root, &["mcp-stdio", "--role", role], Some(&input))?;
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "mcp-stdio --role {role} failed: {}",
+            text(&output.stderr)
+        );
+        assert!(
+            output.stderr.is_empty(),
+            "mcp-stdio must emit nothing on stderr: {}",
+            text(&output.stderr)
+        );
+        let mut responses = Vec::new();
+        for line in text(&output.stdout).lines() {
+            if !line.trim().is_empty() {
+                responses.push(serde_json::from_str::<serde_json::Value>(line)?);
+            }
+        }
+        Ok(responses)
+    };
+
+    let init_frame = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "cli-e2e-test", "version": "1.0" }
+        }
+    });
+    let initialized_notification = serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    });
+
+    // 1. Read role: reads succeed, control mutations fail with INSUFFICIENT_ROLE.
+    let read_responses = run_stdio(
+        "read",
+        &[
+            init_frame.clone(),
+            initialized_notification.clone(),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": { "name": "realtime_status", "arguments": {} }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": { "name": "live_order_control", "arguments": { "action": "status" } }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+                "params": {
+                    "name": "trading_control",
+                    "arguments": { "action": "pause", "request_id": "stdio-read-pause", "expected_sequence": 0 }
+                }
+            }),
+        ],
+    )?;
+    assert_eq!(
+        read_responses.len(),
+        5,
+        "notification yields no stdout line"
+    );
+    let listed_tools = read_responses[1]["result"]["tools"]
+        .as_array()
+        .ok_or("tools/list array")?;
+    assert_eq!(listed_tools.len(), 14);
+    let rt_json: serde_json::Value = serde_json::from_str(
+        read_responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("rt text")?,
+    )?;
+    assert_eq!(rt_json["caller"]["auth"], "local_bearer");
+    assert_eq!(rt_json["caller"]["private_api"], "LOCAL_TRADING_READ");
+    let gate_json: serde_json::Value = serde_json::from_str(
+        read_responses[3]["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("gate text")?,
+    )?;
+    assert_eq!(gate_json["live_order_control_available"], true);
+    assert_eq!(gate_json["live_trading_enabled"], false);
+    assert_eq!(read_responses[4]["result"]["isError"], true);
+    assert!(
+        read_responses[4]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("INSUFFICIENT_ROLE")
+    );
+
+    // 2. Control role: live_order_control(enable) is refused as Desktop-only;
+    //    disable and emergency_stop succeed.
+    let control_responses = run_stdio(
+        "control",
+        &[
+            init_frame,
+            initialized_notification,
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+                "params": { "name": "realtime_status", "arguments": {} }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 11, "method": "tools/call",
+                "params": {
+                    "name": "live_order_control",
+                    "arguments": {
+                        "action": "enable",
+                        "request_id": "stdio-control-enable-denied",
+                        "expected_sequence": gate_json["sequence"],
+                        "expected_epoch": gate_json["boot_epoch"],
+                        "confirmation": "ENABLE_LIVE_ORDER_SENDING"
+                    }
+                }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+                "params": {
+                    "name": "live_order_control",
+                    "arguments": {
+                        "action": "disable",
+                        "request_id": "stdio-control-disable",
+                        "expected_sequence": gate_json["sequence"],
+                        "expected_epoch": gate_json["boot_epoch"]
+                    }
+                }
+            }),
+            serde_json::json!({
+                "jsonrpc": "2.0", "id": 13, "method": "tools/call",
+                "params": {
+                    "name": "trading_control",
+                    "arguments": {
+                        "action": "emergency_stop",
+                        "request_id": "stdio-control-estop",
+                        "expected_sequence": 0
+                    }
+                }
+            }),
+        ],
+    )?;
+    assert_eq!(control_responses.len(), 5);
+    let ctrl_rt: serde_json::Value = serde_json::from_str(
+        control_responses[1]["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("ctrl rt text")?,
+    )?;
+    assert_eq!(
+        ctrl_rt["caller"]["private_api"],
+        "LOCAL_TRADING_READ_AND_CONTROL"
+    );
+    assert_eq!(control_responses[2]["result"]["isError"], true);
+    assert!(
+        control_responses[2]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("requires the owner on the Desktop app")
+    );
+    assert_ne!(control_responses[3]["result"]["isError"], true);
+    let disabled_json: serde_json::Value = serde_json::from_str(
+        control_responses[3]["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("disable text")?,
+    )?;
+    assert_eq!(disabled_json["live_trading_enabled"], false);
+    assert_ne!(control_responses[4]["result"]["isError"], true);
+    let estop_json: serde_json::Value = serde_json::from_str(
+        control_responses[4]["result"]["content"][0]["text"]
+            .as_str()
+            .ok_or("estop text")?,
+    )?;
+    assert_eq!(estop_json["state"], "EMERGENCY_STOP_ACTIVE");
+
     let log = server.stop_gracefully("-INT")?;
-    assert!(!log.contains(&token));
+    assert!(!log.contains(&cli_token));
+    assert!(!log.contains(&read_token));
+    assert!(!log.contains(&control_token));
     assert!(!root.join(DESCRIPTOR).exists());
+    assert!(!mcp_path.exists());
     Ok(())
 }
 

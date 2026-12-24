@@ -2,7 +2,7 @@ import type { PaperSessionOverviewDto } from '@/lib/contracts';
 import { QueryState, type QueryStateStatus } from '@/components/ui/QueryState';
 import { MoneyValue } from '@/components/ui/Primitives';
 import { RowBadge, SessionList, SessionRow, stateGlyph } from '../activity/SessionPicker';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { paperAttentionReason, paperSessionGroup, paperStateBadge, paperUpdatedAtMs } from './paperModel';
 
 interface PaperRosterProps {

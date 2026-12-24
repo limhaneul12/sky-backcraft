@@ -8,7 +8,7 @@ use crate::contracts::{
     PaperSessionCommandResponse, PaperSessionQuery, PaperSessionState, PaperSessionWrite,
     ProbeCount, ResearchSuiteAction, ResearchSuiteRequest, ScheduleId, ScheduleMutationOutcome,
     SourceProbeResult, StorageMaintenanceAction, StorageMaintenanceResult, SuiteId, UtcTimestamp,
-    page_cursor, validate_page_limit, validate_research_page,
+    validate_page_limit, validate_research_page,
 };
 use backcraft_storage::storage::Store;
 use serde_json::Value;
@@ -144,13 +144,9 @@ impl JobService {
                     .await?;
                 serde_json::to_value(backcraft_research::research::summarize(&record))?
             }
-            ResearchSuiteAction::List {
-                cursor,
-                offset,
-                limit,
-            } => {
+            ResearchSuiteAction::List { cursor, limit } => {
                 validate_research_page(limit)?;
-                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
+                let offset = cursor.unwrap_or(0);
                 self.inner
                     .database
                     .call("list_research_suites", move |store| {
@@ -163,11 +159,10 @@ impl JobService {
             ResearchSuiteAction::Cases {
                 suite_id,
                 cursor,
-                offset,
                 limit,
             } => {
                 validate_research_page(limit)?;
-                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
+                let offset = cursor.unwrap_or(0);
                 self.inner
                     .database
                     .call("suite_cases", move |store| {
@@ -180,11 +175,10 @@ impl JobService {
             ResearchSuiteAction::Comparisons {
                 suite_id,
                 cursor,
-                offset,
                 limit,
             } => {
                 validate_research_page(limit)?;
-                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
+                let offset = cursor.unwrap_or(0);
                 self.inner
                     .database
                     .call("suite_comparisons", move |store| {
@@ -314,13 +308,9 @@ impl JobService {
                     })
                     .await?
             }
-            CollectionScheduleAction::List {
-                cursor,
-                offset,
-                limit,
-            } => {
+            CollectionScheduleAction::List { cursor, limit } => {
                 validate_research_page(limit)?;
-                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
+                let offset = cursor.unwrap_or(0);
                 self.inner
                     .database
                     .call("list_collection_schedules", move |store| {
@@ -625,11 +615,10 @@ impl JobService {
                 cutoff,
                 keep_recent,
                 cursor,
-                offset,
                 limit,
             } => {
                 validate_research_page(limit)?;
-                let offset = page_cursor(cursor, offset, "offset")?.unwrap_or(0);
+                let offset = cursor.unwrap_or(0);
                 self.inner
                     .database
                     .call("retention_candidates", move |store| {
@@ -717,7 +706,7 @@ impl JobService {
         let (mut response, feed_gap_resume_or_replay) =
             self.write_paper_session(write, now).await?;
         if response.session.state == PaperSessionState::Running && !feed_gap_resume_or_replay {
-            self.poll_due_paper_markets(now).await;
+            self.poll_due_paper_markets(now, false).await;
             let session_id = response.session.session_id.clone();
             if let Ok(refreshed) = self
                 .inner
@@ -753,7 +742,7 @@ impl JobService {
                 | PaperSessionQuery::Get { .. }
                 | PaperSessionQuery::Events { .. }
         );
-        let reconciled = needs_poll && self.poll_due_paper_markets(now).await;
+        let reconciled = needs_poll && self.poll_due_paper_markets(now, false).await;
         let op = match &query {
             PaperSessionQuery::StartOptions => "paper_start_options",
             PaperSessionQuery::List { .. } => "paper_list_sessions",
@@ -772,16 +761,8 @@ impl JobService {
                     PaperSessionQuery::StartOptions => {
                         Ok(serde_json::to_value(store.paper_start_options()?)?)
                     }
-                    PaperSessionQuery::List {
-                        cursor,
-                        after_session_id,
-                        limit,
-                    } => {
-                        let after = page_cursor(
-                            cursor.map(|cursor| cursor.session_id),
-                            after_session_id,
-                            "after_session_id",
-                        )?;
+                    PaperSessionQuery::List { cursor, limit } => {
+                        let after = cursor.map(|cursor| cursor.session_id);
                         Ok(serde_json::to_value(store.paper_list_sessions(
                             after.as_ref(),
                             limit,
@@ -794,14 +775,9 @@ impl JobService {
                     PaperSessionQuery::Events {
                         session_id,
                         cursor,
-                        after_sequence,
                         limit,
                     } => {
-                        let after = page_cursor(
-                            cursor.map(|cursor| cursor.sequence),
-                            after_sequence,
-                            "after_sequence",
-                        )?;
+                        let after = cursor.map(|cursor| cursor.sequence);
                         Ok(serde_json::to_value(store.paper_list_events(
                             &session_id,
                             after,
@@ -811,17 +787,12 @@ impl JobService {
                     PaperSessionQuery::ReviewEvents {
                         session_id,
                         cursor,
-                        after_sequence,
                         as_of_sequence,
                         limit,
                     } => {
                         let fence =
                             PaperEventCursor::review_fence(cursor.as_ref(), as_of_sequence)?;
-                        let after = page_cursor(
-                            cursor.map(|c| c.sequence),
-                            after_sequence,
-                            "after_sequence",
-                        )?;
+                        let after = cursor.map(|c| c.sequence);
                         let page = store.paper_review_events_with_exits(
                             &session_id,
                             after,
@@ -1053,12 +1024,28 @@ impl JobService {
         &self,
         write: AutomationAdoptionWrite,
     ) -> Result<AutomationAdoptionWriteResponse, LabError> {
+        self.automation_adoption_write_for_caller(write, true).await
+    }
+
+    /// Apply an idempotent strategy adoption write with explicit caller authority.
+    /// # Errors
+    /// Propagates validation, money-boundary, causality, local-evidence, CAS/idempotency, or storage failures.
+    pub async fn automation_adoption_write_for_caller(
+        &self,
+        write: AutomationAdoptionWrite,
+        desktop_authority: bool,
+    ) -> Result<AutomationAdoptionWriteResponse, LabError> {
         let now = UtcTimestamp::now();
         let live_execution_policy = self.live_execution_policy();
         self.inner
             .database
             .call("automation_adoption_write", move |store| {
-                store.automation_adoption_write_with_policy(&write, now, live_execution_policy)
+                store.automation_adoption_write_for_caller(
+                    &write,
+                    now,
+                    live_execution_policy,
+                    desktop_authority,
+                )
             })
             .await
     }
@@ -1070,37 +1057,134 @@ impl JobService {
         &self,
         write: AutomationCapitalWrite,
     ) -> Result<AutomationCapitalWriteResponse, LabError> {
+        self.automation_capital_write_for_caller(write, true).await
+    }
+
+    /// Apply an idempotent capital governance write with explicit caller authority.
+    /// # Errors
+    /// Propagates validation, money-boundary, cap/approval ceiling, CAS/idempotency, unreserved-cash, or storage failures.
+    pub async fn automation_capital_write_for_caller(
+        &self,
+        write: AutomationCapitalWrite,
+        desktop_authority: bool,
+    ) -> Result<AutomationCapitalWriteResponse, LabError> {
         let now = UtcTimestamp::now();
         self.inner
             .database
             .call("automation_capital_write", move |store| {
-                store.automation_capital_write(&write, now)
+                store.automation_capital_write_for_caller(&write, now, desktop_authority)
             })
             .await
     }
 
+    fn collect_live_paper_orderbooks(
+        &self,
+        markets: &[crate::contracts::MarketId],
+    ) -> std::collections::BTreeMap<crate::contracts::MarketId, crate::contracts::OrderbookSnapshot>
+    {
+        let mut map = std::collections::BTreeMap::new();
+        for market in markets {
+            if let Some((book, _)) = self.peek_realtime_orderbook(market) {
+                map.insert(market.clone(), book);
+            }
+        }
+        map
+    }
+
+    async fn fetch_due_paper_batch(
+        &self,
+        market: &crate::contracts::MarketId,
+        interval: crate::contracts::CandleInterval,
+        count: ProbeCount,
+    ) -> Option<(
+        crate::contracts::RawObjectRef,
+        Vec<crate::contracts::CandleObservation>,
+    )> {
+        if let Some(feed) = &self.inner.public_market_feed {
+            match feed
+                .read_or_bootstrap_observations(market, interval, count)
+                .await
+            {
+                Ok(batch) => match feed.ensure_ready(market, interval) {
+                    Ok(()) => Some(batch),
+                    Err(error) => {
+                        tracing::debug!(target: crate::log_target::RESEARCH_CONTROL, market = %market.code(), interval = ?interval, reason = %bounded_note(&error), "paper completed-candle input awaiting feed readiness");
+                        None
+                    }
+                },
+                Err(error @ LabError::BlockedEvidence(_)) => {
+                    tracing::debug!(target: crate::log_target::RESEARCH_CONTROL, market = %market.code(), interval = ?interval, reason = %bounded_note(&error), "paper completed-candle input awaiting recovery evidence");
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, market = %market.code(), interval = ?interval, reason = %bounded_note(&error), "paper completed-candle input recovery failed");
+                    None
+                }
+            }
+        } else {
+            crate::ingest::poll_paper_observations(
+                &self.inner.upbit,
+                market,
+                interval,
+                count,
+                &self.inner.database,
+            )
+            .await
+            .ok()
+        }
+    }
+
     /// Best-effort completed-candle poll for `RUNNING` paper sessions whose latest boundary
     /// is not yet present in `candle_observations`.
-    pub(super) async fn poll_due_paper_markets(&self, now: UtcTimestamp) -> bool {
-        let due = match self
+    /// `just_reconciled`: the caller already reconciled stored bars at `now`; do not repeat it.
+    pub(super) async fn poll_due_paper_markets(
+        &self,
+        now: UtcTimestamp,
+        just_reconciled: bool,
+    ) -> bool {
+        let (due, orderbook_markets) = match self
             .inner
             .database
             .call("due_paper_network_polls", move |store| {
-                let _ = store.reconcile_running_paper_sessions(&[], now)?;
+                let orderbook_markets = store.active_orderbook_paper_markets()?;
                 let due = store.due_paper_network_polls(now)?;
                 if !due.is_empty() {
                     store.enforce_storage_pressure()?;
                 }
-                Ok(due)
+                Ok((due, orderbook_markets))
             })
             .await
         {
-            Ok(due) => due,
+            Ok(result) => result,
             Err(error) => {
                 tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, reason = %bounded_note(&error), "paper completed-candle polling could not inspect durable state");
                 return false;
             }
         };
+        if let Some(feed) = &self.inner.public_market_feed {
+            for market in &orderbook_markets {
+                feed.watch_microstructure_market(market.clone());
+            }
+        }
+        if !just_reconciled {
+            let live_books = self.collect_live_paper_orderbooks(&orderbook_markets);
+            if let Err(error) = self
+                .inner
+                .database
+                .call("reconcile_running_paper_sessions_pre_poll", move |store| {
+                    let _ = store.reconcile_running_paper_sessions_with_orderbooks(
+                        &[],
+                        &live_books,
+                        now,
+                    )?;
+                    Ok(())
+                })
+                .await
+            {
+                tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, reason = %bounded_note(&error), "paper pre-poll reconciliation failed");
+                return false;
+            }
+        }
         if due.is_empty() {
             return true;
         }
@@ -1113,50 +1197,22 @@ impl JobService {
             if self.inner.stop.is_cancelled() {
                 return true;
             }
-            let batch = if let Some(feed) = &self.inner.public_market_feed {
-                match feed
-                    .read_or_bootstrap_observations(&req.market, req.interval, count)
-                    .await
-                {
-                    Ok(batch) => match feed.ensure_ready(&req.market, req.interval) {
-                        Ok(()) => Some(batch),
-                        Err(error) => {
-                            tracing::debug!(target: crate::log_target::RESEARCH_CONTROL, market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input awaiting feed readiness");
-                            None
-                        }
-                    },
-                    Err(error @ LabError::BlockedEvidence(_)) => {
-                        tracing::debug!(target: crate::log_target::RESEARCH_CONTROL, market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input awaiting recovery evidence");
-                        None
-                    }
-                    Err(error) => {
-                        tracing::warn!(target: crate::log_target::RESEARCH_CONTROL, market = %req.market.code(), interval = ?req.interval, reason = %bounded_note(&error), "paper completed-candle input recovery failed");
-                        None
-                    }
-                }
-            } else {
-                crate::ingest::poll_paper_observations(
-                    &self.inner.upbit,
-                    &req.market,
-                    req.interval,
-                    count,
-                    &self.inner.database,
-                )
+            if let Some(batch) = self
+                .fetch_due_paper_batch(&req.market, req.interval, count)
                 .await
-                .ok()
-            };
-            if let Some(batch) = batch {
+            {
                 batches.push(batch);
             }
         }
         if batches.is_empty() {
             return true;
         }
+        let live_books = self.collect_live_paper_orderbooks(&orderbook_markets);
         if let Err(error) = self
             .inner
             .database
             .call("reconcile_running_paper_sessions", move |store| {
-                store.reconcile_running_paper_sessions(&batches, now)
+                store.reconcile_running_paper_sessions_with_orderbooks(&batches, &live_books, now)
             })
             .await
         {

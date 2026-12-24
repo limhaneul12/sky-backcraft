@@ -3,29 +3,20 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::config::{AppConfiguration, AuthenticationMode};
+use crate::config::AppConfiguration;
 use crate::credentials::{self, CredentialState};
 use crate::data_root;
-use crate::runtime::{DesktopBootstrapDto, RuntimeManager, RuntimeStatusDto, copy_to_clipboard};
+use crate::runtime::{DesktopBootstrapDto, RuntimeManager, RuntimeStatusDto};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfigDto {
-    pub domain: String,
     #[serde(alias = "port")]
     pub public_port: u16,
-    #[serde(alias = "authenticationMode")]
-    pub auth_mode: String,
     #[serde(default)]
     pub trading_mcp_enabled: bool,
     #[serde(default)]
     pub balance_privacy_masked: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CopyCodeResultDto {
-    pub copied: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,13 +31,6 @@ pub fn get_desktop_bootstrap(
     runtime: State<'_, Arc<RuntimeManager>>,
 ) -> Result<DesktopBootstrapDto, String> {
     Ok(runtime.bootstrap())
-}
-
-#[tauri::command]
-pub fn get_runtime_status(
-    runtime: State<'_, Arc<RuntimeManager>>,
-) -> Result<RuntimeStatusDto, String> {
-    Ok(runtime.status())
 }
 
 #[tauri::command]
@@ -74,7 +58,7 @@ pub async fn manage_upbit_credentials(
         });
         let message = match &outcome {
             Ok(None) => return Ok(manager.status()),
-            Ok(Some(CredentialState::Stored)) => "키체인에 저장했습니다. OAuth 모드로 서버를 시작하면 적용됩니다. 거래소 인증은 아직 확인하지 않았습니다.".to_string(),
+            Ok(Some(CredentialState::Stored)) => "키체인에 저장했습니다. 서버를 시작하면 적용됩니다. 거래소 인증은 아직 확인하지 않았습니다.".to_string(),
             Ok(Some(CredentialState::Missing)) => "이 Mac의 키체인에서 업비트 API 키를 삭제했습니다.".to_string(),
             Ok(Some(CredentialState::Unavailable)) => failed(),
             Err(crate::error::HostError::Configuration(reason) | crate::error::HostError::Runtime(reason)) => reason.clone(),
@@ -129,13 +113,10 @@ pub async fn update_runtime_config(
     runtime: State<'_, Arc<RuntimeManager>>,
     config: AppConfigDto,
 ) -> Result<RuntimeStatusDto, String> {
-    let auth_mode = AuthenticationMode::parse(&config.auth_mode).map_err(String::from)?;
     let existing = runtime.current_config();
     let next_config = AppConfiguration {
         data_root_base: existing.data_root_base,
-        domain: config.domain,
         port: config.public_port,
-        authentication_mode: auth_mode,
         trading_mcp_enabled: config.trading_mcp_enabled,
         balance_privacy_masked: config
             .balance_privacy_masked
@@ -171,17 +152,6 @@ pub async fn control_runtime(
 }
 
 #[tauri::command]
-pub fn copy_oauth_owner_code(
-    runtime: State<'_, Arc<RuntimeManager>>,
-) -> Result<CopyCodeResultDto, String> {
-    let Some(code) = runtime.oauth_owner_code() else {
-        return Ok(CopyCodeResultDto { copied: false });
-    };
-    copy_to_clipboard(&code).map_err(String::from)?;
-    Ok(CopyCodeResultDto { copied: true })
-}
-
-#[tauri::command]
 pub fn read_runtime_logs(
     runtime: State<'_, Arc<RuntimeManager>>,
     max_bytes: Option<usize>,
@@ -195,18 +165,14 @@ mod tests {
     use super::AppConfigDto;
 
     #[test]
-    fn deserializes_frontend_app_config_dto_and_aliases() {
+    fn deserializes_frontend_app_config_dto_and_ignores_legacy_fields() {
         let primary = r#"{
-            "domain": "skybackcraft.store",
             "publicPort": 8130,
-            "authMode": "oauth",
             "tradingMcpEnabled": true,
             "balancePrivacyMasked": false
         }"#;
         let dto: AppConfigDto = serde_json::from_str(primary).expect("primary dto");
-        assert_eq!(dto.domain, "skybackcraft.store");
         assert_eq!(dto.public_port, 8130);
-        assert_eq!(dto.auth_mode, "oauth");
         assert!(dto.trading_mcp_enabled);
         assert_eq!(dto.balance_privacy_masked, Some(false));
 
@@ -217,7 +183,6 @@ mod tests {
         }"#;
         let alias_dto: AppConfigDto = serde_json::from_str(alias).expect("alias dto");
         assert_eq!(alias_dto.public_port, 9000);
-        assert_eq!(alias_dto.auth_mode, "none");
         assert!(!alias_dto.trading_mcp_enabled);
         assert_eq!(alias_dto.balance_privacy_masked, None);
     }

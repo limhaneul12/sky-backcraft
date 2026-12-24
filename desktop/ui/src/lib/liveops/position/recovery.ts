@@ -1,5 +1,4 @@
 import { SEND_OFF_LABEL, SEND_OFF_STEP, remedy, type Remedy } from '../remedy';
-import type { PositionManagement } from './types';
 
 /* ==================== Operator copy ==================== */
 
@@ -20,9 +19,6 @@ const RECOVERY_REASON_KO: Record<string, string> = {
   LIVE_TRADING_DISABLED: '이 서버에서 실주문 실행이 허용되어 있지 않아 세션이 멈췄습니다',
   LIVE_GRANT_INACTIVE: '거래 제어가 실행 중이 아니어서 시작되지 않았습니다',
 };
-
-/** The recovery reasons this build explains; every one needs a pinned remedy kind in `remedies.test.ts`. */
-export const KNOWN_RECOVERY_HEADS: readonly string[] = Object.keys(RECOVERY_REASON_KO);
 
 function recoveryHead(code: string): string {
   return code.split(':', 1)[0] ?? code;
@@ -53,22 +49,28 @@ const NOT_RESUMABLE_RECOVERY: ReadonlySet<string> = new Set([
 
 /** What the session's own state adds to a recovery reason: a user pause or stop outlives the reason. */
 export interface RecoveryContext {
-  state?: string | null;
+  sessionState?: string | null;
   orderControlAvailable?: boolean | null;
 }
 
 const RESTART_CONDITIONS =
-  '거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며, 잔고·시세가 최신이고 미확정 주문이 없고 손실 기준이 검증되어야 합니다';
+  '거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며, 잔고·시세가 최신이고 미확정 주문과 자금 흐름 불일치가 없어야 합니다';
 
 export function recoveryRemedy(code: string | null, context: RecoveryContext = {}): Remedy {
   if (code === null) return remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하십시오');
   const head = recoveryHead(code);
-  if (NOT_RESUMABLE_RECOVERY.has(head)) return remedy('operator:new-session', '이 세션은 재개할 수 없습니다');
+  // A stopped session's sentence already says it cannot resume, so the description is dropped.
+  const newSession = (description: string): Remedy =>
+    context.sessionState === 'STOPPED'
+      ? { ...remedy('operator:new-session'), sessionStopped: true }
+      : remedy('operator:new-session', description);
+  if (NOT_RESUMABLE_RECOVERY.has(head)) return newSession('이 세션은 재개할 수 없습니다');
   switch (head) {
     case 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK':
       // A restart never leaves trading control running (a running one is paused at start-up), so
       // the session cannot come back until control is started or resumed.
-      return context.state === 'PAUSED' || context.state === 'STOPPED'
+      if (context.sessionState === 'STOPPED') return newSession('이 세션은 재개할 수 없습니다');
+      return context.sessionState === 'PAUSED'
         ? remedy(
             'operator:resume-session',
             `재시작 뒤 거래 제어는 실행 중으로 남지 않습니다. 복구 사유가 풀리려면 ${RESTART_CONDITIONS}. 사유가 풀려도 일시정지였던 세션은 일시정지로 남습니다`,
@@ -80,7 +82,7 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
     case 'ORDER_READBACK_REQUIRED':
       return remedy(
         'wait-server',
-        '주문 대조가 끝나면 서버가 풀어 줍니다. 계좌의 모든 주문이 종료되고, 거래 제어가 실행 중이며, 잔고·시세가 최신이어야 합니다',
+        '주문 대조가 끝나면 서버가 풀어 줍니다. 계좌의 모든 주문이 종료되고, 거래 제어가 실행 중이며, 잔고·시세가 최신이어야 합니다. 접수 번호를 받지 못한 주문이 "주문 없음"으로 거듭 확인되면, 첫 응답 약 2분 뒤 서버가 취소 처리합니다',
       );
     case 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION':
       return remedy(
@@ -92,8 +94,7 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
         ? remedy('none', `이 세션은 재개할 수 없습니다. ${SEND_OFF_STEP}`)
         : remedy('operator:server-setting', '이 세션은 재개할 수 없습니다. 서버가 실주문 실행을 허용하지 않아 멈췄습니다');
     case 'LIVE_GRANT_INACTIVE':
-      return remedy(
-        'operator:new-session',
+      return newSession(
         '이 세션은 시작되지 않았고 재개할 수 없습니다. 새 LIVE 세션은 거래 제어가 실행 중이고 서버가 실주문 실행을 허용하며 긴급 정지가 없을 때만 시작됩니다',
       );
     case 'AWAITING_PROVIDER_ABSENCE_CONFIRMATION':
@@ -104,54 +105,4 @@ export function recoveryRemedy(code: string | null, context: RecoveryContext = {
     default:
       return remedy('none', '이 앱이 해석하지 못하는 복구 사유입니다. 세션 상태와 서버 로그를 확인하십시오');
   }
-}
-
-/** Recovery reasons under which the server's hard stop does not run: it waits for the order and account read-back. */
-const HARD_STOP_BLOCKING_RECOVERY: ReadonlySet<string> = new Set([
-  'ORDER_READBACK_REQUIRED',
-  'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK',
-]);
-
-export type HardStopRuns = 'runs' | 'does-not-run' | 'unknown';
-
-/**
- * Whether the server's hard stop (a market sell of the session's own coins) runs for a LIVE
- * session that is not RUNNING. It runs while PAUSED with no recovery reason (an explicit pause)
- * and under the account-flow fence (PAUSED or NEEDS_RECONCILIATION), and it does not run while an
- * order or process-restart read-back is pending. Any other state or reason is `unknown`: the
- * screen says neither, so it never promises a stop the server did not report.
- */
-export function hardStopRuns(state: string, recoveryReason: string | null | undefined): HardStopRuns {
-  const head = recoveryReason ? recoveryHead(recoveryReason) : null;
-  if (head !== null && HARD_STOP_BLOCKING_RECOVERY.has(head)) return 'does-not-run';
-  if (head === 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION') {
-    return state === 'PAUSED' || state === 'NEEDS_RECONCILIATION' ? 'runs' : 'unknown';
-  }
-  return state === 'PAUSED' && head === null ? 'runs' : 'unknown';
-}
-
-/**
- * The step for a held position whose session is paused or needs reconciliation, specific to
- * why it is held. `null` when the session is in neither state.
- */
-export function unevaluatedHeldRemedy(m: PositionManagement): Remedy | null {
-  if (m.sessionState === 'PAUSED') {
-    if (m.recoveryReason) {
-      return withPrefix('복구 사유가 있어 재개할 수 없습니다', recoveryRemedy(m.recoveryReason, { state: 'PAUSED', orderControlAvailable: m.orderControlAvailable }));
-    }
-    return m.canResume === true
-      ? remedy('operator:resume-session')
-      : remedy('exchange-manual', '서버가 지금은 재개할 수 있다고 알리지 않았습니다');
-  }
-  if (m.sessionState === 'NEEDS_RECONCILIATION') {
-    return m.recoveryReason
-      ? recoveryRemedy(m.recoveryReason, { state: 'NEEDS_RECONCILIATION', orderControlAvailable: m.orderControlAvailable })
-      : remedy('none', '복구 사유가 기록되지 않았습니다. 세션 상태를 확인하십시오');
-  }
-  return null;
-}
-
-/** Puts a fact in front of a remedy's own description, keeping its kind. */
-export function withPrefix(prefix: string, base: Remedy): Remedy {
-  return { kind: base.kind, description: base.description ? `${prefix}. ${base.description}` : prefix };
 }

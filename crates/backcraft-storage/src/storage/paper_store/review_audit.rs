@@ -99,10 +99,6 @@ impl Store {
         };
         if signal.reasons.contains(&ReasonCode::ArtificialTerminalExit)
             || signal.policy_ref.as_ref() != Some(&review.policy.reference)
-            || !matches!(
-                &review.policy.definition.program,
-                PolicyProgram::Rules { .. }
-            )
         {
             return Ok(None);
         }
@@ -119,7 +115,6 @@ impl Store {
             actual_state: facts.actual_state,
             actual_weight: facts.actual_weight,
             held_bars: None,
-            evidence: facts.trace.evidence.clone(),
         };
         let saved = SavedRuleDecision {
             policy_ref: review.policy.reference.clone(),
@@ -195,9 +190,6 @@ impl Store {
                 "saved account mark does not match paper signal pre-decision position".into(),
             ));
         }
-        if review.policy.definition.requires_evidence() && trace.evidence.is_none() {
-            return Ok(None);
-        }
         Ok(Some(RuleAuditFacts {
             trace,
             decision_observation,
@@ -246,9 +238,7 @@ impl Store {
         let Some(facts) = self.source_indicator_facts(review)? else {
             return Ok(None);
         };
-        let PolicyProgram::Rules { program } = &review.policy.definition.program else {
-            return Ok(None);
-        };
+        let PolicyProgram::Rules { program } = &review.policy.definition.program;
         if program.indicators.is_empty() {
             return Ok(None);
         }

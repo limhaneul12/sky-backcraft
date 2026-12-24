@@ -159,7 +159,7 @@ impl Rsi {
     }
 
     pub(crate) fn update(&mut self, close: f64) -> Result<Option<f64>, LabError> {
-        finite_positive(close, "RSI close")?;
+        finite_nonnegative(close, "RSI input")?;
         let Some(previous) = self.previous_close.replace(close) else {
             return Ok(None);
         };
@@ -232,8 +232,8 @@ impl RollingExtreme {
         high: f64,
         low: f64,
     ) -> Result<(Option<f64>, Option<f64>), LabError> {
-        finite_positive(high, "Donchian high")?;
-        finite_positive(low, "Donchian low")?;
+        finite_nonnegative(high, "Donchian high")?;
+        finite_nonnegative(low, "Donchian low")?;
         let complete = self.index >= self.length as u64;
         let prior = if complete {
             (
@@ -355,7 +355,7 @@ impl Bollinger {
     /// # Errors
     /// Fails on a non-finite or non-positive close or multiplier, or a non-finite result.
     pub fn update(&mut self, close: f64) -> Result<Option<f64>, LabError> {
-        finite_positive(close, "Bollinger close")?;
+        finite_nonnegative(close, "Bollinger input")?;
         finite_positive(self.multiplier, "Bollinger multiplier")?;
         self.values.push_back(close);
         if self.values.len() > self.length {
@@ -379,7 +379,13 @@ impl Bollinger {
         let result = match self.output {
             BollingerOutput::Upper => upper,
             BollingerOutput::Lower => lower,
-            BollingerOutput::Bandwidth => (upper - lower) / mean,
+            BollingerOutput::Bandwidth => {
+                if mean == 0.0 {
+                    0.0
+                } else {
+                    (upper - lower) / mean
+                }
+            }
             BollingerOutput::PercentB => {
                 let span = upper - lower;
                 if span.abs() <= f64::EPSILON {
@@ -474,7 +480,7 @@ impl ZScore {
     /// # Errors
     /// Fails on a non-finite or non-positive close; [`LabError::InvalidConfig`] for a window shorter than 2.
     pub fn update(&mut self, close: f64) -> Result<Option<f64>, LabError> {
-        finite_positive(close, "ZScore close")?;
+        finite_nonnegative(close, "ZScore input")?;
         if self.length < 2 {
             return Err(LabError::InvalidConfig(
                 "ZScore window must be at least 2".into(),
@@ -573,11 +579,67 @@ impl DrawdownFromHigh {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Vwap {
+    length: usize,
+    pairs: VecDeque<(f64, f64)>,
+    pv_sum: f64,
+    vol_sum: f64,
+}
+
+impl Vwap {
+    pub(crate) fn new(length: usize) -> Self {
+        Self {
+            length,
+            pairs: VecDeque::with_capacity(length),
+            pv_sum: 0.0,
+            vol_sum: 0.0,
+        }
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        quote_turnover: f64,
+        volume: f64,
+    ) -> Result<Option<f64>, LabError> {
+        finite_nonnegative(quote_turnover, "VWAP quote turnover")?;
+        finite_nonnegative(volume, "VWAP volume")?;
+        self.pairs.push_back((quote_turnover, volume));
+        self.pv_sum += quote_turnover;
+        self.vol_sum += volume;
+        if self.pairs.len() > self.length {
+            let (removed_pv, removed_vol) = self
+                .pairs
+                .pop_front()
+                .ok_or_else(|| LabError::Internal("rolling VWAP queue invariant failed".into()))?;
+            self.pv_sum = (self.pv_sum - removed_pv).max(0.0);
+            self.vol_sum = (self.vol_sum - removed_vol).max(0.0);
+        }
+        finite(self.pv_sum, "VWAP quote turnover sum")?;
+        finite(self.vol_sum, "VWAP volume sum")?;
+        if self.pairs.len() < self.length || self.vol_sum <= 0.0 {
+            return Ok(None);
+        }
+        let vwap = self.pv_sum / self.vol_sum;
+        finite(vwap, "VWAP")?;
+        Ok(Some(vwap))
+    }
+}
+
 pub(crate) fn finite(value: f64, label: &str) -> Result<(), LabError> {
     if value.is_finite() {
         Ok(())
     } else {
         Err(LabError::DataCorrupt(format!("nonfinite {label}")))
+    }
+}
+
+pub(crate) fn finite_nonnegative(value: f64, label: &str) -> Result<(), LabError> {
+    finite(value, label)?;
+    if value >= 0.0 {
+        Ok(())
+    } else {
+        Err(LabError::DataCorrupt(format!("negative {label}")))
     }
 }
 

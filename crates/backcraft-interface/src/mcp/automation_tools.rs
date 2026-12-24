@@ -11,8 +11,8 @@ use super::tool_result::{
 use crate::contracts::{
     AlexandriaDebriefReceipt, AutomationAdoptionEnforcementMode, AutomationAdoptionWrite,
     AutomationCapitalWrite, AutomationSessionMode, AutomationSessionQuery, AutomationSessionWrite,
-    LabError, LiveStatusQuery, alexandria_daily_debrief_logical_key,
-    validate_automation_account_identity,
+    LabError, LiveStatusQuery, RefusalReasonCode, UtcTimestamp,
+    alexandria_daily_debrief_logical_key, validate_automation_account_identity,
 };
 use backcraft_upbit::upbit::control::{TradingControlAction, TradingControlRequest};
 use backcraft_upbit::upbit::live_order_control::{LiveOrderControlAction, LiveOrderControlRequest};
@@ -26,7 +26,7 @@ use rmcp::{
 #[tool_router(router = automation_tool_router, vis = "pub(super)")]
 impl LabMcpService {
     #[tool(
-        description = "Read private strategy automation sessions, the bounded dashboard summary, account-level composite KST daily settlements (daily_settlement), daily starting baseline, exact decision candles and saved evaluations, linked order/fill events, deterministic performance reports, individual trade episodes (trade_episodes), version-pinned bounded period reviews, strategy adoption approval checks/records/policy/audit (approval_check, approval_get, approvals, adoption_policy, adoption_audit), and hash-pinned CSV/JSON export chunks",
+        description = "Read private strategy automation sessions, the bounded dashboard summary, account-level composite KST daily settlements (daily_settlement), daily starting baseline, exact decision candles and saved evaluations, linked order/fill events, deterministic performance reports, individual trade episodes (trade_episodes), version-pinned bounded period reviews, strategy adoption approval checks/records/policy/audit/pending desktop requests (approval_check, approval_get, approvals, adoption_policy, adoption_audit, rejected_adoption_requests), account and strategy capital allocation status, and hash-pinned CSV/JSON export chunks",
         input_schema = tagged_schema::<AutomationSessionQuery>(),
         annotations(
             title = "Strategy Automation Query",
@@ -42,7 +42,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let query: AutomationSessionQuery = parse_arguments("automation_session_query", arguments)?;
         validate_automation_query(&query).map_err(|error| invalid_params(&error))?;
@@ -66,7 +66,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let query: LiveStatusQuery = parse_arguments("live_status", arguments)?;
         let trading_control = match self
@@ -122,13 +122,13 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         result_or_error(self.jobs.portfolio_overview().await)
     }
 
     #[tool(
-        description = "Verify an Alexandria daily debrief receipt against the server's persisted KST daily settlement digest and session_digests coverage, then import it idempotently through the sole database owner (CLI loopback and Desktop only; never exposed on remote OAuth or public exposures)",
+        description = "Verify an Alexandria daily debrief receipt against the server's persisted KST daily settlement digest and session_digests coverage, then import it idempotently through the sole database owner (CLI loopback and Desktop only; never exposed on the trading or local MCP lane)",
         input_schema = tagged_schema::<AlexandriaDebriefReceipt>(),
         annotations(
             title = "Import Alexandria Daily Debrief Receipt",
@@ -151,7 +151,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Register an immutable strategy adoption approval (register_approval: freezes policy revision, dataset digest, market, interval, cost assumptions, capital, warmup, window, stop-loss/cooldown, risk ceilings, pre-result criteria timestamp <= evaluation timestamp, and validity range), update per-account adoption enforcement policy (set_adoption_policy: OBSERVE_LEGACY vs ENFORCE_LIVE_APPROVAL; relaxing back to OBSERVE_LEGACY requires Desktop authority), or explicitly bind an existing non-stopped session to a matching valid approval under expected_sequence CAS (bind_approval after observe-first approval_check). Independent of live_order_control send permission.",
+        description = "Register an immutable strategy adoption approval (register_approval: freezes policy revision, dataset digest, market, interval, cost assumptions, capital, warmup, window, stop-loss/cooldown, risk ceilings, pre-result criteria timestamp <= evaluation timestamp, and validity range; non-Desktop LIVE callers are bounded to <= 100,000 KRW approved capital, required hard_stop_loss_bps, and approved_capital_krw * stop_loss <= 20,000 KRW — requests above this boundary are refused with DESKTOP_APPROVAL_REQUIRED and queued for native Desktop confirmation), update per-account adoption enforcement policy (set_adoption_policy: OBSERVE_LEGACY vs ENFORCE_LIVE_APPROVAL; relaxing back to OBSERVE_LEGACY requires Desktop authority), or explicitly bind an existing non-stopped session to a matching valid approval under expected_sequence CAS (bind_approval after observe-first approval_check). Independent of live_order_control send permission.",
         input_schema = tagged_schema::<AutomationAdoptionWrite>(),
         annotations(
             title = "Strategy Adoption Approval Write",
@@ -167,11 +167,12 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_permission(&context, true) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let write: AutomationAdoptionWrite =
             parse_arguments("automation_adoption_write", arguments)?;
-        if !matches!(self.exposure, McpExposure::Desktop)
+        let desktop_authority = matches!(self.exposure, McpExposure::Desktop);
+        if !desktop_authority
             && matches!(
                 &write,
                 AutomationAdoptionWrite::SetAdoptionPolicy {
@@ -185,11 +186,15 @@ impl LabMcpService {
                     .into(),
             ));
         }
-        result_or_error(self.jobs.automation_adoption_write(write).await)
+        result_or_error(
+            self.jobs
+                .automation_adoption_write_for_caller(write, desktop_authority)
+                .await,
+        )
     }
 
     #[tool(
-        description = "Configure account-wide shared capital caps and held funds (set_account_cap: hard upper bound over active strategy allocations + account_held_funds_krw, monotonic version CAS), allocate approval-backed per-strategy capital and risk limits (allocate_capital: verified against Stage D Item 08 approval_id and account cap), update an active allocation (update_allocation), recall unreserved strategy capital (recall_capital: refused atomically if exceeding unreserved cash or while unresolved orders exist), or bind an unassigned allocation to a fresh matching session (bind_allocation_session).",
+        description = "Configure account-wide shared capital caps and held funds (set_account_cap: hard upper bound over active strategy allocations + account_held_funds_krw, monotonic version CAS; non-Desktop callers may only tighten an existing cap — creating an initial cap, raising any max_* limit, or lowering account_held_funds_krw requires Desktop confirmation and returns DESKTOP_APPROVAL_REQUIRED), allocate approval-backed per-strategy capital and risk limits (allocate_capital: verified against approval_id, account cap, and session market/interval/stop-loss; non-Desktop LIVE callers are bounded to <= 100,000 KRW allocated and <= 20,000 KRW max_loss_krw), update an active allocation (update_allocation), recall unreserved strategy capital (recall_capital: refused atomically if exceeding unreserved cash or while unresolved orders exist), or bind an unassigned allocation to a fresh matching session (bind_allocation_session).",
         input_schema = tagged_schema::<AutomationCapitalWrite>(),
         annotations(
             title = "Strategy Capital Allocation Write",
@@ -205,15 +210,85 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_permission(&context, true) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let write: AutomationCapitalWrite = parse_arguments("automation_capital_write", arguments)?;
         write.validate().map_err(|error| invalid_params(&error))?;
-        result_or_error(self.jobs.automation_capital_write(write).await)
+        let desktop_authority = matches!(self.exposure, McpExposure::Desktop);
+        if !desktop_authority
+            && let AutomationCapitalWrite::SetAccountCap {
+                account_identity,
+                mode,
+                expected_version,
+                max_account_capital_krw,
+                max_account_order_notional_krw,
+                max_account_daily_notional_krw,
+                max_account_asset_exposure_krw,
+                max_account_daily_loss_krw,
+                account_held_funds_krw,
+                ..
+            } = &write
+        {
+            let account = account_identity.clone();
+            let target_mode = *mode;
+            let current_cap = match self
+                .database
+                .call("automation_account_cap_read", move |store| {
+                    Ok(store
+                        .automation_account_capital_summary(
+                            &account,
+                            target_mode,
+                            UtcTimestamp::now(),
+                        )?
+                        .account_cap)
+                })
+                .await
+            {
+                Ok(cap) => cap,
+                Err(error) => return tool_error(&error),
+            };
+            let current_version = current_cap.as_ref().map_or(0, |cap| cap.version);
+            if current_version == *expected_version {
+                let refusal = match current_cap {
+                    None => Some(
+                        "creating an initial account capital cap requires native Desktop confirmation",
+                    ),
+                    Some(existing)
+                        if *max_account_capital_krw > existing.max_account_capital_krw
+                            || *max_account_order_notional_krw
+                                > existing.max_account_order_notional_krw
+                            || *max_account_daily_notional_krw
+                                > existing.max_account_daily_notional_krw
+                            || *max_account_asset_exposure_krw
+                                > existing.max_account_asset_exposure_krw
+                            || *max_account_daily_loss_krw
+                                > existing.max_account_daily_loss_krw =>
+                    {
+                        Some(
+                            "raising any account capital cap limit requires native Desktop confirmation",
+                        )
+                    }
+                    Some(existing) if *account_held_funds_krw < existing.account_held_funds_krw => {
+                        Some("lowering account_held_funds_krw requires native Desktop confirmation")
+                    }
+                    Some(_) => None,
+                };
+                if let Some(detail) = refusal {
+                    return tool_error(
+                        &RefusalReasonCode::DesktopApprovalRequired.conflict(detail),
+                    );
+                }
+            }
+        }
+        result_or_error(
+            self.jobs
+                .automation_capital_write_for_caller(write, desktop_authority)
+                .await,
+        )
     }
 
     #[tool(
-        description = "Start a frozen-policy LIVE strategy automation session, record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow), or pause, resume, stop, set_window on, or cancel an owned automation order. A LIVE start requires risk hard_stop_loss_bps, max_orderbook_age_seconds, max_spread_bps and max_estimated_slippage_bps (recommended 5 s, 30, 30; hard_stop_loss_bps is the strategy's stop); approval_id is verified field-by-field and is required when ENFORCE_LIVE_APPROVAL is active. A LIVE session buys only with a bound capital allocation, and its own hard stop keeps running while it is PAUSED or NEEDS_RECONCILIATION. acknowledge_account_flow needs confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW and coins named in expected_asset_deltas, pauses every RUNNING LIVE session on the account (resume them afterwards), and over OAuth accepts inflows only (outflows, position release and order cancellation are desktop-only); a pure KRW deposit is normally acknowledged by the server itself. active_from/active_until (UTC) bound when the strategy acts and require hard_stop_loss_bps. Refusal codes such as LIVE_GRANT_INACTIVE, LIVE_MARKET_HELD_BY_STOPPED_SESSION, CAPITAL_ALLOCATION_REQUIRED, LIVE_ENTRY_EXIT_GUARANTEE_MISSING, EXIT_ESTIMATE_* and OUTSIDE_ACTIVE_WINDOW are explained in the backcraft-connect skill",
+        description = "Start a frozen-policy LIVE strategy automation session, record/verify an account daily starting baseline, acknowledge an exact external KRW or coin flow on a LIVE account (acknowledge_account_flow), place an AI-directed tactical order on a RUNNING LIVE session (tactical_order: Bid with quote_amount_krw or Ask with volume XOR sell_fraction plus rationale, routed through capital-allocation, liquidity-guard, risk-limit, and stop-loss rails), or pause, resume, stop, set_window on, or cancel an owned automation order. A LIVE start requires risk hard_stop_loss_bps, max_orderbook_age_seconds, max_spread_bps and max_estimated_slippage_bps (recommended 5 s, 30, 30; hard_stop_loss_bps is the strategy's stop; optional trailing_stop_bps, breakeven_trigger_bps, and breakeven_offset_bps ratchet intrabar on live WebSocket orderbook bids); approval_id is verified field-by-field and is required when ENFORCE_LIVE_APPROVAL is active. A LIVE session buys only with a bound capital allocation, and its own hard stop keeps running while it is PAUSED or NEEDS_RECONCILIATION. acknowledge_account_flow needs confirmation ACKNOWLEDGE_EXTERNAL_ACCOUNT_FLOW and coins named in expected_asset_deltas, pauses every RUNNING LIVE session on the account (resume them afterwards), and over local MCP control accepts inflows only (outflows, position release and order cancellation are desktop-only); a pure KRW deposit is normally acknowledged by the server itself. active_from/active_until (UTC) bound when the strategy acts and require hard_stop_loss_bps. Refusal codes such as LIVE_GRANT_INACTIVE, LIVE_MARKET_HELD_BY_STOPPED_SESSION, CAPITAL_ALLOCATION_REQUIRED, LIVE_ENTRY_EXIT_GUARANTEE_MISSING, EXIT_ESTIMATE_* and OUTSIDE_ACTIVE_WINDOW are explained in the backcraft-connect skill",
         input_schema = tagged_schema::<AutomationSessionWrite>(),
         annotations(
             title = "Strategy Automation Write",
@@ -229,7 +304,7 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_permission(&context, true) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let write: AutomationSessionWrite = parse_arguments("automation_session_write", arguments)?;
         if !matches!(self.exposure, McpExposure::Desktop)
@@ -241,14 +316,15 @@ impl LabMcpService {
                     | AutomationSessionWrite::Stop { .. }
                     | AutomationSessionWrite::AcknowledgeAccountFlow { .. }
                     | AutomationSessionWrite::SetWindow { .. }
+                    | AutomationSessionWrite::TacticalOrder { .. }
             )
         {
-            return tool_error(&LabError::Conflict("OAuth trading control permits only start, pause, resume, stop, set_window and acknowledge_account_flow; order cancellation and baseline changes require Desktop authority".into()));
+            return tool_error(&LabError::Conflict("local MCP trading control permits only start, pause, resume, stop, set_window, tactical_order and acknowledge_account_flow; order cancellation and baseline changes require Desktop authority".into()));
         }
         // An outflow (KRW or coin) lowers the activation loss reference, so
         // only the desktop app may acknowledge one; an inflow can only tighten it.
         if !matches!(self.exposure, McpExposure::Desktop) && write.acknowledges_an_outflow() {
-            return tool_error(&LabError::Conflict("OAuth trading control may acknowledge only inflows (no negative expected_delta_krw or expected_asset_deltas); an outflow, including a coin sold or withdrawn outside the app, must be acknowledged from the desktop app because it lowers the activation loss reference".into()));
+            return tool_error(&LabError::Conflict("local MCP trading control may acknowledge only inflows (no negative expected_delta_krw or expected_asset_deltas); an outflow, including a coin sold or withdrawn outside the app, must be acknowledged from the desktop app because it lowers the activation loss reference".into()));
         }
         if matches!(
             &write,
@@ -283,7 +359,7 @@ impl LabMcpService {
     }
 
     #[tool(
-        description = "Read or explicitly enable/disable the shared live order-sending gate. Starts and restarts OFF in managed mode. Enable requires confirmation ENABLE_LIVE_ORDER_SENDING, request_id, expected_sequence and expected_epoch; disable blocks new sends and never cancels exchange orders. This does not start/resume strategies or clear emergency admission. Read a request receipt after uncertain replies.",
+        description = "Read or disable the shared live order-sending gate; enabling is Desktop-only. Starts and restarts OFF in managed mode. Desktop enable requires confirmation ENABLE_LIVE_ORDER_SENDING, request_id, expected_sequence and expected_epoch; MCP control permits status, request readback, and disable only. Disable blocks new sends and never cancels exchange orders. This does not start/resume strategies or clear emergency admission. Read a request receipt after uncertain replies.",
         input_schema = rmcp::handler::server::common::schema_for_type::<LiveOrderControlRequest>(),
         annotations(title = "Live Order Sending", read_only_hint = false, destructive_hint = true,
             idempotent_hint = true, open_world_hint = false)
@@ -294,13 +370,20 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let request: LiveOrderControlRequest = parse_arguments("live_order_control", arguments)?;
         if request.action.is_mutation()
             && let Err(error) = self.require_trading_permission(&context, true)
         {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
+        }
+        if matches!(request.action, LiveOrderControlAction::Enable)
+            && !matches!(self.exposure, McpExposure::Desktop)
+        {
+            return tool_error(&LabError::Conflict(
+                "enabling LIVE order sending requires the owner on the Desktop app; MCP control permits status, request readback, and disable only".into(),
+            ));
         }
         result_or_error(self.live_order_control.execute(request).await)
     }
@@ -322,16 +405,16 @@ impl LabMcpService {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         if let Err(error) = self.require_trading_read(&context) {
-            return self.trading_permission_error(error);
+            return Self::trading_permission_error(error);
         }
         let request: TradingControlRequest = parse_arguments("trading_control", arguments)?;
         if request.action.is_mutation() {
             if let Err(error) = self.require_trading_permission(&context, true) {
-                return self.trading_permission_error(error);
+                return Self::trading_permission_error(error);
             }
             if let Some(approval) =
                 self.operator_approver
-                    .approve(self.exposure, self.remote_trading_enabled, &context)
+                    .approve(self.exposure, self.trading_enabled, &context)
             {
                 return result_or_error(
                     self.trading_control
@@ -369,6 +452,7 @@ fn validate_automation_query(query: &AutomationSessionQuery) -> Result<(), LabEr
         | AutomationSessionQuery::Ledger { limit, .. }
         | AutomationSessionQuery::Approvals { limit, .. }
         | AutomationSessionQuery::AdoptionAudit { limit, .. }
+        | AutomationSessionQuery::RejectedAdoptionRequests { limit, .. }
         | AutomationSessionQuery::CapitalAllocations { limit, .. }
         | AutomationSessionQuery::CapitalEvents { limit, .. }
         | AutomationSessionQuery::Decisions { limit, .. } => validate_history_limit(*limit),

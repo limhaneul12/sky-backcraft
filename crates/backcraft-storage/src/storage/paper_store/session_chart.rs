@@ -3,7 +3,7 @@
 //! by market/interval slot, so a bar the session never saw cannot appear.
 
 use super::{Store, enum_text, json_error, load_session_view, sql_error};
-use crate::storage::observation::validate_observation_identity;
+use crate::storage::market::observation::validate_observation_identity;
 use backcraft_contracts::{
     CandleInterval, CandleObservation, ContentHash, EpisodeRecord, EpisodeStatus, FillId,
     FillRecord, LabError, MAX_SESSION_CHART_CANDLES, MAX_SESSION_CHART_NATIVE_CANDLES, MarketId,

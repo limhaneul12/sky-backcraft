@@ -9,21 +9,24 @@
 )]
 
 use super::semantic_digest;
+use backcraft_contracts::policy::{
+    BoolExpr, CompareOp, NumericExpr, PolicyIndicator, PolicyIndicatorKind, PolicyRule,
+    PolicySignalExpiry, PolicyTarget, RulesProgram,
+};
 use backcraft_contracts::{
     AccountMark, AccountState, AdmissionStatus, AssetQuantity, AttemptId, BasisPoints,
     CandleInterval, CandleObservation, CandleRecord, CollectRequest, ContentHash, CostPolicy,
     DatasetId, DatasetManifest, DatasetSnapshot, DatasetStatus, ENGINE_VERSION, EpisodeId,
-    EpisodeRecord, EpisodeStatus, EventContext, EvidenceUnavailablePolicy, ExecutionPolicy,
-    ExperimentSpec, FillId, FillRecord, FillTiming, FrozenPolicyRevision, INDICATOR_VERSION,
-    IndicatorSnapshot, JobId, MarkKind, MarketDataOrigin, MarketId, MarketRuleSnapshot,
-    ModelAdmission, ModelId, ModelLedger, ModelStatus, NORMALIZER_VERSION, ObservationId, OrderId,
-    OrderRecord, OrderStatus, PitPolicy, PlanId, PolicyDefinition, PolicyId, PolicyOrigin,
-    PolicyProgram, PolicyRevisionId, PolicyRevisionRef, PolicyTrace, PositionState, PriceKrw,
-    QuoteAmount, ROUNDING_VERSION, RawObjectId, RawObjectRef, ReasonCode, ReportClock, RequestId,
-    ResolvedPlan, RuleProvenance, RuleSnapshotId, RunBundle, RunId, RunManifest, SCHEMA_VERSION,
-    Side, SignalId, SignalOutcome, SignalRecord, SignedAmount, SimulatedOrderType, StrategyBinding,
-    StrategyKind, StrategySpec, TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
-    experiment_config_digest,
+    EpisodeRecord, EpisodeStatus, EventContext, ExecutionPolicy, ExperimentSpec, FillId,
+    FillRecord, FillTiming, FrozenPolicyRevision, INDICATOR_VERSION, IndicatorSnapshot, JobId,
+    MarkKind, MarketDataOrigin, MarketId, MarketRuleSnapshot, ModelAdmission, ModelId, ModelLedger,
+    ModelStatus, NORMALIZER_VERSION, NamedPolicyValue, ObservationId, OrderId, OrderRecord,
+    OrderStatus, PlanId, PolicyDefinition, PolicyId, PolicyOrigin, PolicyProgram, PolicyRevisionId,
+    PolicyRevisionRef, PolicyTrace, PositionState, PriceKrw, QuoteAmount, ROUNDING_VERSION,
+    RawObjectId, RawObjectRef, ReasonCode, ReportClock, RequestId, ResolvedPlan, RuleProvenance,
+    RuleSnapshotId, RunBundle, RunId, RunManifest, SCHEMA_VERSION, Side, SignalId, SignalOutcome,
+    SignalRecord, SignedAmount, SimulatedOrderType, StrategyBinding, StrategyKind, TerminalPolicy,
+    TickBand, UtcRange, UtcTimestamp, Weight, experiment_config_digest,
 };
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
@@ -142,15 +145,59 @@ pub fn fixture() -> RunBundle {
     dataset.manifest.id = dataset_id.clone();
     dataset.manifest.semantic_digest = dataset_digests.semantic.clone();
     dataset.manifest.provenance_digest = dataset_digests.provenance;
+    let always_long_def = PolicyDefinition {
+        schema_version: "1.0".into(),
+        name: "Always Long Fixture".into(),
+        description: "SYNTHETIC_TEST_ONLY rules fixture".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![PolicyIndicator {
+                    id: "close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: None,
+                    source_market: None,
+                }],
+                states: Vec::new(),
+                rules: vec![PolicyRule {
+                    id: "always_long".into(),
+                    condition: BoolExpr::Compare {
+                        comparison: CompareOp::Gt,
+                        left: NumericExpr::Indicator { id: "close".into() },
+                        right: NumericExpr::Constant { value: 0.0 },
+                    },
+                    target: PolicyTarget::Weight {
+                        value: NumericExpr::Constant { value: 1.0 },
+                    },
+                }],
+                fallback: PolicyTarget::Weight {
+                    value: NumericExpr::Constant { value: 0.0 },
+                },
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
+        },
+    };
+    let policy_ref = PolicyRevisionRef {
+        policy_id: PolicyId::new("policy-fixture-bh").expect("policy ID"),
+        revision_id: PolicyRevisionId::new("policy-fixture-bh-r1").expect("revision ID"),
+        definition_digest: ContentHash::of_value(&always_long_def).expect("definition digest"),
+    };
+    let frozen_policy = FrozenPolicyRevision {
+        reference: policy_ref.clone(),
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition: always_long_def,
+    };
     let spec = ExperimentSpec {
-        schema_version: SCHEMA_VERSION.into(),
+        schema_version: "2.0".into(),
         causal_execution: None,
         capital_mode: None,
         dataset_ids: vec![dataset_id.clone()],
         markets: vec![market.clone()],
         range,
-        strategies: vec![StrategySpec::BuyAndHold],
-        policy_selections: Vec::new(),
+        policy_selections: vec![policy_ref.clone()],
         decision_interval: CandleInterval::H1,
         execution_resolution: CandleInterval::H1,
         latency_ms: 3_600_000,
@@ -188,9 +235,6 @@ pub fn fixture() -> RunBundle {
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::MarkToMarket,
-        evidence_snapshot_id: None,
-        pit_policy: PitPolicy::StrictPit,
-        evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -198,30 +242,29 @@ pub fn fixture() -> RunBundle {
         },
         seed: 7,
     };
-    let config_digest = ContentHash::of_value(&spec).expect("config digest");
+    let policy_revisions = vec![frozen_policy];
+    let config_digest = experiment_config_digest(&spec, &policy_revisions).expect("config digest");
     let mut plan = ResolvedPlan {
         id: PlanId::new("plan-fixture").expect("test ID"),
         spec,
         config_digest,
         input_digest: ContentHash::of_bytes(b"pending"),
         dataset_digests: vec![(dataset_id, dataset_digests.semantic)],
-        evidence_digest: None,
         admissions: vec![ModelAdmission {
             model_id: model_id.clone(),
             market: market.clone(),
-            strategy: StrategyKind::BuyAndHold,
-            policy_ref: None,
+            strategy: StrategyKind::Other,
+            policy_ref: Some(policy_ref.clone()),
             status: AdmissionStatus::Eligible,
             reasons: Vec::new(),
         }],
-        policy_revisions: Vec::new(),
+        policy_revisions,
         warnings: vec!["SYNTHETIC_TEST_ONLY".into()],
         estimated_events: 16,
     };
     plan.input_digest = ContentHash::of_value(&serde_json::json!({
         "config_digest": plan.config_digest,
         "dataset_digests": plan.dataset_digests,
-        "evidence_digest": plan.evidence_digest,
     }))
     .expect("input digest");
     let context = |event_seq: u64, at: &str| -> EventContext {
@@ -242,7 +285,19 @@ pub fn fixture() -> RunBundle {
         entry_high: None,
         exit_low: None,
         completed_bars_seen: 1,
-        policy_values: Vec::new(),
+        policy_values: vec![NamedPolicyValue {
+            id: "close".into(),
+            value: 100.0,
+        }],
+    };
+    let rule_trace = || {
+        Some(PolicyTrace {
+            condition_trace: None,
+            source_provenance: None,
+            matched_rule_id: Some("always_long".into()),
+            state_before: Vec::new(),
+            state_after: Vec::new(),
+        })
     };
     let signals = vec![
         SignalRecord {
@@ -250,10 +305,10 @@ pub fn fixture() -> RunBundle {
             actual_weight_at_decision: None,
             context: context(3, "2024-01-01T01:00:00Z"),
             signal_id: buy_signal.clone(),
-            strategy: StrategyKind::BuyAndHold,
+            strategy: StrategyKind::Other,
             strategy_version: "bh-v1".into(),
-            policy_ref: None,
-            policy_trace: None,
+            policy_ref: Some(policy_ref.clone()),
+            policy_trace: rule_trace(),
             source_bar_ids: vec![buy_decision_bar.clone()],
             signal_time: ts("2024-01-01T01:00:00Z"),
             decision_available_at: ts("2024-01-01T01:00:00Z"),
@@ -265,7 +320,6 @@ pub fn fixture() -> RunBundle {
             intended_side: Some(Side::Buy),
             reasons: vec![ReasonCode::StartFromCash],
             indicators: indicator(),
-            evidence_effect: None,
             outcome: SignalOutcome::Executed,
         },
         SignalRecord {
@@ -273,10 +327,10 @@ pub fn fixture() -> RunBundle {
             actual_weight_at_decision: None,
             context: context(10, "2024-01-01T03:00:00Z"),
             signal_id: sell_signal.clone(),
-            strategy: StrategyKind::BuyAndHold,
+            strategy: StrategyKind::Other,
             strategy_version: "bh-v1".into(),
-            policy_ref: None,
-            policy_trace: None,
+            policy_ref: Some(policy_ref.clone()),
+            policy_trace: rule_trace(),
             source_bar_ids: vec![buy_execution_bar.clone()],
             signal_time: ts("2024-01-01T03:00:00Z"),
             decision_available_at: ts("2024-01-01T03:00:00Z"),
@@ -288,7 +342,6 @@ pub fn fixture() -> RunBundle {
             intended_side: Some(Side::Sell),
             reasons: vec![ReasonCode::BandExit],
             indicators: indicator(),
-            evidence_effect: None,
             outcome: SignalOutcome::Executed,
         },
     ];
@@ -576,7 +629,10 @@ pub fn fixture() -> RunBundle {
     let model = ModelLedger {
         model_id,
         market,
-        strategy: StrategySpec::BuyAndHold.into(),
+        strategy: StrategyBinding::Policy {
+            reference: policy_ref,
+            family: StrategyKind::Other,
+        },
         status: ModelStatus::Completed,
         status_reason: None,
         signals,
@@ -617,7 +673,6 @@ pub fn fixture() -> RunBundle {
         manifest,
         plan,
         datasets: vec![dataset],
-        evidence: None,
         models: vec![model],
         semantic_digest: ContentHash::of_bytes(b"pending-semantic"),
     };
@@ -629,44 +684,66 @@ pub fn policy_fixture() -> RunBundle {
     let mut bundle = fixture();
     let definition = PolicyDefinition {
         schema_version: "1.0".into(),
-        name: "Editable S1".into(),
-        description: "S1 family metadata with a frozen buy-and-hold program".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
+        name: "Editable Rules".into(),
+        description: "Frozen rules policy fixture".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                indicators: vec![PolicyIndicator {
+                    id: "close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: None,
+                    source_market: None,
+                }],
+                states: Vec::new(),
+                rules: vec![PolicyRule {
+                    id: "always_long".into(),
+                    condition: BoolExpr::Compare {
+                        comparison: CompareOp::Gt,
+                        left: NumericExpr::Indicator { id: "close".into() },
+                        right: NumericExpr::Constant { value: 0.0 },
+                    },
+                    target: PolicyTarget::Weight {
+                        value: NumericExpr::Constant { value: 1.0 },
+                    },
+                }],
+                fallback: PolicyTarget::Weight {
+                    value: NumericExpr::Constant { value: 0.0 },
+                },
+                signal_expiry: PolicySignalExpiry::EndOfRange,
+                condition_roles: Vec::new(),
+            },
         },
     };
     let reference = PolicyRevisionRef {
-        policy_id: PolicyId::new("policy-editable-s1").expect("policy ID"),
-        revision_id: PolicyRevisionId::new("policy-editable-s1-r1").expect("revision ID"),
+        policy_id: PolicyId::new("policy-editable-rules").expect("policy ID"),
+        revision_id: PolicyRevisionId::new("policy-editable-rules-r1").expect("revision ID"),
         definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
     };
     bundle.plan.spec.schema_version = "2.0".into();
-    bundle.plan.spec.strategies.clear();
     bundle.plan.spec.policy_selections = vec![reference.clone()];
     bundle.plan.policy_revisions = vec![FrozenPolicyRevision {
         reference: reference.clone(),
         revision_number: 1,
         parent_revision_id: None,
-        family: StrategyKind::S1,
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
         definition,
     }];
-    bundle.plan.admissions[0].strategy = StrategyKind::S1;
+    bundle.plan.admissions[0].strategy = StrategyKind::Other;
     bundle.plan.admissions[0].policy_ref = Some(reference.clone());
     bundle.models[0].strategy = StrategyBinding::Policy {
         reference: reference.clone(),
-        family: StrategyKind::S1,
+        family: StrategyKind::Other,
     };
     for signal in &mut bundle.models[0].signals {
-        signal.strategy = StrategyKind::S1;
+        signal.strategy = StrategyKind::Other;
         signal.policy_ref = Some(reference.clone());
         signal.policy_trace = Some(PolicyTrace {
             condition_trace: None,
             source_provenance: None,
-            matched_rule_id: None,
+            matched_rule_id: Some("always_long".into()),
             state_before: Vec::new(),
             state_after: Vec::new(),
-            evidence: None,
         });
     }
     refresh_bundle_hashes(&mut bundle);
@@ -806,16 +883,19 @@ pub fn multi_market_fixture() -> RunBundle {
     bundle.datasets[0].manifest.provenance_digest = dataset_digests.provenance;
     bundle.plan.spec.markets.push(eth_market.clone());
     bundle.plan.spec.dataset_ids[0] = dataset_id.clone();
+    let policy_ref = bundle.plan.policy_revisions[0].reference.clone();
     bundle.plan.admissions.push(ModelAdmission {
         model_id: eth_model_id,
         market: eth_market,
-        strategy: StrategyKind::BuyAndHold,
-        policy_ref: None,
+        strategy: StrategyKind::Other,
+        policy_ref: Some(policy_ref),
         status: AdmissionStatus::Eligible,
         reasons: Vec::new(),
     });
     bundle.plan.estimated_events = 32;
-    bundle.plan.config_digest = ContentHash::of_value(&bundle.plan.spec).expect("config digest");
+    bundle.plan.config_digest =
+        experiment_config_digest(&bundle.plan.spec, &bundle.plan.policy_revisions)
+            .expect("config digest");
     bundle.plan.dataset_digests[0] = (dataset_id, dataset_digests.semantic);
     bundle.models.push(eth_model);
     bundle.plan.input_digest = super::verify::input_digest(&bundle).expect("input digest");

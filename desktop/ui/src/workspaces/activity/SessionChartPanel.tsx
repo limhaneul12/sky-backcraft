@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { McpDesktopClient } from '@/lib/api';
+import type { EquityChartPoint } from '@/lib/contracts';
 import { formatClock } from '@/lib/decimal';
 import { ChartAttribution, outsideCounts, ResearchMultiPaneChart } from '@/components/ResearchMultiPaneChart';
 import { QueryState } from '@/components/ui/QueryState';
@@ -8,7 +9,7 @@ import { RelativeTime } from '@/components/ui/RelativeTime';
 import { useLastTradePrice } from '../paper/liveChartFeed';
 import { CHART_BARS, ChartRangeBar, drawnLabel } from '../paper/PaperSessionChart';
 import { baseAsset } from '../paper/paperModel';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { useWorkbench } from '@/state/workbench';
 
 const CHART_STALE_MS = 15_000;
@@ -18,6 +19,7 @@ const CHART_REFRESH_MS = 5_000;
 const PRICE_REFRESH_MS = 5_000;
 /** A paused session places no orders; its chart and price are re-read slowly. */
 const PAUSED_REFRESH_MS = 30_000;
+const EMPTY_EQUITY_POINTS: EquityChartPoint[] = [];
 
 export function SessionChartPanel({
   client,
@@ -67,8 +69,8 @@ export function SessionChartPanel({
         </h2>
         {chart ? (
           <span className="num text-caption text-[var(--meta)]" title={chart.as_of_utc}>
-            완료된 봉 기준 {formatClock(chart.as_of_utc)} KST · 조회 <RelativeTime atMs={query.dataUpdatedAt || null} warnAfterMs={60_000} />
-            {query.isError ? ' · 새로 불러오지 못해 마지막 값입니다' : ''}
+            완료된 봉 기준 {formatClock(chart.as_of_utc)} KST · 갱신 <RelativeTime atMs={query.dataUpdatedAt || null} warnAfterMs={60_000} />
+            {query.isError ? ' · 새로 불러오지 못했습니다' : ''}
           </span>
         ) : null}
       </header>
@@ -105,7 +107,7 @@ export function SessionChartPanel({
               priceOnly
               candles={chart?.candles ?? []}
               formingCandle={chart?.forming_candle ?? null}
-              equityPoints={[]}
+              equityPoints={EMPTY_EQUITY_POINTS}
               markers={chart?.markers ?? []}
               showEma={false}
               showMarkers

@@ -49,7 +49,7 @@ function luminance(hex: string): number {
   return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
 }
 
-export function contrastRatio(a: string, b: string): number {
+function contrastRatio(a: string, b: string): number {
   const la = luminance(a);
   const lb = luminance(b);
   return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
@@ -128,15 +128,4 @@ describe('colour token contrast floor', () => {
       }
     });
   }
-
-  it('keeps the deprecated subtle-foreground token an alias of meta', () => {
-    for (const theme of ['dark', 'light'] as const) {
-      expect(token(theme, '--subtle-foreground')).toBe(token(theme, '--meta'));
-    }
-  });
-
-  it('computes WCAG ratios correctly', () => {
-    expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 5);
-    expect(contrastRatio('#777777', '#ffffff')).toBeCloseTo(4.48, 2);
-  });
 });

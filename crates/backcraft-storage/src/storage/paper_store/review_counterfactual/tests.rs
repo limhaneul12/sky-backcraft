@@ -4,13 +4,13 @@ use backcraft_contracts::{
     AccountMark, AccountState, AssetQuantity, BasisPoints, CandleInterval, CandleObservation,
     CandleRecord, CapitalMode, CostPolicy, CounterfactualAnalysisRequest,
     CounterfactualCandidateDeclaration, CounterfactualCandidateInput, CounterfactualCandidateRole,
-    CounterfactualEvidenceInput, CounterfactualFixedExit, CounterfactualVariant, EventContext,
-    ExecutionPolicy, IndicatorSnapshot, MarkKind, MarketId, MarketRuleSnapshot, ModelId,
-    ObservationId, PaperCandleReference, PaperEventKind, PaperMarketRuleScenario, PaperMarketStart,
-    PaperNullReason, PaperSessionEvent, PaperSessionWrite, PitPolicy, PolicyId, PolicyOrigin,
-    PolicyRevisionId, PortfolioRiskPolicy, PositionState, PriceKrw, QuoteAmount, ReasonCode,
-    RuleProvenance, RunId, SignalId, SignalOutcome, SignalRecord, SignedAmount, StrategyKind,
-    TickBand, UtcRange, UtcTimestamp, Weight, builtin_policy_definitions, observation_digest,
+    CounterfactualFixedExit, CounterfactualVariant, EventContext, ExecutionPolicy,
+    IndicatorSnapshot, MarkKind, MarketId, MarketRuleSnapshot, ModelId, ObservationId,
+    PaperCandleReference, PaperEventKind, PaperMarketRuleScenario, PaperMarketStart,
+    PaperSessionEvent, PaperSessionWrite, PolicyId, PolicyRevisionId, PortfolioRiskPolicy,
+    PositionState, PriceKrw, QuoteAmount, ReasonCode, RuleProvenance, RunId, SignalId,
+    SignalOutcome, SignalRecord, SignedAmount, StrategyKind, TickBand, UtcRange, UtcTimestamp,
+    Weight, observation_digest,
 };
 use rust_decimal::Decimal;
 
@@ -115,14 +115,13 @@ fn build_store_fixture() -> Result<
 > {
     let root = TempRoot::new("counterfactual-review");
     let mut store = crate::storage::Store::open(&root)?;
-    store.seed_builtin_policies_once(&builtin_policy_definitions()?, time(4))?;
-    let source_policy = store
-        .paper_start_options()?
-        .policy_options
-        .into_iter()
-        .find(|option| option.reference.policy_id.as_str() == "builtin-buy-and-hold")
-        .expect("built-in buy-and-hold policy")
-        .reference;
+    let source_policy = crate::storage::test_support::create_always_long_policy_in_store(
+        &mut store,
+        "counterfactual-source",
+        time(4),
+    )?
+    .snapshot
+    .reference;
     let observations = vec![
         observation(0, "100"),
         observation(1, "100"),
@@ -149,6 +148,7 @@ fn build_store_fixture() -> Result<
             execution_resolution: CandleInterval::H1,
             latency_ms: 0,
             execution: execution.clone(),
+            orderbook_execution: None,
             markets: vec![PaperMarketStart {
                 market: market(),
                 initial_cash: amount("1000"),
@@ -187,7 +187,7 @@ fn build_store_fixture() -> Result<
         actual_weight_at_decision: None,
         context,
         signal_id: signal_id.clone(),
-        strategy: StrategyKind::BuyAndHold,
+        strategy: StrategyKind::Other,
         strategy_version: "saved-fixture".into(),
         policy_ref: Some(source_policy.clone()),
         policy_trace: None,
@@ -212,7 +212,6 @@ fn build_store_fixture() -> Result<
             completed_bars_seen: 2,
             policy_values: Vec::new(),
         },
-        evidence_effect: None,
         outcome: SignalOutcome::NoAction,
     };
     let event = PaperSessionEvent {
@@ -313,9 +312,6 @@ fn build_store_fixture() -> Result<
                 rationale: "verify that the request remains bound to saved facts".into(),
             },
             bars: observations,
-            evidence: CounterfactualEvidenceInput::Unavailable {
-                reason: PaperNullReason::DataNotCaptured,
-            },
         }],
         variants: vec![CounterfactualVariant {
             variant_id: "stored-baseline".into(),
@@ -333,7 +329,6 @@ fn build_store_fixture() -> Result<
             execution_resolution: CandleInterval::H1,
             latency_ms: 0,
             market_rules: market_rules(),
-            pit_policy: PitPolicy::StrictPit,
             exit: CounterfactualFixedExit {
                 hold_decision_bars: 1,
                 valuation_bars_after_exit: 1,
@@ -384,7 +379,11 @@ fn counterfactual_validation_binds_saved_facts_and_does_not_mutate_them() {
     ));
 
     let mut aliased_policy = request.clone();
-    aliased_policy.variants[0].policy.origin = PolicyOrigin::User;
+    aliased_policy.variants[0]
+        .policy
+        .definition
+        .name
+        .push_str(" tampered");
     assert!(matches!(
         store.validate_paper_counterfactual(&aliased_policy),
         Err(LabError::InputHashMismatch(_))

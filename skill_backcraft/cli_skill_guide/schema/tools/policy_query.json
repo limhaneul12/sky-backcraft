@@ -60,13 +60,6 @@
           "const": "list",
           "type": "string"
         },
-        "after_policy_id": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "cursor": {
           "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
           "type": [
@@ -108,15 +101,6 @@
         "action": {
           "const": "history",
           "type": "string"
-        },
-        "before_revision_number": {
-          "description": "Deprecated name of `cursor`; send one of them, not both.",
-          "format": "uint32",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
         },
         "cursor": {
           "description": "The previous answer's `next_cursor`, unchanged; absent for the first page.",
@@ -197,22 +181,6 @@
           "const": "runs",
           "type": "string"
         }
-      ]
-    },
-    "after_policy_id": {
-      "description": "Deprecated name of `cursor`; send one of them, not both.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
-    "before_revision_number": {
-      "description": "Deprecated name of `cursor`; send one of them, not both.",
-      "format": "uint32",
-      "minimum": 0,
-      "type": [
-        "integer",
-        "null"
       ]
     },
     "cursor": {

@@ -6,8 +6,9 @@
 use super::{FLAT_PRICES, dataset, decimal, plan, portfolio_spec, run, time};
 use backcraft_contracts::{
     ArbitrationPolicy, BenchmarkDrawdownMethod, BenchmarkKind, BenchmarkResult, CandleInterval,
-    MarketId, StrategySpec, UtcRange,
+    MarketId, UtcRange,
 };
+use backcraft_engine::engine::test_support::always_long_policy;
 use rust_decimal::Decimal;
 
 fn drawdown(benchmarks: &[BenchmarkResult], kind: BenchmarkKind, code: Option<&str>) -> Decimal {
@@ -37,7 +38,7 @@ fn benchmark_drawdown_follows_the_window_close_path() {
         ],
     );
     let xrp = dataset("KRW-XRP", &FLAT_PRICES);
-    let plan = plan(&["KRW-BTC", "KRW-XRP"], StrategySpec::BuyAndHold);
+    let plan = plan(&["KRW-BTC", "KRW-XRP"], always_long_policy("bench-bh"));
     let spec = portfolio_spec(
         "300000",
         &[("KRW-BTC", "0.5"), ("KRW-XRP", "0.5")],
@@ -77,7 +78,7 @@ fn benchmark_and_run_drawdowns_sample_the_same_decision_instants() {
             "100", "100", "100", "100", "100", "50", "100", "100", "100", "100", "100", "90",
         ],
     );
-    let mut plan = plan(&["KRW-BTC"], StrategySpec::BuyAndHold);
+    let mut plan = plan(&["KRW-BTC"], always_long_policy("bench-bh"));
     plan.spec.range =
         UtcRange::new(time("2025-01-01T04:00:00Z"), time("2025-01-01T12:00:00Z")).expect("range");
     plan.spec.decision_interval = CandleInterval::H4;

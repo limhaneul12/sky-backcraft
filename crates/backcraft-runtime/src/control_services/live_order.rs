@@ -66,18 +66,6 @@ impl LiveOrderControlService {
         }
     }
 
-    /// Build the service around a test's own send controller.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn for_tests(
-        database: DatabaseHandle,
-        policy: LiveExecutionPolicy,
-        gate: Option<Arc<LiveOrderSendController>>,
-        exchange_read_mode: ExchangeReadMode,
-    ) -> Self {
-        Self::new(database, policy, gate, exchange_read_mode)
-    }
-
     /// Read or apply one typed runtime order-send control request.
     ///
     /// # Errors

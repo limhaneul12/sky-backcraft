@@ -1,7 +1,7 @@
 import { useRef, type RefObject } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { OfflineGuardBanner } from '@/components/ui/Primitives';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { useControlSnapshot } from '@/components/GlobalAuthorityBanner';
 import { useNow } from '@/components/ui/RelativeTime';
 import { formatClock } from '@/lib/decimal';
@@ -89,7 +89,14 @@ export function NowWorkspace() {
   // The newest session carries the status too: a stopped session that still holds a coin is the server's to flag.
   const status = bundleSession ? (bundle.data?.live_status ?? null) : null;
   const risk = watched && bundle.data?.active_session?.session_id === watched.session_id ? bundle.data.active_session.account_risk : null;
-  const accountFeedStale = [risk?.balance.freshness, risk?.feed.freshness].some((f) => f === 'STALE' || f === 'UNAVAILABLE');
+  // The stale sources, oldest first; one never received sorts as the oldest.
+  const stale = ([['잔고', risk?.balance], ['시세', risk?.feed]] as const)
+    .flatMap(([source, read]) => {
+      if (read?.freshness !== 'STALE' && read?.freshness !== 'UNAVAILABLE') return [];
+      const ms = Date.parse(read.received_at_utc ?? '');
+      return [{ source, receivedMs: Number.isNaN(ms) ? null : ms }];
+    })
+    .sort((a, b) => (a.receivedMs ?? 0) - (b.receivedMs ?? 0))[0];
 
   if (!client) return <OfflineGuardBanner workspaceTitle="홈" />;
 
@@ -112,11 +119,14 @@ export function NowWorkspace() {
     emergencyLatched: control.emergencyLatched,
     tradingState,
     controlHealth: controlRead.view.health,
+    controlAgeMs: controlRead.view.ageMs,
     liveSessions,
     rosterFailed: sessionsQuery.isError,
     status,
     statusFailed: bundleSession !== null && bundle.isError,
-    accountFeedStale,
+    accountFeedStale: stale !== undefined,
+    accountAgeMs: stale?.receivedMs == null ? null : nowMs - stale.receivedMs,
+    staleSource: stale?.source,
     ownerItems: items,
     paperRunning,
   });

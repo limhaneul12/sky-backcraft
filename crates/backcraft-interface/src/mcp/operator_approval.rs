@@ -6,13 +6,14 @@
 //! - desktop exposure: the request carries a [`DesktopGateAttestation`], which
 //!   the binary's desktop gate inserts after it has checked the Host header and
 //!   the desktop bearer token of the loopback desktop listener;
-//! - OAuth exposure with remote trading enabled: the request carries the OAuth
-//!   grant the OAuth layer verified, and that grant has `trading:control`.
+//! - local trading exposure with local trading enabled: the request carries the
+//!   [`LocalTradingRole`] that the loopback auth gate verified, and that role
+//!   has `Control` capability.
 //!
 //! Every other exposure, and a verifier built without the issuer, issues none.
 
 use super::McpExposure;
-use crate::oauth::OAuthPermissions;
+use crate::local_auth::LocalTradingRole;
 use backcraft_runtime::control_services::{OperatorApproval, OperatorApprovalIssuer};
 use rmcp::RoleServer;
 use rmcp::service::RequestContext;
@@ -51,19 +52,19 @@ impl OperatorApprover {
     pub(super) fn approve(
         &self,
         exposure: McpExposure,
-        remote_trading_enabled: bool,
+        trading_enabled: bool,
         context: &RequestContext<RoleServer>,
     ) -> Option<OperatorApproval> {
         let issuer = self.issuer.as_ref()?;
         let request = context.extensions.get::<axum::http::request::Parts>()?;
         let evidence_holds = match exposure {
             McpExposure::Desktop => request.extensions.get::<DesktopGateAttestation>().is_some(),
-            McpExposure::OAuth => {
-                remote_trading_enabled
+            McpExposure::Trading => {
+                trading_enabled
                     && request
                         .extensions
-                        .get::<OAuthPermissions>()
-                        .is_some_and(|grant| grant.can_control_trading())
+                        .get::<LocalTradingRole>()
+                        .is_some_and(|role| role.can_control_trading())
             }
             _ => false,
         };

@@ -15,7 +15,7 @@ use rmcp::{
 #[tool_router(router = status_tool_router, vis = "pub(super)")]
 impl LabMcpService {
     #[tool(
-        description = "Current market connection health and authorized private feed health; no account facts or credentials. The private feed is shown only to a caller that may read private trading data (the desktop, or OAuth with trading:read); every other caller always gets private state UNAVAILABLE with zero counters. That UNAVAILABLE says nothing about the real connection and does not mean disconnected: read the real state from the desktop or an OAuth trading:read session.",
+        description = "Current market connection health and authorized private feed health; no account facts or credentials. The private feed is shown only to a caller that may read private trading data (the desktop, or a local trading bearer session); every other caller always gets private state UNAVAILABLE with zero counters. That UNAVAILABLE says nothing about the real connection and does not mean disconnected: read the real state from the desktop or a local trading read/control session.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -34,7 +34,7 @@ impl LabMcpService {
         let Ok(mut status) = serde_json::to_value(&status) else {
             return tool_error(&LabError::Internal("serialize realtime status".into()));
         };
-        // The one place an OAuth-only caller learns which grant it holds.
+        // The one place a local MCP caller learns which role it holds.
         status["caller"] = serde_json::json!({
             "auth": self.exposure.auth_name(),
             "private_api": self.private_api_label(&context),
@@ -199,9 +199,9 @@ impl LabMcpService {
         if matches!(self.exposure, McpExposure::Desktop) {
             "DESKTOP_READ_ONLY_AND_CONTROL"
         } else if self.require_trading_permission(context, true).is_ok() {
-            "SCOPED_OAUTH_TRADING_READ_AND_CONTROL"
+            "LOCAL_TRADING_READ_AND_CONTROL"
         } else if self.require_trading_read(context).is_ok() {
-            "SCOPED_OAUTH_TRADING_READ"
+            "LOCAL_TRADING_READ"
         } else {
             "UNAVAILABLE_ON_THIS_EXPOSURE"
         }

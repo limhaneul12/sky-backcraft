@@ -50,19 +50,28 @@ fn mtf_definition(reverse_declarations: bool) -> PolicyDefinition {
     let mut indicators = vec![
         PolicyIndicator {
             id: "h1_ema20".into(),
-            indicator: PolicyIndicatorKind::Ema { window: 20 },
+            indicator: PolicyIndicatorKind::Ema {
+                window: 20,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: Some(CandleInterval::H1),
             source_market: None,
         },
         PolicyIndicator {
             id: "h1_ema50".into(),
-            indicator: PolicyIndicatorKind::Ema { window: 50 },
+            indicator: PolicyIndicatorKind::Ema {
+                window: 50,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: Some(CandleInterval::H1),
             source_market: None,
         },
         PolicyIndicator {
             id: "m15_rsi14".into(),
-            indicator: PolicyIndicatorKind::Rsi { window: 14 },
+            indicator: PolicyIndicatorKind::Rsi {
+                window: 14,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: Some(CandleInterval::M15),
             source_market: None,
         },
@@ -74,7 +83,10 @@ fn mtf_definition(reverse_declarations: bool) -> PolicyDefinition {
         },
         PolicyIndicator {
             id: "m5_ema20".into(),
-            indicator: PolicyIndicatorKind::Ema { window: 20 },
+            indicator: PolicyIndicatorKind::Ema {
+                window: 20,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             source_interval: Some(CandleInterval::M5),
             source_market: None,
         },
@@ -174,15 +186,9 @@ fn run_mtf_layout(
     } else {
         "run-mtf-derived"
     });
-    let ledger = run_model(
-        &plan,
-        &datasets,
-        None,
-        &run_id,
-        &plan.admissions[0],
-        100,
-        &|| false,
-    )?;
+    let ledger = run_model(&plan, &datasets, &run_id, &plan.admissions[0], 100, &|| {
+        false
+    })?;
     Ok((plan, datasets, ledger))
 }
 
@@ -208,7 +214,7 @@ fn mtf_plan(
         revision_number: 1,
         parent_revision_id: None,
         family: StrategyKind::Other,
-        origin: PolicyOrigin::Builtin,
+        origin: PolicyOrigin::User,
         definition,
     };
     let (base, _, _, _, _) = buy_and_hold_fixture();
@@ -220,7 +226,6 @@ fn mtf_plan(
         .collect();
     spec.range = UtcRange::new(time("2025-01-03T02:00:00Z"), time("2025-01-03T03:00:00Z"))?;
     spec.market_rules.valid_range = spec.range;
-    spec.strategies.clear();
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
     spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
@@ -229,7 +234,6 @@ fn mtf_plan(
     Ok(crate::planning::resolve_with_policies(
         &spec,
         datasets,
-        None,
         &[frozen],
     )?)
 }
@@ -284,7 +288,6 @@ fn recorded_no_trade_minute_inside_the_window_blocks_admission_with_its_span() {
     let error = run_model(
         &forced,
         &datasets,
-        None,
         &RunId::from_seed("run-mtf-quiet"),
         &forced.admissions[0],
         100,
@@ -314,7 +317,6 @@ fn recorded_no_trade_minute_in_warmup_only_keeps_the_window_runnable() {
     run_model(
         &plan,
         &datasets,
-        None,
         &RunId::from_seed("run-mtf-quiet-warmup"),
         &plan.admissions[0],
         100,
@@ -341,7 +343,6 @@ fn decision_interval_without_stored_bars_is_blocked_at_admission() {
     let ledger = run_model(
         &plan,
         &datasets,
-        None,
         &RunId::from_seed("run-mtf-m5-on-m1"),
         admission,
         100,
@@ -381,15 +382,15 @@ fn decision_interval_without_stored_bars_is_blocked_at_admission() {
 fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     let (derived_plan, derived_datasets, derived) =
         run_mtf_layout(false, false).expect("derived M1 layout runs");
-    let (_, split) = backcraft_engine::engine::run_model_split_continuous(
+    let (_, split) = backcraft_engine::engine::run_model_split_with_cache(
         &derived_plan,
         &derived_datasets,
-        None,
         &RunId::from_seed("run-mtf-derived"),
         &derived_plan.admissions[0],
         100,
         time("2025-01-03T02:30:00Z"),
         &|| false,
+        None,
     )
     .expect("checkpoint preserves multi-timeframe policy state");
     assert_eq!(
@@ -496,7 +497,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
         .collect::<Vec<_>>()
     );
 
-    let baseline = crate::research::causal_input_digest(&native_plan, &native_datasets, None)
+    let baseline = crate::research::causal_input_digest(&native_plan, &native_datasets)
         .expect("native source witness");
     let mut changed_used = native_datasets.clone();
     let used_h1 = changed_used
@@ -512,7 +513,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     used_h1.content_digest = ContentHash::of_bytes(b"changed-used-native-h1");
     assert_ne!(
         baseline,
-        crate::research::causal_input_digest(&native_plan, &changed_used, None)
+        crate::research::causal_input_digest(&native_plan, &changed_used)
             .expect("changed source witness")
     );
 
@@ -530,7 +531,7 @@ fn h1_m15_m5_policy_runs_on_m1_for_derived_and_native_layouts() {
     future_h1.content_digest = ContentHash::of_bytes(b"changed-future-native-h1");
     assert_eq!(
         baseline,
-        crate::research::causal_input_digest(&native_plan, &changed_future, None)
+        crate::research::causal_input_digest(&native_plan, &changed_future)
             .expect("future source stays outside witness")
     );
 }

@@ -2,12 +2,10 @@
 
 use backcraft_contracts::{
     AdmissionStatus, BacktestPreflightResponse, CandleInterval, ContentHash, DatasetId,
-    DatasetSnapshot, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem,
-    LimitReport, MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, PolicyRevisionRef,
-    ResolvedPlan, RuleProvenance, StrategyKind, StrategySpec, UtcTimestamp, Weight, active_limits,
-    experiment_config_digest, model_event_count, request_size,
+    DatasetSnapshot, ExperimentSpec, FrozenPolicyRevision, LabError, LimitItem, LimitReport,
+    MAX_DATASET_ROWS, MarketId, ModelAdmission, ModelId, PlanId, ResolvedPlan, RuleProvenance,
+    active_limits, experiment_config_digest, model_event_count, request_size,
 };
-use backcraft_engine::evidence::EvidenceEvaluator;
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -15,7 +13,6 @@ use std::collections::BTreeSet;
 struct InputProjection<'a> {
     config_digest: &'a ContentHash,
     dataset_digests: &'a [(DatasetId, ContentHash)],
-    evidence_digest: &'a Option<ContentHash>,
 }
 
 /// Resolve exact frozen policy bodies and inputs without accessing mutable registry heads.
@@ -24,68 +21,43 @@ struct InputProjection<'a> {
 pub fn resolve_with_policies(
     spec: &ExperimentSpec,
     datasets: &[DatasetSnapshot],
-    evidence: Option<&EvidenceSnapshot>,
     policies: &[FrozenPolicyRevision],
 ) -> Result<ResolvedPlan, LabError> {
-    validate_input_closure(spec, datasets, evidence)?;
+    validate_input_closure(spec, datasets)?;
     let config_digest = experiment_config_digest(spec, policies)?;
-    let selections = planning_selections(spec, policies)?;
+    for policy in policies {
+        policy.definition.validate()?;
+    }
     let dataset_hashes = datasets
         .iter()
         .map(|d| (d.manifest.id.clone(), d.manifest.semantic_digest.clone()))
         .collect::<Vec<_>>();
-    let evidence_digest = evidence.map(|e| e.digest.clone());
     let input_digest = ContentHash::of_value(&InputProjection {
         config_digest: &config_digest,
         dataset_digests: &dataset_hashes,
-        evidence_digest: &evidence_digest,
     })?;
-    let evaluator = EvidenceEvaluator::new(evidence, spec.pit_policy)?;
     let mut admissions = Vec::new();
     let mut estimated_events = 0_u64;
     let mut max_model_events = 0_u64;
     for market in &spec.markets {
-        for selection in &selections {
-            let model_id = match &selection.reference {
-                Some(reference) => ModelId::from_seed(&serde_json::to_string(&(
-                    market,
-                    reference,
-                    &config_digest,
-                ))?),
-                None => ModelId::from_seed(&serde_json::to_string(&(
-                    market,
-                    selection.legacy,
-                    &config_digest,
-                ))?),
-            };
-            let warmup = match selection.policy {
-                Some(policy) => policy
-                    .definition
-                    .decision_warmup_bars_for_market(market, spec.decision_interval)?,
-                None => selection.legacy_warmup,
-            };
-            let source_requirements = match selection.policy {
-                Some(policy) => policy
-                    .definition
-                    .source_requirements_for_market(market, spec.decision_interval),
-                None => Vec::new(),
-            };
-            let mut reasons = data_reasons(spec, warmup, market, datasets, &source_requirements)?;
-            let evidence_strategy = selection.requires_evidence;
-            let mut status = if reasons.is_empty() {
+        for policy in policies {
+            let model_id = ModelId::from_seed(&serde_json::to_string(&(
+                market,
+                &policy.reference,
+                &config_digest,
+            ))?);
+            let warmup = policy
+                .definition
+                .decision_warmup_bars_for_market(market, spec.decision_interval)?;
+            let source_requirements = policy
+                .definition
+                .source_requirements_for_market(market, spec.decision_interval);
+            let reasons = data_reasons(spec, warmup, market, datasets, &source_requirements)?;
+            let status = if reasons.is_empty() {
                 AdmissionStatus::Eligible
             } else {
                 AdmissionStatus::BlockedData
             };
-            if status == AdmissionStatus::Eligible
-                && evidence_strategy
-                && !has_coverage(spec, market, &evaluator)?
-            {
-                status = AdmissionStatus::BlockedEvidence;
-                reasons.push(
-                    "no time-eligible STRATEGY_INPUT Evidence; performance remains null".into(),
-                );
-            }
             if status == AdmissionStatus::Eligible {
                 let estimated = estimate_model_events(spec)?;
                 max_model_events = max_model_events.max(estimated);
@@ -96,8 +68,8 @@ pub fn resolve_with_policies(
             admissions.push(ModelAdmission {
                 model_id,
                 market: market.clone(),
-                strategy: selection.family,
-                policy_ref: selection.reference.cloned(),
+                strategy: policy.family,
+                policy_ref: Some(policy.reference.clone()),
                 status,
                 reasons,
             });
@@ -111,7 +83,6 @@ pub fn resolve_with_policies(
         config_digest,
         input_digest,
         dataset_digests: dataset_hashes,
-        evidence_digest,
         admissions,
         policy_revisions: policies.to_vec(),
         warnings,
@@ -225,10 +196,9 @@ fn estimate_model_events(spec: &ExperimentSpec) -> Result<u64, LabError> {
 }
 
 fn model_count(spec: &ExperimentSpec) -> Result<usize, LabError> {
-    let selections = spec.strategies.len() + spec.policy_selections.len();
     spec.markets
         .len()
-        .checked_mul(selections)
+        .checked_mul(spec.policy_selections.len())
         .ok_or_else(|| LabError::ResourceLimit("model count overflow".into()))
 }
 
@@ -278,58 +248,9 @@ pub fn preflight_experiment_spec(
     })
 }
 
-struct PlanningSelection<'a> {
-    family: StrategyKind,
-    reference: Option<&'a PolicyRevisionRef>,
-    policy: Option<&'a FrozenPolicyRevision>,
-    legacy: Option<&'a StrategySpec>,
-    legacy_warmup: usize,
-    requires_evidence: bool,
-}
-
-fn planning_selections<'a>(
-    spec: &'a ExperimentSpec,
-    policies: &'a [FrozenPolicyRevision],
-) -> Result<Vec<PlanningSelection<'a>>, LabError> {
-    if spec.schema_version == "1.0" {
-        spec.strategies
-            .iter()
-            .map(|strategy| {
-                Ok(PlanningSelection {
-                    family: strategy.kind(),
-                    reference: None,
-                    policy: None,
-                    legacy: Some(strategy),
-                    legacy_warmup: strategy.warmup_bars()?,
-                    requires_evidence: matches!(
-                        strategy,
-                        StrategySpec::S5 { .. } | StrategySpec::S1CoverageControl { .. }
-                    ),
-                })
-            })
-            .collect()
-    } else {
-        policies
-            .iter()
-            .map(|policy| {
-                policy.definition.validate()?;
-                Ok(PlanningSelection {
-                    family: policy.family,
-                    reference: Some(&policy.reference),
-                    policy: Some(policy),
-                    legacy: None,
-                    legacy_warmup: 0,
-                    requires_evidence: policy.definition.requires_evidence(),
-                })
-            })
-            .collect()
-    }
-}
-
 fn validate_input_closure(
     spec: &ExperimentSpec,
     datasets: &[DatasetSnapshot],
-    evidence: Option<&EvidenceSnapshot>,
 ) -> Result<(), LabError> {
     spec.validate()?;
     let requested_ids: BTreeSet<_> = spec.dataset_ids.iter().collect();
@@ -337,11 +258,6 @@ fn validate_input_closure(
     if requested_ids != actual_ids || datasets.len() != spec.dataset_ids.len() {
         return Err(LabError::InputHashMismatch(
             "resolved dataset identities differ from request".into(),
-        ));
-    }
-    if spec.evidence_snapshot_id.as_ref() != evidence.map(|e| &e.id) {
-        return Err(LabError::InputHashMismatch(
-            "resolved Evidence identity differs from request".into(),
         ));
     }
     let origin = datasets
@@ -602,45 +518,30 @@ fn has_stored_stream(
     })
 }
 
-fn has_coverage(
-    spec: &ExperimentSpec,
-    market: &MarketId,
-    evaluator: &EvidenceEvaluator,
-) -> Result<bool, LabError> {
-    let mut time = spec.range.start();
-    let base = Weight::new(rust_decimal::Decimal::ONE)?;
-    while time < spec.range.end() {
-        if evaluator
-            .effect(market, time, base, false)?
-            .coverage_available
-        {
-            return Ok(true);
-        }
-        time = UtcTimestamp(
-            time.0
-                .checked_add_signed(spec.decision_interval.duration())
-                .ok_or_else(|| LabError::InvalidConfig("decision timestamp overflow".into()))?,
-        );
-    }
-    Ok(false)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use backcraft_contracts::{
-        AssetQuantity, BasisPoints, CandleInterval, CapitalMode, CostPolicy, DatasetId,
-        EvidenceUnavailablePolicy, ExecutionPolicy, MarketId, MarketRuleSnapshot, PriceKrw,
-        QuoteAmount, ReportClock, RuleProvenance, RuleSnapshotId, SCHEMA_VERSION, StrategySpec,
-        TerminalPolicy, TickBand, UtcRange, Weight,
+        AssetQuantity, BasisPoints, CandleInterval, CostPolicy, DatasetId, ExecutionPolicy,
+        MarketId, MarketRuleSnapshot, PriceKrw, QuoteAmount, ReportClock, RuleProvenance,
+        RuleSnapshotId, TerminalPolicy, TickBand, UtcRange, UtcTimestamp, Weight,
     };
     use rust_decimal::Decimal;
 
+    mod causal_window_quality;
     mod decision_warmup_gap;
     mod latency_warning;
+    mod preflight_limits;
     mod source_stream_gap;
 
-    fn sample_spec(capital_mode: Option<CapitalMode>) -> ExperimentSpec {
+    /// A `UtcTimestamp` from Unix epoch seconds.
+    fn ts(secs: i64) -> Result<UtcTimestamp, LabError> {
+        let dt = chrono::DateTime::from_timestamp(secs, 0)
+            .ok_or_else(|| LabError::InvalidConfig("invalid timestamp".into()))?;
+        Ok(UtcTimestamp(dt))
+    }
+
+    fn sample_spec() -> ExperimentSpec {
         let now = UtcTimestamp::now();
         let range =
             UtcRange::new(now, UtcTimestamp(now.0 + chrono::Duration::hours(4))).expect("range");
@@ -662,15 +563,15 @@ mod tests {
             trading_state: None,
             maintenance_windows: Vec::new(),
         };
+        let policy = backcraft_engine::engine::test_support::always_long_policy("sample");
         ExperimentSpec {
-            schema_version: SCHEMA_VERSION.into(),
+            schema_version: "2.0".into(),
             dataset_ids: vec![DatasetId::new("dataset-KRW-BTC").expect("dataset")],
             markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
             range,
-            strategies: vec![StrategySpec::BuyAndHold],
-            policy_selections: Vec::new(),
+            policy_selections: vec![policy.reference],
             causal_execution: None,
-            capital_mode,
+            capital_mode: None,
             decision_interval: CandleInterval::H1,
             execution_resolution: CandleInterval::H1,
             latency_ms: 0,
@@ -692,9 +593,6 @@ mod tests {
             market_rules,
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,
-            evidence_snapshot_id: None,
-            pit_policy: backcraft_contracts::PitPolicy::StrictPit,
-            evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -702,29 +600,5 @@ mod tests {
             },
             seed: 42,
         }
-    }
-
-    #[test]
-    fn base_plan_warnings_omits_independent_account_warning_for_shared_portfolio() {
-        let spec = sample_spec(Some(CapitalMode::SharedPortfolio));
-        let warnings = base_plan_warnings(&spec);
-        assert!(
-            !warnings
-                .iter()
-                .any(|w| w.contains("independent cash account")),
-            "shared portfolio should not contain independent cash account warning: {warnings:?}"
-        );
-    }
-
-    #[test]
-    fn base_plan_warnings_includes_independent_account_warning_for_independent_models() {
-        let spec = sample_spec(Some(CapitalMode::IndependentModels));
-        let warnings = base_plan_warnings(&spec);
-        assert!(
-            warnings
-                .iter()
-                .any(|w| w.contains("independent cash account")),
-            "independent models should contain independent cash account warning: {warnings:?}"
-        );
     }
 }

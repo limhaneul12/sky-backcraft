@@ -11,7 +11,7 @@ export const WORKSPACE_META: Record<WorkspaceId, { label: string; authorityLabel
   settings: { label: '설정', authorityLabel: '키 · 권한 · 저장소' },
 };
 
-export const RAIL_MODE_STORAGE_KEY = 'sky-backcraft.railMode';
+const RAIL_MODE_STORAGE_KEY = 'sky-backcraft.railMode';
 
 export function readStoredRailMode(): RailMode | null {
   if (typeof window === 'undefined') return null;

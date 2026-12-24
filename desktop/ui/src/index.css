@@ -68,7 +68,6 @@
   --foreground: #f2f2ee;
   --muted-foreground: #a3a39d;
   --meta: #8f8f89;
-  --subtle-foreground: var(--meta);
   /* action */
   --primary: #f2f2ee;
   --primary-foreground: #0b0b0c;
@@ -135,7 +134,6 @@
   --foreground: #0b0b0c;
   --muted-foreground: #4c4c48;
   --meta: #5e5e59;
-  --subtle-foreground: var(--meta);
   --primary: #0b0b0c;
   --primary-foreground: #f2f2ee;
   --focus: #1d4ed8;
@@ -240,7 +238,6 @@ select {
   font-weight: 600;
 }
 
-.row-selectable[data-selected="true"],
 .session-card[data-selected="true"] {
   background: color-mix(in srgb, var(--primary) 11%, transparent);
   border-color: var(--primary);
@@ -320,14 +317,6 @@ select {
 input[type="checkbox"],
 input[type="radio"] {
   accent-color: var(--primary);
-}
-
-.diff-add {
-  background: color-mix(in srgb, var(--success) 12%, transparent);
-}
-
-.diff-del {
-  background: color-mix(in srgb, var(--error) 12%, transparent);
 }
 
 button:focus-visible,

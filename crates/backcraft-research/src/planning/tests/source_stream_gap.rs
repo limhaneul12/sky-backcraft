@@ -103,7 +103,10 @@ fn source_sma_plan(datasets: &[DatasetSnapshot]) -> ResolvedPlan {
                     },
                     PolicyIndicator {
                         id: "sma6_h4".into(),
-                        indicator: PolicyIndicatorKind::Sma { window: 6 },
+                        indicator: PolicyIndicatorKind::Sma {
+                            window: 6,
+                            series: backcraft_contracts::PolicySeries::Close,
+                        },
                         source_interval: Some(CandleInterval::H4),
                         source_market: None,
                     },
@@ -140,7 +143,7 @@ fn source_sma_plan(datasets: &[DatasetSnapshot]) -> ResolvedPlan {
         revision_number: 1,
         parent_revision_id: None,
         family: StrategyKind::Other,
-        origin: PolicyOrigin::Builtin,
+        origin: PolicyOrigin::User,
         definition,
     };
     let (base, _, _, _, _) = buy_and_hold_fixture();
@@ -153,20 +156,18 @@ fn source_sma_plan(datasets: &[DatasetSnapshot]) -> ResolvedPlan {
     spec.range =
         UtcRange::new(time("2025-01-03T00:00:00Z"), time("2025-01-03T06:00:00Z")).expect("range");
     spec.market_rules.valid_range = spec.range;
-    spec.strategies.clear();
     spec.policy_selections = vec![reference];
     spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
     spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
     spec.decision_interval = CandleInterval::H1;
     spec.execution_resolution = CandleInterval::H1;
-    crate::planning::resolve_with_policies(&spec, datasets, None, &[frozen]).expect("plan")
+    crate::planning::resolve_with_policies(&spec, datasets, &[frozen]).expect("plan")
 }
 
 fn run(plan: &ResolvedPlan, datasets: &[DatasetSnapshot]) -> Result<(), LabError> {
     run_model(
         plan,
         datasets,
-        None,
         &RunId::from_seed("run-source-gap"),
         &plan.admissions[0],
         100,

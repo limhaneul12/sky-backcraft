@@ -3,7 +3,7 @@
 //! read a LIVE session's account from Upbit on the owner's request.
 //!
 //! They are routes of the desktop UI router only, not MCP tools, so no MCP
-//! exposure (OAuth, bearer, local, CLI) lists or serves them. Each one issues
+//! exposure (Trading, local, CLI) lists or serves them. Each one issues
 //! an operator approval only for a request the desktop gate attested.
 
 use super::{DesktopApiState, error_response, json_response, lab_error_response};
@@ -209,7 +209,6 @@ mod tests {
             backcraft_runtime::control_services::OperatorApprovalIssuer::claim().expect("issuer");
         let app = build_router(DesktopApiState {
             database: owner.handle(),
-            oauth: None,
             jobs: None,
             trading_control: None,
             live_order_control: None,

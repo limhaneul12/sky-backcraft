@@ -25,14 +25,12 @@ function Unavailable({ reason, className = '' }: { reason?: string | null; class
 function Money({
   value,
   signed = false,
-  className,
 }: {
   value: string | null | undefined;
   signed?: boolean;
-  className?: string;
 }) {
   if (value === null || value === undefined) return <Unavailable />;
-  return <MoneyValue value={value} signed={signed} colored={signed} className={className} />;
+  return <MoneyValue value={value} signed={signed} colored={signed} />;
 }
 
 function Metric({

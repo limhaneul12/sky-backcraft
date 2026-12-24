@@ -299,20 +299,6 @@ fn decode_trade_frame(
     })
 }
 
-#[cfg(test)]
-pub(super) fn decode_candle_frame(
-    raw: &[u8],
-    received_at: UtcTimestamp,
-    maximum_bytes: usize,
-) -> Result<ValidatedCandleFrame, LabError> {
-    if raw.len() > maximum_bytes {
-        return Err(LabError::CapacityExceeded(format!(
-            "public WebSocket message exceeds {maximum_bytes} bytes"
-        )));
-    }
-    decode_candle_frame_unchecked(raw, received_at)
-}
-
 fn decode_candle_frame_unchecked(
     raw: &[u8],
     received_at: UtcTimestamp,

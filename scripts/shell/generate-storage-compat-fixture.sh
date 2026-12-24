@@ -22,5 +22,5 @@ fi
 cd "$root"
 SKY_BACKCRAFT_STORAGE_COMPAT_FIXTURE="$fixture" \
 	cargo test -p backcraft-storage --lib -- --ignored --exact \
-	storage::automation_store::account_flow_tests::generate_storage_compatibility_fixture
+	storage::live::automation_store::account_flow_tests::generate_storage_compatibility_fixture
 ls -l "$fixture"

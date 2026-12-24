@@ -6,10 +6,11 @@ an AI and the owner always see the same state. Read-only: it changes no session,
 
 ## Access
 
-- Route: MCP only, with an OAuth grant that includes `trading:read`, or the native desktop.
+- Route: loopback Trading MCP (`backcraft mcp-stdio --role read` or `--role control`, returning `LOCAL_TRADING_READ`
+  or `LOCAL_TRADING_READ_AND_CONTROL`), or the native desktop.
 - CLI: not served (private trading reads are MCP-only), so `backcraft tools` does not list it. Use the MCP route.
-- An OAuth connection without `trading:read` is refused too (an insufficient-scope error). Any owner-approved
-  OAuth connection on the production trading server includes `trading:read`; re-authorize it.
+- Local tokenless `/mcp` (without `--trading-mcp`) does not expose `live_status`. Enable **로컬 Trading MCP 노출**
+  in Desktop settings (with Upbit API keys connected) or pass `--trading-mcp` to `mcp-serve`.
 
 ## Request
 
@@ -51,8 +52,8 @@ account connection; desktop only, `who: OWNER_DESKTOP`, no `tool_hint`). `who` s
 |---|---|
 | `NONE` | Nothing to do; the condition clears by itself or there is no step |
 | `AI` | An AI step, for example starting a new session |
-| `AI_OR_OWNER` | An AI may take it through `tool_hint` (for example `live_status`, `automation_session_write resume`, `automation_session_write acknowledge_account_flow`); a write needs `trading:control` and the owner's explicit go for that single action |
-| `OWNER_DESKTOP` | Owner only, in the desktop app (an outflow acknowledgement, releasing a position claim, restarting the account connection, a server setting, an exchange-side fix). Tell the owner; there is no MCP route |
+| `AI_OR_OWNER` | An AI may take it through `tool_hint` (for example `live_status`, `automation_session_write resume`, `automation_session_write acknowledge_account_flow`); a write needs `LOCAL_TRADING_READ_AND_CONTROL` (`--role control`) and the owner's explicit go for that single action |
+| `OWNER_DESKTOP` | Owner only, in the desktop app (turning `LIVE SEND` ON, an outflow acknowledgement, releasing a position claim, restarting the account connection, a server setting, an exchange-side fix). Tell the owner; there is no MCP route |
 
 `id: NONE` means there is no button step; `who` still says whose move it is (for example `NO_SESSION` gives
 `who: AI`, meaning the AI starts a new session when asked, which never takes over a stopped session's
@@ -109,5 +110,5 @@ Shape derived from the contract; not executed while writing this page.
 ## Safety rules
 
 - Read-only. A status read is never approval to resume, acknowledge or turn sending ON.
-- Never acknowledge an account flow on the owner's behalf; never include trading tokens, Upbit API keys or
-  owner approval codes in any handoff.
+- Never acknowledge an account flow on the owner's behalf; never include trading tokens or Upbit API keys
+  in any handoff.

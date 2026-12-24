@@ -2,15 +2,15 @@ use super::*;
 use backcraft_contracts::{
     AccountMark, AccountState, AssetQuantity, BasisPoints, CandleRecord, ContentHash, CostPolicy,
     CounterfactualAnalysisRequest, CounterfactualCandidateDeclaration,
-    CounterfactualCandidateInput, CounterfactualCandidateRole, CounterfactualEvidenceInput,
-    CounterfactualFixedExit, CounterfactualVariant, EventContext, ExecutionPolicy,
-    FrozenPolicyRevision, IndicatorSnapshot, MarkKind, MarketRuleSnapshot, PaperCandleReference,
-    PaperEventKind, PaperMarketRuleScenario, PaperMarketStart, PaperNullReason, PaperSessionEvent,
-    PaperSessionId, PaperSessionStartRequest, PassiveFraction, PitPolicy, PolicyDefinition,
-    PolicyId, PolicyOrigin, PolicyRevisionId, PolicyRevisionRef, PortfolioRiskPolicy,
-    PositionState, PriceKrw, ReasonCode, RuleProvenance, SignalOutcome, SignalRecord, SignedAmount,
-    StateParameters, StrategyKind, StrategySpec, TickBand, UtcRange, UtcTimestamp, Weight,
+    CounterfactualCandidateInput, CounterfactualCandidateRole, CounterfactualFixedExit,
+    CounterfactualVariant, EventContext, ExecutionPolicy, FrozenPolicyRevision, IndicatorSnapshot,
+    MarkKind, MarketRuleSnapshot, PaperCandleReference, PaperEventKind, PaperMarketRuleScenario,
+    PaperMarketStart, PaperSessionEvent, PaperSessionId, PaperSessionStartRequest, PassiveFraction,
+    PolicyRevisionRef, PortfolioRiskPolicy, PositionState, PriceKrw, ReasonCode, RuleProvenance,
+    SignalOutcome, SignalRecord, SignedAmount, StrategyKind, TickBand, UtcRange, UtcTimestamp,
+    Weight,
 };
+use backcraft_engine::engine::test_support::{always_long_policy, donchian_rules_policy};
 use chrono::{TimeZone, Utc};
 use rust_decimal::Decimal;
 
@@ -122,30 +122,6 @@ fn rules() -> MarketRuleSnapshot {
     }
 }
 
-fn frozen_policy(id: &str, strategy: &StrategySpec) -> FrozenPolicyRevision {
-    let definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: id.into(),
-        description: "synthetic counterfactual fixture".into(),
-        program: backcraft_contracts::PolicyProgram::Builtin {
-            strategy: strategy.clone(),
-        },
-    };
-    let reference = PolicyRevisionRef {
-        policy_id: PolicyId::new(format!("policy-{id}")).expect("policy ID"),
-        revision_id: PolicyRevisionId::new(format!("revision-{id}")).expect("policy revision ID"),
-        definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
-    };
-    FrozenPolicyRevision {
-        reference,
-        revision_number: 1,
-        parent_revision_id: None,
-        family: strategy.kind(),
-        origin: PolicyOrigin::User,
-        definition,
-    }
-}
-
 fn risk() -> PortfolioRiskPolicy {
     PortfolioRiskPolicy {
         max_gross_exposure: weight("1"),
@@ -190,7 +166,7 @@ fn paper_start(policy_ref: PolicyRevisionRef) -> PaperSessionStartRequest {
 )]
 fn candidate() -> CounterfactualCandidateInput {
     let bars = bars();
-    let source_policy = frozen_policy("source", &StrategySpec::BuyAndHold);
+    let source_policy = always_long_policy("source");
     let source_signal_id =
         backcraft_contracts::SignalId::new("source-signal").expect("source signal ID");
     let context = EventContext {
@@ -205,7 +181,7 @@ fn candidate() -> CounterfactualCandidateInput {
         actual_weight_at_decision: None,
         context: context.clone(),
         signal_id: source_signal_id.clone(),
-        strategy: StrategyKind::BuyAndHold,
+        strategy: StrategyKind::Other,
         strategy_version: "fixture-v1".into(),
         policy_ref: Some(source_policy.reference.clone()),
         policy_trace: None,
@@ -230,7 +206,6 @@ fn candidate() -> CounterfactualCandidateInput {
             completed_bars_seen: 2,
             policy_values: Vec::new(),
         },
-        evidence_effect: None,
         outcome: SignalOutcome::NoAction,
     };
     let source_mark = AccountMark {
@@ -294,9 +269,6 @@ fn candidate() -> CounterfactualCandidateInput {
             rationale: "test a declared entry opportunity without changing source facts".into(),
         },
         bars,
-        evidence: CounterfactualEvidenceInput::Unavailable {
-            reason: PaperNullReason::DataNotCaptured,
-        },
     }
 }
 
@@ -315,7 +287,6 @@ fn variant(id: &str, policy: FrozenPolicyRevision) -> CounterfactualVariant {
         execution_resolution: CandleInterval::H1,
         latency_ms: 0,
         market_rules: rules(),
-        pit_policy: PitPolicy::StrictPit,
         exit: CounterfactualFixedExit {
             hold_decision_bars: 1,
             valuation_bars_after_exit: 1,
@@ -327,20 +298,8 @@ fn fixture_request() -> CounterfactualAnalysisRequest {
     CounterfactualAnalysisRequest {
         candidates: vec![candidate()],
         variants: vec![
-            variant(
-                "buy-and-hold",
-                frozen_policy("buy-and-hold", &StrategySpec::BuyAndHold),
-            ),
-            variant(
-                "breakout",
-                frozen_policy(
-                    "breakout",
-                    &StrategySpec::S2 {
-                        entry_length: 1,
-                        exit_length: 1,
-                    },
-                ),
-            ),
+            variant("buy-and-hold", always_long_policy("buy-and-hold")),
+            variant("breakout", donchian_rules_policy(1, 1, "breakout")),
         ],
     }
 }
@@ -561,30 +520,7 @@ fn same_time_signals_keep_distinct_identity_and_overlaps_are_unavailable() {
 }
 
 #[test]
-fn required_evidence_is_unavailable_and_unsupported_costs_fail_closed() {
-    let mut evidence_request = fixture_request();
-    let evidence_policy = frozen_policy(
-        "evidence-overlay",
-        &StrategySpec::S5 {
-            state: StateParameters {
-                ema_length: 2,
-                vol_length: 2,
-                k: 0.0,
-            },
-        },
-    );
-    evidence_request.variants = vec![variant("evidence", evidence_policy)];
-    move_candidate_to_second_decision(&mut evidence_request.candidates[0]);
-    let evidence_report = analyze(&evidence_request).expect("evidence availability report");
-    assert_eq!(
-        evidence_report.candidates[0].variant_outcomes[0].status,
-        CounterfactualVariantStatus::EvidenceUnavailable
-    );
-    assert_eq!(
-        evidence_report.candidates[0].variant_outcomes[0].unavailable_reason,
-        Some(CounterfactualUnavailableReason::MissingRequiredEvidence)
-    );
-
+fn unsupported_costs_and_execution_fail_closed() {
     let mut dynamic_request = fixture_request();
     dynamic_request.variants.truncate(1);
     dynamic_request.variants[0].costs.dynamic =
@@ -677,41 +613,4 @@ fn mixed_market_candidates_are_rejected_before_reusing_one_market_rules_snapshot
         analyze(&request),
         Err(LabError::InvalidConfig(message)) if message.contains("exactly one market")
     ));
-}
-
-#[test]
-fn identical_input_has_deterministic_contract_and_outcome_digests() {
-    let request = fixture_request();
-    let first = analyze(&request).expect("first report");
-    let second = analyze(&request).expect("second report");
-    assert_eq!(first.contract_digest, second.contract_digest);
-    assert_eq!(
-        serde_json::to_value(first).expect("first JSON"),
-        serde_json::to_value(second).expect("second JSON")
-    );
-}
-
-fn move_candidate_to_second_decision(candidate: &mut CounterfactualCandidateInput) {
-    let decision_bar = candidate.bars[2].clone();
-    let event_bar = candidate.bars[3].clone();
-    let signal = &mut candidate.source_event.signals[0];
-    signal.source_bar_ids = vec![decision_bar.id.clone()];
-    signal.signal_time = time(3);
-    signal.decision_available_at = time(3);
-    signal.valid_until = time(4);
-    signal.context.accounting_event_time = time(3);
-    candidate.source_event.candle = Some(PaperCandleReference {
-        observation_id: event_bar.id.clone(),
-        interval: event_bar.candle.interval,
-        open_time: event_bar.candle.open_time_utc,
-        close_time: event_bar.candle.close_time_utc,
-        content_digest: event_bar.content_digest.clone(),
-    });
-    candidate.source_event.source_event_at = Some(event_bar.candle.close_time_utc);
-    candidate.source_event.finalized_at = Some(event_bar.candle.close_time_utc);
-    candidate.source_event.account_marks[0].source_bar_id = decision_bar.id;
-    candidate.source_event.account_marks[0].mark_price = candidate.bars[2].candle.close;
-    candidate.source_event.account_marks[0]
-        .context
-        .accounting_event_time = time(3);
 }

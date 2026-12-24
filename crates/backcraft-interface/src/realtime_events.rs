@@ -1,7 +1,7 @@
 //! Authorized, bounded latest-state SSE. Durable facts use their existing APIs.
 
 use crate::contracts::{RealtimeFeedStatus, RealtimeStatus};
-use crate::oauth::{OAuthState, accepts_legacy_bearer};
+use crate::local_auth::{LocalTradingTokens, accepts_bearer};
 use axum::Router;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
@@ -41,7 +41,7 @@ pub enum RealtimeEventAuthorization {
         expected: Arc<String>,
         visibility: RealtimeVisibility,
     },
-    OAuth(OAuthState),
+    TradingTokens(LocalTradingTokens),
 }
 
 impl RealtimeEventAuthorization {
@@ -51,14 +51,10 @@ impl RealtimeEventAuthorization {
             Self::Bearer {
                 expected,
                 visibility,
-            } => accepts_legacy_bearer(headers, expected).then_some(*visibility),
-            Self::OAuth(state) => state.permissions_for_headers(headers).map(|permissions| {
-                if permissions.can_read_trading() {
-                    RealtimeVisibility::TradingObservations
-                } else {
-                    RealtimeVisibility::MarketOnly
-                }
-            }),
+            } => accepts_bearer(headers, expected).then_some(*visibility),
+            Self::TradingTokens(tokens) => tokens
+                .authenticate_headers(headers)
+                .map(|_| RealtimeVisibility::TradingObservations),
         }
     }
 }
@@ -299,13 +295,16 @@ async fn next_event(mut state: Subscriber) -> Option<(Result<Event, Infallible>,
         return None;
     }
     loop {
+        let mut auth_only = false;
         if state.last_payload.is_some() {
             tokio::select! {
                 () = state.cancellation.cancelled() => return None,
                 changed = state.latest.changed() => {
                     if changed.is_err() { return None; }
                 },
-                _ = state.auth_tick.tick() => {},
+                _ = state.auth_tick.tick() => {
+                    auth_only = true;
+                },
             }
         }
         if state.cancellation.is_cancelled() {
@@ -320,6 +319,9 @@ async fn next_event(mut state: Subscriber) -> Option<(Result<Event, Infallible>,
                 state,
             ));
         };
+        if auth_only {
+            continue;
+        }
         let mut snapshot = state.latest.borrow_and_update().clone();
         if matches!(visibility, RealtimeVisibility::MarketOnly) {
             snapshot.private = RealtimeFeedStatus::unavailable();

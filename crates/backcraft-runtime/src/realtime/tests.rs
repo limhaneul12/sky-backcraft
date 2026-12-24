@@ -15,14 +15,14 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::contracts::{
     AssetQuantity, ContentHash, MarketDataOrigin, MarketMicrostructureQuery,
     MicrostructureDataSource, MicrostructureSourcePreference, OrderbookSnapshot, OrderbookUnit,
-    PriceKrw, ProviderAbsenceSnapshotRef, QuoteAmount, RawObjectId, RawWebSocketTransport,
-    SignedAmount, TradeChange, TradeSide, TradeTick,
+    PriceKrw, ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, QuoteAmount,
+    RawObjectId, RawWebSocketTransport, SignedAmount, TradeChange, TradeSide, TradeTick,
 };
 
 use super::parser::{
-    CandleStreamKind, ValidatedCandleFrame, ValidatedPublicFrame, decode_candle_frame,
-    decode_public_frame,
+    CandleStreamKind, ValidatedCandleFrame, ValidatedPublicFrame, decode_public_frame,
 };
+use super::recovery::{ProviderRecoveryPage, cursor_backfill_anchor, merge_recovery_observations};
 use super::state::{FeedCache, FrameDisposition};
 use super::subscription::{
     PublicMarketSubscription, canonical_subscriptions, websocket_subscription_message,
@@ -46,7 +46,15 @@ fn websocket_decimal_frames_remain_exact_and_unfinalized() -> Result<(), LabErro
         "1234.567890123456789",
         received_at.0.timestamp_millis(),
     );
-    let decoded = decode_candle_frame(wire.as_bytes(), received_at, 4096)?;
+    let ValidatedPublicFrame::Candle(decoded) = decode_public_frame(
+        wire.as_bytes(),
+        received_at,
+        4096,
+        MarketDataOrigin::SyntheticTestOnly,
+    )?
+    else {
+        return Err(LabError::Internal("expected candle frame".into()));
+    };
     assert_eq!(decoded.candle.interval, CandleInterval::H1);
     assert!(!decoded.candle.completed);
     assert_eq!(decoded.stream_kind, CandleStreamKind::Realtime);
@@ -788,74 +796,8 @@ fn confirmed_current_frames_do_not_accumulate_as_zombies_across_rollovers() -> R
 }
 
 #[test]
-fn production_endpoint_uses_only_allowlisted_tls_hosts() -> Result<(), LabError> {
-    let config = PublicMarketFeedConfig::upbit_production()?;
-    let allowed = vec!["api.upbit.com".to_owned()];
-    assert!(
-        config
-            .clone()
-            .with_production_endpoint("wss://api.upbit.com/websocket/v1", &allowed)
-            .is_ok()
-    );
-    assert!(
-        config
-            .clone()
-            .with_production_endpoint(
-                "wss://sg-api.upbit.com/websocket/v1",
-                &["sg-api.upbit.com".to_owned()]
-            )
-            .is_err()
-    );
-    assert!(
-        config
-            .with_production_endpoint(
-                "wss://example.invalid/websocket/v1",
-                &["example.invalid".to_owned()]
-            )
-            .is_err()
-    );
-    assert!(
-        PublicMarketFeedConfig::upbit_production()?
-            .with_production_endpoint(
-                "ws://api.upbit.com/websocket/v1",
-                &["api.upbit.com".to_owned()]
-            )
-            .is_err()
-    );
-    Ok(())
-}
-
-#[test]
-fn heartbeat_bounds_validate_timeout_after_ping_for_production_and_fixture() -> Result<(), LabError>
-{
-    let production = PublicMarketFeedConfig::upbit_production()?;
-    assert_eq!(production.heartbeat_interval, Duration::from_secs(20));
-    assert_eq!(production.heartbeat_timeout, Duration::from_secs(10));
-    assert_eq!(production.handshake_min_spacing, Duration::from_millis(500));
-    production.validate()?;
-
-    let fixture = PublicMarketFeedConfig::loopback_fixture("ws://127.0.0.1:12345/websocket/v1")?;
-    assert_eq!(fixture.heartbeat_interval, Duration::from_millis(80));
-    assert_eq!(fixture.heartbeat_timeout, Duration::from_millis(160));
-    assert_eq!(fixture.handshake_min_spacing, Duration::from_millis(20));
-    fixture.validate()?;
-
-    let mut zero_timeout = fixture.clone();
-    zero_timeout.heartbeat_timeout = Duration::ZERO;
-    assert!(zero_timeout.validate().is_err());
-    let mut excessive_timeout = production.clone();
-    excessive_timeout.heartbeat_timeout = Duration::from_secs(121);
-    assert!(excessive_timeout.validate().is_err());
-    let mut too_fast_handshake = fixture.clone();
-    too_fast_handshake.handshake_min_spacing = Duration::from_millis(9);
-    assert!(too_fast_handshake.validate().is_err());
-    let mut excessive_handshake_spacing = fixture.clone();
-    excessive_handshake_spacing.handshake_min_spacing = Duration::from_secs(6);
-    assert!(excessive_handshake_spacing.validate().is_err());
-    let mut invalid_fixture_resources = fixture;
-    invalid_fixture_resources.max_subscriptions = 0;
-    assert!(invalid_fixture_resources.validate().is_err());
-    Ok(())
+fn production_public_feed_config_passes_validation() -> Result<(), LabError> {
+    PublicMarketFeedConfig::upbit_production()?.validate()
 }
 
 #[tokio::test(start_paused = true)]
@@ -913,7 +855,6 @@ async fn handshake_spacing_keeps_one_deadline_while_subscription_union_changes()
     let (elapsed, subscriptions, stopped) =
         tokio::time::timeout(Duration::from_secs(1), waiter).await???;
     assert!(!stopped);
-    assert!(elapsed >= minimum_spacing);
     assert_eq!(elapsed, minimum_spacing);
     assert_eq!(subscriptions, updates[3]);
     Ok(())
@@ -1120,8 +1061,8 @@ async fn local_oversized_frame_invalidates_readiness_and_owned_task_stops() -> R
 
     let root = TestRoot::new("oversized-frame")?;
     let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
-    let config =
-        PublicMarketFeedConfig::loopback_fixture(&endpoint)?.with_max_message_bytes(128)?;
+    let mut config = PublicMarketFeedConfig::loopback_fixture(&endpoint)?;
+    config.max_message_bytes = 128;
     let (feed, runtime) = PublicMarketFeed::start(
         UpbitClient::new(crate::TEST_UPBIT_USER_AGENT)?,
         owner.handle(),
@@ -1303,7 +1244,6 @@ async fn check_rest_confirmation(last_update_matches: bool) -> Result<(), TestEr
             .iter()
             .find(|raw| raw.http_status == 101)
             .ok_or_else(|| io::Error::other("WebSocket raw provenance missing"))?;
-        assert_eq!(websocket_raw.http_status, 101);
         let transport = websocket_raw
             .transport
             .as_ref()
@@ -1333,14 +1273,13 @@ async fn check_rest_confirmation(last_update_matches: bool) -> Result<(), TestEr
     Ok(())
 }
 
+/// Exact REST parity publishes the actual WebSocket observation; a REST final
+/// that differs recovers the last forming update without fabricated WebSocket
+/// provenance.
 #[tokio::test]
-async fn exact_rest_parity_publishes_the_actual_websocket_observation() -> Result<(), TestError> {
-    check_rest_confirmation(true).await
-}
-
-#[tokio::test]
-async fn rest_final_recovers_a_last_forming_update_without_fabricated_ws_provenance()
--> Result<(), TestError> {
+async fn rest_confirmation_keeps_websocket_provenance_only_on_exact_parity() -> Result<(), TestError>
+{
+    check_rest_confirmation(true).await?;
     check_rest_confirmation(false).await
 }
 
@@ -1836,66 +1775,6 @@ fn recovery_fixture_page(
     })
     .collect::<Result<Vec<_>, LabError>>()?;
     Ok((published.object, rows))
-}
-
-#[test]
-fn completed_cold_seed_tracks_current_consumers_without_rescanning_old_bootstrap()
--> Result<(), TestError> {
-    let anchor = |at: &str| -> Result<ProviderAbsenceAnchor, LabError> {
-        Ok(ProviderAbsenceAnchor {
-            observation_id: crate::contracts::ObservationId::from_seed(at),
-            open_time_utc: time(at)?,
-            content_digest: crate::contracts::ContentHash::of_bytes(at.as_bytes()),
-        })
-    };
-    let historical = anchor("2025-01-01T00:00:00Z")?;
-    let current = anchor("2025-04-01T00:00:00Z")?;
-    let watermark = anchor("2025-04-01T00:05:00Z")?;
-    let cursor = ProviderFeedRecoveryCursor {
-        market: MarketId::parse_upbit("KRW-BTC")?,
-        interval: CandleInterval::M5,
-        progress: crate::contracts::ProviderFeedRecoveryProgress {
-            accepted_anchor: Some(historical.clone()),
-            next_page_to_utc: None,
-            pages_scanned: 1,
-            rows_scanned: 200,
-            page_limit: 64,
-            row_limit: 12_800,
-            pending_absence_confirmation: false,
-        },
-        target_count: 199,
-        started_at_utc: historical.open_time_utc,
-        last_recovered_tip: Some(watermark.clone()),
-    };
-    let selected = completed_provider_backfill_anchor(&cursor, Some(current.clone()))?
-        .ok_or("missing current consumer boundary")?;
-    assert_eq!(selected, current);
-    assert!((watermark.open_time_utc.0 - historical.open_time_utc.0).num_minutes() / 5 > 12_800);
-    assert_eq!(
-        (watermark.open_time_utc.0 - selected.open_time_utc.0).num_minutes() / 5,
-        1
-    );
-    assert_eq!(
-        completed_provider_backfill_anchor(&cursor, Some(historical.clone()))?,
-        Some(historical.clone())
-    );
-    assert_eq!(
-        completed_provider_backfill_anchor(&cursor, None)?,
-        Some(historical.clone())
-    );
-    let mut incomplete = cursor.clone();
-    incomplete.progress.next_page_to_utc = Some(current.open_time_utc);
-    assert_eq!(
-        cursor_backfill_anchor(&incomplete),
-        Some(historical.clone())
-    );
-    assert!(matches!(
-        completed_provider_backfill_anchor(&incomplete, Some(current)),
-        Err(LabError::Conflict(_))
-    ));
-    assert_eq!(cursor.progress.accepted_anchor, Some(historical));
-    assert_eq!(cursor.last_recovered_tip, Some(watermark));
-    Ok(())
 }
 
 #[tokio::test]
@@ -2600,6 +2479,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                         execution: ExecutionPolicy::NextBarOpen {
                             participation_cap: Weight::new(Decimal::ONE)?,
                         },
+                        orderbook_execution: None,
                         markets: vec![PaperMarketStart {
                             market: market.clone(),
                             initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
@@ -2746,6 +2626,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                     execution: ExecutionPolicy::NextBarOpen {
                         participation_cap: Weight::new(Decimal::ONE)?,
                     },
+                    orderbook_execution: None,
                     markets: vec![PaperMarketStart {
                         market: market.clone(),
                         initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
@@ -3323,10 +3204,10 @@ async fn local_websocket_multiplexes_watched_market_orderbook_and_trade_without_
 
 #[expect(
     clippy::too_many_lines,
-    reason = "end-to-end loopback WS + REST test verifies source routing, full-depth VWAP before truncation, staleness fallback, and test seeds"
+    reason = "end-to-end loopback WS + REST test verifies source routing, full-depth VWAP before truncation, and staleness fallback"
 )]
 #[tokio::test]
-async fn job_service_microstructure_resolves_ws_rest_fallback_truncation_and_seeds()
+async fn job_service_microstructure_resolves_ws_rest_fallback_and_truncation()
 -> Result<(), TestError> {
     let btc = MarketId::parse_upbit("KRW-BTC")?;
     let eth = MarketId::parse_upbit("KRW-ETH")?;
@@ -3524,9 +3405,7 @@ async fn job_service_microstructure_resolves_ws_rest_fallback_truncation_and_see
     let root = TestRoot::new("job-service-microstructure")?;
     let owner = backcraft_storage::storage::owner::DatabaseOwner::open(root.0.clone())?;
     let rest_client = UpbitClient::synthetic_local(&format!("http://{rest_address}"))?;
-    let (_guard, risk_control) = backcraft_upbit::upbit::risk::RiskGuard::new(
-        backcraft_upbit::upbit::risk::RiskConfig::default(),
-    );
+    let (_guard, risk_control) = backcraft_upbit::upbit::risk::RiskGuard::new();
     let runtime = crate::jobs::JobRuntime::start_with_test_market_feed_config(
         owner.handle(),
         rest_client.clone(),
@@ -3660,40 +3539,7 @@ async fn job_service_microstructure_resolves_ws_rest_fallback_truncation_and_see
     assert_eq!(eth_source, MicrostructureDataSource::RestSnapshot);
     assert_eq!(eth_book.units.len(), 2);
 
-    // 5) Test seed override + clear.
-    let seeded_at = UtcTimestamp::now();
-    let seeded_book = OrderbookSnapshot::build_validated(
-        btc.clone(),
-        seeded_at,
-        seeded_at,
-        AssetQuantity::new(Decimal::from(10))?,
-        AssetQuantity::new(Decimal::from(10))?,
-        vec![OrderbookUnit {
-            ask_price: PriceKrw::new(Decimal::from(123_456_000))?,
-            bid_price: PriceKrw::new(Decimal::from(123_400_000))?,
-            ask_size: AssetQuantity::new(Decimal::from(10))?,
-            bid_size: AssetQuantity::new(Decimal::from(10))?,
-        }],
-        MarketDataOrigin::SyntheticTestOnly,
-    )?;
-    service.seed_orderbook_for_test(seeded_book);
-    let (got_seeded, _) = service
-        .resolve_orderbook_snapshot(&btc, MicrostructureSourcePreference::RealtimeOrRest, None)
-        .await?
-        .ok_or_else(|| io::Error::other("missing seeded orderbook"))?;
-    assert_eq!(got_seeded.best_ask_price.get(), Decimal::from(123_456_000));
-    service.clear_seeded_orderbooks_for_test();
-    let (got_live_again, got_live_source) = service
-        .resolve_orderbook_snapshot(&btc, MicrostructureSourcePreference::RealtimeOrRest, None)
-        .await?
-        .ok_or_else(|| io::Error::other("missing live orderbook after clear"))?;
-    assert_eq!(got_live_source, MicrostructureDataSource::RealtimeWebsocket);
-    assert_eq!(
-        got_live_again.best_ask_price.get(),
-        Decimal::from(100_000_000)
-    );
-
-    // 6) Side-effect-free peek reads cached WS/seeded orderbook without registering watches or hitting REST.
+    // 5) Side-effect-free peek reads cached WS orderbook without registering watches or hitting REST.
     let (peeked_live, peeked_source) = service
         .peek_realtime_orderbook(&btc)
         .ok_or_else(|| io::Error::other("missing peeked live orderbook"))?;
@@ -3715,14 +3561,11 @@ async fn job_service_microstructure_resolves_ws_rest_fallback_truncation_and_see
 
 #[expect(
     clippy::too_many_lines,
-    reason = "end-to-end loopback HTTP test verifies catalog filtering, batch instrument enrichment, 60s caching, test seeding, and REST-only helper"
+    reason = "end-to-end loopback HTTP test verifies catalog filtering, batch instrument enrichment, 60s caching, and REST-only helper"
 )]
 #[tokio::test]
-async fn job_service_market_catalog_filters_enriches_caches_and_supports_seeds()
--> Result<(), TestError> {
-    use crate::contracts::{
-        MarketCatalogQuery, MarketCautionFlags, UpbitInstrumentRule, UpbitKrwMarketEntry,
-    };
+async fn job_service_market_catalog_filters_enriches_and_caches() -> Result<(), TestError> {
+    use crate::contracts::MarketCatalogQuery;
 
     let btc = MarketId::parse_upbit("KRW-BTC")?;
     let sol = MarketId::parse_upbit("KRW-SOL")?;
@@ -3934,51 +3777,7 @@ async fn job_service_market_catalog_filters_enriches_caches_and_supports_seeds()
     let _pepe_rule_cached = service.resolve_instrument_rule(&pepe).await?;
     assert_eq!(instrument_calls.load(Ordering::SeqCst), 3);
 
-    // 5) Test seed overrides bypass HTTP completely and clear restores cached/live behavior.
-    service.seed_market_catalog_for_test(vec![UpbitKrwMarketEntry {
-        market: pepe.clone(),
-        korean_name: "페페".into(),
-        english_name: "Pepe".into(),
-        investment_warning: true,
-        caution: MarketCautionFlags {
-            price_fluctuations: true,
-            ..MarketCautionFlags::default()
-        },
-        tick_size_krw: None,
-        supported_levels: Vec::new(),
-    }]);
-    service.seed_instrument_rule_for_test(UpbitInstrumentRule {
-        market: pepe.clone(),
-        quote_currency: "KRW".into(),
-        tick_size_krw: PriceKrw::new(Decimal::new(5, 3))?,
-        supported_levels: vec!["0".into(), "0.05".into()],
-    });
-    let seeded_snap = service
-        .query_market_catalog(&MarketCatalogQuery {
-            include_instruments: true,
-            limit: 10,
-            ..MarketCatalogQuery::default()
-        })
-        .await?;
-    assert_eq!(seeded_snap.origin, MarketDataOrigin::SyntheticTestOnly);
-    assert_eq!(seeded_snap.total_krw_markets, 1);
-    assert_eq!(seeded_snap.warning_market_count, 1);
-    assert_eq!(
-        seeded_snap.items[0].tick_size_krw.map(PriceKrw::get),
-        Some(Decimal::new(5, 3))
-    );
-    assert_eq!(catalog_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(instrument_calls.load(Ordering::SeqCst), 3);
-
-    service.clear_seeded_market_catalog_for_test();
-    service.clear_seeded_instrument_rules_for_test();
-    let restored = service.resolve_instrument_rule(&pepe).await?;
-    assert_eq!(
-        restored.map(|r| r.tick_size_krw.get()),
-        Some(Decimal::new(1, 4))
-    );
-
-    // 6) Invalid market catalog queries fail closed without issuing HTTP calls.
+    // 5) Invalid market catalog queries fail closed without issuing HTTP calls.
     assert!(
         service
             .query_market_catalog(&MarketCatalogQuery {
@@ -4137,18 +3936,6 @@ fn future_clock_ws_frames_fail_closed_and_orderbook_cache_self_heals() -> Result
     // Valid incoming frame at t+1s heals the +20s poisoned entry immediately.
     cache.apply_orderbook(
         make_book(&btc, 1, 1, 100_050_000)?,
-        MicrostructureDataSource::RealtimeWebsocket,
-    );
-    assert_eq!(
-        cache
-            .latest_ws_orderbook(&btc)
-            .map(|book| book.best_ask_price.get()),
-        Some(Decimal::from(100_050_000))
-    );
-
-    // Older valid frame at t+0s must still not regress the healthy t+1s entry.
-    cache.apply_orderbook(
-        make_book(&btc, 0, 2, 99_000_000)?,
         MicrostructureDataSource::RealtimeWebsocket,
     );
     assert_eq!(

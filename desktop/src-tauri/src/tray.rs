@@ -7,9 +7,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::error::HostError;
-use crate::runtime::{
-    RuntimeManager, RuntimeStatusDto, copy_to_clipboard, open_directory_in_finder,
-};
+use crate::platform::open_directory_in_finder;
+use crate::runtime::{RuntimeManager, RuntimeStatusDto};
 
 const TRAY_ID: &str = "sky-backcraft-tray";
 const MENU_STATUS: &str = "tray_status";
@@ -17,7 +16,6 @@ const MENU_OPEN: &str = "tray_open";
 const MENU_START: &str = "tray_start";
 const MENU_RESTART: &str = "tray_restart";
 const MENU_STOP: &str = "tray_stop";
-const MENU_COPY_CODE: &str = "tray_copy_code";
 const MENU_OPEN_LOGS: &str = "tray_open_logs";
 const MENU_QUIT: &str = "tray_quit";
 
@@ -28,7 +26,6 @@ struct TrayItems {
     start: MenuItem<Wry>,
     restart: MenuItem<Wry>,
     stop: MenuItem<Wry>,
-    copy_code: MenuItem<Wry>,
 }
 
 #[derive(Clone)]
@@ -43,18 +40,17 @@ impl TrayController {
         };
         let _ = items.status.set_text(status.menu_title());
 
-        let (can_start, can_restart, can_stop, can_copy) = match status.state.as_str() {
-            "stopped" | "failed" => (true, false, false, false),
-            "starting" => (false, false, true, false),
-            "stopping" => (false, false, false, false),
-            "running" => (false, true, true, status.oauth_owner_code_available),
-            _ => (true, false, false, false),
+        let (can_start, can_restart, can_stop) = match status.state.as_str() {
+            "stopped" | "failed" => (true, false, false),
+            "starting" => (false, false, true),
+            "stopping" => (false, false, false),
+            "running" => (false, true, true),
+            _ => (true, false, false),
         };
 
         let _ = items.start.set_enabled(can_start);
         let _ = items.restart.set_enabled(can_restart);
         let _ = items.stop.set_enabled(can_stop);
-        let _ = items.copy_code.set_enabled(can_copy);
     }
 }
 
@@ -81,14 +77,6 @@ pub fn setup_tray(
         .map_err(|err| HostError::Runtime(format!("tray restart item error: {err}")))?;
     let stop_item = MenuItem::with_id(app, MENU_STOP, "MCP 중지", false, None::<&str>)
         .map_err(|err| HostError::Runtime(format!("tray stop item error: {err}")))?;
-    let copy_code_item = MenuItem::with_id(
-        app,
-        MENU_COPY_CODE,
-        "OAuth 로그인 코드 복사",
-        false,
-        None::<&str>,
-    )
-    .map_err(|err| HostError::Runtime(format!("tray copy code item error: {err}")))?;
     let open_logs_item =
         MenuItem::with_id(app, MENU_OPEN_LOGS, "로그 폴더 열기", true, None::<&str>)
             .map_err(|err| HostError::Runtime(format!("tray open logs item error: {err}")))?;
@@ -115,7 +103,6 @@ pub fn setup_tray(
             &restart_item,
             &stop_item,
             &sep3,
-            &copy_code_item,
             &open_logs_item,
             &sep4,
             &quit_item,
@@ -161,11 +148,6 @@ pub fn setup_tray(
                         let _ = rt.stop();
                     });
                 }
-                MENU_COPY_CODE => {
-                    if let Some(code) = runtime_for_menu.oauth_owner_code() {
-                        let _ = copy_to_clipboard(&code);
-                    }
-                }
                 MENU_OPEN_LOGS => {
                     let _ = open_directory_in_finder(runtime_for_menu.store().logs_dir());
                 }
@@ -207,7 +189,6 @@ pub fn setup_tray(
             start: start_item,
             restart: restart_item,
             stop: stop_item,
-            copy_code: copy_code_item,
         })),
     };
     controller.apply_status(&runtime.status());

@@ -2,6 +2,7 @@ import type { MarketMicrostructureSnapshotDto, TradeTickDto } from '@/lib/api';
 import {
   formatClock,
   formatKrw,
+  formatKstHms,
   formatQty,
   formatUtcDetail,
   UNAVAILABLE_PLACEHOLDER,
@@ -9,7 +10,6 @@ import {
 import {
   computeSharePercents,
   formatExactDecimalNoSymbol,
-  formatKstHms,
   formatTradeIntensity,
   MAX_TRADE_ROWS,
 } from './microstructureModel';

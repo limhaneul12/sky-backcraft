@@ -9,12 +9,8 @@ import { useWorkbench } from '@/state/workbench';
 /** The order book panel's default depth: the same key lets the panel and this feed share one request. */
 const PANEL_LEVEL_DEPTH = 15;
 
-/** Newest trade price in a microstructure snapshot, or null when the tape is empty (never 0). */
-export function latestTradePrice(snapshot: MarketMicrostructureSnapshotDto | null | undefined): string | null {
-  return latestTrade(snapshot)?.price ?? null;
-}
-
-function latestTrade(snapshot: MarketMicrostructureSnapshotDto | null | undefined): { at: number; price: string } | null {
+/** Newest trade in a microstructure snapshot, or null when the tape is empty (never a 0 price). */
+export function latestTrade(snapshot: MarketMicrostructureSnapshotDto | null | undefined): { at: number; price: string } | null {
   let best: { at: number; seq: number; price: string } | null = null;
   for (const trade of snapshot?.recent_trades ?? []) {
     const at = Date.parse(trade.trade_at_utc);
@@ -35,11 +31,11 @@ export function useLastTradePrice(market: string | null, enabled: boolean, refet
   const { client } = useWorkbench();
   const baseUrl = client?.getBaseUrl() ?? null;
   const query = useQuery<MarketMicrostructureSnapshotDto>({
-    queryKey: ['market-microstructure', baseUrl, market, PANEL_LEVEL_DEPTH, null],
+    queryKey: ['market-microstructure', baseUrl, market, PANEL_LEVEL_DEPTH],
     queryFn: async ({ signal }) => {
       if (!client || !market) throw new Error('호가·체결 클라이언트가 연결되어 있지 않습니다.');
       const result: unknown = await client.fetchMarketMicrostructure(
-        buildMicrostructureQueryParams(market, PANEL_LEVEL_DEPTH, undefined),
+        buildMicrostructureQueryParams(market, PANEL_LEVEL_DEPTH),
         signal,
       );
       if (!isMarketMicrostructureSnapshot(result)) throw new Error('호가·체결 응답 형식이 예상 계약과 일치하지 않습니다.');

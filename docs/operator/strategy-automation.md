@@ -26,21 +26,36 @@
 
 ## 재시작과 결과 불명
 
-접수 후 응답이 유실된 주문은 `SUBMITTED_UNKNOWN`으로 유지합니다. 식별자 조회만 수행하며 자동 재전송하지 않습니다. 조회 404만으로 미접수를 단정하거나 예약을 해제하지 않습니다. 부분 체결과 누적 수수료는 고유 체결 ID/증분으로 반영하며 취소와 체결의 경합에서도 체결 사실을 보존합니다.
+접수 후 응답이 유실된 주문은 `SUBMITTED_UNKNOWN`으로 유지합니다. 조회만 수행하며 자동 재전송하지 않습니다. 부분 체결과 누적 수수료는 고유 체결 ID/증분으로 반영하며 취소와 체결의 경합에서도 체결 사실을 보존합니다.
+
+거래소에 닿지 않은 주문은 다음 조건을 모두 만족하면 서버가 스스로 해제합니다(2026-12-22 결정, 조회 404만으로는 해제하지 않던 이전 규칙을 대체합니다).
+
+- 식별자 조회가 "주문 없음"(404 `order_not_found`)으로 답했고, 처음 "주문 없음"으로 답한 때부터 120초 이상 지났습니다.
+- 거래소 주문 ID, 체결, 비공개 스트림 기록이 하나도 없습니다.
+
+거래소가 접수(201)로 답했고 그 본문을 해석할 수 있으며 마켓·방향·주문 유형이 이 주문과 같으면 거래소 주문 ID를 기록합니다. 본문에 식별자가 없어도 기록하지만, 다른 식별자가 있으면 기록하지 않습니다. 본문을 해석할 수 없는 201은 아무것도 기록하지 않으므로 그 주문은 결과 불명으로 남고 위 규칙으로 해제될 수 있습니다. 조회로 찾았지만 원장에 반영하지 못한 주문도 거래소 주문 ID를 기록합니다.
+
+거래소 주문 ID가 기록된 주문은 "주문 없음"으로 해제하지 않습니다. 식별자 조회가 "주문 없음"이면 거래소 주문 ID로 다시 조회해 찾은 내용을 반영합니다. 그 조회도 "주문 없음"이면 주문을 계속 보류하며, 조회로 찾을 때까지 같은 계좌의 다른 주문도 막힙니다.
+
+해제한 주문은 `CANCELLED`가 되고 사유는 `VENUE_ORDER_NOT_FOUND_RELEASED`입니다. 같은 트랜잭션에서 예약금도 풀립니다. 이후 세션의 `ORDER_READBACK_REQUIRED` 차단은 기존 복구 절차로 풀립니다. 조회 자체가 실패한 경우(네트워크 오류, 5xx)에는 시간이 지나도 해제하지 않습니다. 해제하거나 거래소가 거부한 주문이 나중에 거래소에서 확인되면 체결을 한 번만 원장에 반영하고, 아직 미체결이면 예약을 다시 잡습니다. 다만 비공개 스트림이 끊긴 동안 거래소에서 종료된 주문이 마지막 종료 주문 조회가 도달한 시각보다 먼저 생성된 것이면 자동으로 반영하지 못합니다. 이때는 다음 계좌 조회가 원장과 달라져 세션이 차단됩니다.
+
+전송 전에 막힌 주문과 거래소가 오류 이름을 붙여 4xx로 거부한 주문은 기다리지 않고 바로 `REJECTED`로 끝냅니다. 거래소 거부의 사유는 `VENUE_REJECTED:<오류 이름>`입니다. 식별자에 관한 오류와 408·409 응답은 거부로 보지 않고 결과 불명으로 둡니다.
+
+확정되지 않은 주문이 있는 동안 같은 계좌의 새 매수는 거부합니다. 매도는 예약한 채 기다렸다가 확정된 뒤 한 번만 전송합니다. 계좌 스냅샷을 조회한 뒤에 체결이나 그 수수료가 원장에 반영된 경우에도, 실행 중인 세션의 매도는 예약 전이든 후든 거부하지 않고 다음 계좌 조회까지 기다렸다가 전송합니다. 예약한 매도가 기다리는 동안에도 봉은 계속 저장합니다. 위험을 줄이는 매도에는 미체결 주문 수 한도(`max_open_orders`)와 봉당 주문 횟수 한도(`max_orders_per_interval`)를 적용하지 않습니다. 나머지 검사는 그대로 적용합니다.
 
 제어 요청은 request ID와 순번 CAS를 사용합니다. 응답이 불명확하면 동일 요청의 영속 결과를 조회합니다. `NOT_RECORDED`는 무효과 증거가 아니며 새로운 변경 요청을 자동으로 보내지 않습니다. 재시작 복구는 주문·계좌·시세의 신뢰 가능한 최신 조회 후 허용됩니다. 중지·일시정지 상태를 임의로 실행 상태로 바꾸지 않습니다.
 
 ## 연결 범위와 활성 시간 창 (`set_window`)
 
-자동화 읽기·쓰기는 private Desktop capability 또는 서버가 허용한 명시적 거래 OAuth scope가 필요합니다. 거래 MCP OAuth는 요청한 명시적 scope를 확장 없이 그대로 적용합니다:
+자동화 읽기·쓰기는 private Desktop capability 또는 로컬 루프백 Trading MCP(`.mcp-endpoint.json`의 `read_token`/`control_token`, `backcraft mcp-stdio --role <read|control>`) 권한이 필요합니다:
 
-- 명시적 `scope="mcp"` → 연구 전용(권한 게이트 MCP 도구는 거부되며, CLI `lab_status.scope.private_api`는 항상 `"UNAVAILABLE_ON_THIS_EXPOSURE"`), 실주문 전송 스위치를 변경하지 않습니다.
-- 명시적 `scope="mcp trading:read"` → 일지·복기·감사용 읽기 전용(`SCOPED_OAUTH_TRADING_READ`). `trading:control`로 승격되지 않으며 최초 PKCE 교환이나 refresh 토큰 갱신 어느 쪽에서도 공유 실주문 전송 스위치를 켜거나 변경하지 않습니다.
-- 생략된 `scope`(레거시 전체 동의 기본값) 또는 명시적 `scope="mcp trading:read trading:control"`만 운영자 승인 후 `SCOPED_OAUTH_TRADING_READ_AND_CONTROL`을 발급하고 관리형 실주문 전송 스위치를 켭니다. **점검 편의를 위해 실거래 전체 OAuth 재승인을 수행하지 마세요**(공유 실주문 전송 스위치가 ON됩니다). 거래 토큰·Upbit API 키·소유자 승인 코드는 인계 문서나 채팅에 넣지 않습니다.
+- 로컬 `/mcp`(`--trading-mcp` 비활성) → 연구·실시간 공개 상태 전용(`realtime_status`만 노출, CLI `lab_status.scope.private_api`는 항상 `"UNAVAILABLE_ON_THIS_EXPOSURE"`), 실주문 전송 스위치를 변경하지 않습니다.
+- `backcraft mcp-stdio --role read` → 일지·복기·감사용 읽기 전용(`LOCAL_TRADING_READ`). 쓰기 도구를 호출할 수 없으며 실주문 전송 스위치를 켜거나 변경하지 않습니다.
+- `backcraft mcp-stdio --role control` → 세션·승인·자본·전역 제어 및 `live_order_control(disable)` 허용(`LOCAL_TRADING_READ_AND_CONTROL`). 단, **실주문 전송 스위치(`LIVE SEND`)를 ON으로 켜는 행위(`live_order_control(enable)`)는 데스크톱 전용**이며 MCP에서는 거부됩니다. 거래 토큰·`.mcp-endpoint.json` 내용·Upbit API 키는 인계 문서나 채팅에 넣지 않습니다.
 
 `automation_session_write(action="set_window")`는 종료되지 않은 세션(`RUNNING`/`PAUSED`)에서 `active_from`과 `active_until` 양쪽 경계를 매 호출마다 함께 교체합니다(생략/`null`은 해당 경계 해제, 세션 상태는 변경하지 않음). 두 시각은 소수점 이하 초가 없는 UTC RFC3339 정수 초(`:SSZ`), `active_from < active_until`, `active_until > now`를 만족해야 하며, 한쪽이라도 설정하려면 `risk.hard_stop_loss_bps`(`1..=10_000`)가 필요합니다. `LIVE` 시작 자체에도 `risk.hard_stop_loss_bps`와 호가 가드(`max_orderbook_age_seconds`·`max_spread_bps`·`max_estimated_slippage_bps`, 운영자 승인값 5초·30 bps·30 bps)가 모두 필요합니다. 이 항목이 없는 기존 세션은 진입하지 않고 청산만 합니다(`LIVE_ENTRY_EXIT_GUARANTEE_MISSING`, 주문 승인과 전송 직전 모두 확인). 유효한 자본 배정이 없는 `LIVE` 세션도 매수하지 않으며(`CAPITAL_ALLOCATION_REQUIRED`) 자신이 체결한 코인만 매도할 수 있습니다(`MANUAL_HOLDING_PROTECTED`). 배정된 세션은 계좌 자산과 배정액 중 작은 값을 기준으로 주문 규모와 보유 비중을 계산하므로, 입금이 있어도 더 사거나 보유분을 줄이지 않습니다. 새 `LIVE` 세션은 이전 세션의 포지션을 이어받지 않습니다. `STOPPED`·`FAULTED`·`BLOCKED_APPROVAL` 세션의 코인에는 손절이 작동하지 않으며, 같은 계좌·마켓의 그런 `LIVE` 세션이 아직 코인을 보유하면 시작이 `LIVE_MARKET_HELD_BY_STOPPED_SESSION`으로 거부됩니다. 업비트에서 먼저 매도하거나 데스크톱에서 중지된 세션의 보유 기록을 해제한 뒤 시작합니다(해제는 `STOPPED` 세션만 가능하므로 `FAULTED` 세션은 먼저 중지합니다). 강제 손절은 `RUNNING`뿐 아니라 복구 사유 없는 `PAUSED`와 `LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION` 대조 대기 중에도 세션 자신의 코인만 시장가로 매도합니다. 만료 후(`now >= active_until`) 신규 매수는 `OUTSIDE_ACTIVE_WINDOW`로 차단되며, 무포지션·미체결 없음 세션은 정상 중지되고 포지션 보유 세션은 `RUNNING`을 유지해 강제 매도 없이 하드 손절과 위험 축소 청산으로 보유 포지션을 계속 보호합니다. 복기 경로는 개별 `0→양수→0` 매매 에피소드(`trade_episodes`), 계좌 단위 KST 일일 종합 결산(`daily_settlement`, 마이그레이션 `0031` 전후 `source_digest` 버전 경계 포함), 서버 소유자 경유 알렉산드리아 확인서 저장(CLI `daily_debrief_receipt`), 전략 채택 승인 대조·감사(`automation_adoption_write` 및 `approval_check`/`adoption_policy`/`adoption_audit`), 계좌 공통 한도와 전략별 배정 자본 원장(`automation_capital_write` 및 `account_capital_cap`/`session_capital`/`capital_allocations`/`capital_events`, 단일 `Immediate` 트랜잭션 현금·수수료 예약 및 5버킷 분리)을 제공합니다. 자세한 계약은 [실거래 MCP 안내](../mcp_guide/live-trading-mcp.md)를 참고하세요.
 
-플러그인의 일반 OAuth 연구 연결이나 도구 목록 조회가 자동매매 권한을 부여하지 않습니다. 데스크톱 앱은 서명키를 소유하지 않습니다. 실거래 어댑터 코드는 구현되어도 production 효과 게이트와 명시적 승인 없이는 실행되지 않습니다. 모의 fixture의 성공은 실제 자금의 주문·취소, 공급자 인증, 운영 배포나 실계좌 장애 검증을 대신하지 않습니다. 각 검증은 실행한 소스와 환경을 별도로 기록해야 합니다.
+로컬 CLI 연결이나 도구 목록 조회가 자동매매 권한을 부여하지 않습니다. 데스크톱 앱은 서명키를 소유하지 않습니다. 실거래 어댑터 코드는 구현되어도 production 효과 게이트와 명시적 승인 없이는 실행되지 않습니다. 모의 fixture의 성공은 실제 자금의 주문·취소, 공급자 인증, 운영 배포나 실계좌 장애 검증을 대신하지 않습니다. 각 검증은 실행한 소스와 환경을 별도로 기록해야 합니다.
 
 ## 실계좌 일일 시작 기준선(Daily Starting Baseline) 입력·검증·복구 계약
 

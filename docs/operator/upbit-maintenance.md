@@ -4,7 +4,7 @@ Sky Backcraft classifies quality issues at the response boundary. The stored
 `QualityIssue`, dataset status, severity, row set, semantic digest, provenance
 digest, and blocking decision remain unchanged.
 
-The static catalog version is `upbit-maintenance-2026-v1`. It contains only
+The static catalog contains only
 completed maintenance notices whose restart was confirmed by Upbit.
 
 | Notice | Announced start (KST / UTC) | Confirmed resume (KST / UTC) | Notice update confirming resume |

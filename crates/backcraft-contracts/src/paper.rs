@@ -10,6 +10,73 @@ use serde::{Deserialize, Serialize};
 
 /// Raw event bytes per review page; leaves room for JSON transport and settings.
 pub const MAX_PAPER_REVIEW_EVENT_BYTES: usize = 128 * 1024;
+/// Default maximum live orderbook snapshot age for real-time paper VWAP fills.
+pub const DEFAULT_PAPER_ORDERBOOK_MAX_AGE_SECONDS: u64 = 15;
+/// Hard ceiling for `PaperOrderbookExecutionPolicy::max_orderbook_age_seconds`.
+pub const MAX_PAPER_ORDERBOOK_AGE_SECONDS: u64 = 120;
+
+const fn default_paper_orderbook_max_age_seconds() -> u64 {
+    DEFAULT_PAPER_ORDERBOOK_MAX_AGE_SECONDS
+}
+
+/// Optional real-time live orderbook VWAP execution policy for simulated paper sessions.
+///
+/// When present, genuinely live finalized candles execute immediately at
+/// `candle.close_time_utc` against a fresh `OrderbookSnapshot` VWAP (no synthetic
+/// slippage double-counting), while historical catch-up candles automatically
+/// fall back to causal `NextBarOpen` execution so current live orderbooks never
+/// leak backward into past bars.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PaperOrderbookExecutionPolicy {
+    #[serde(default = "default_paper_orderbook_max_age_seconds")]
+    pub max_orderbook_age_seconds: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_spread_bps: Option<super::BasisPoints>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_estimated_slippage_bps: Option<super::BasisPoints>,
+}
+
+impl Default for PaperOrderbookExecutionPolicy {
+    fn default() -> Self {
+        Self {
+            max_orderbook_age_seconds: default_paper_orderbook_max_age_seconds(),
+            max_spread_bps: None,
+            max_estimated_slippage_bps: None,
+        }
+    }
+}
+
+impl PaperOrderbookExecutionPolicy {
+    /// Validate real-time orderbook paper execution bounds fail-closed.
+    ///
+    /// # Errors
+    /// Rejects `max_orderbook_age_seconds` outside `1..=120` or zero spread/slippage caps.
+    pub fn validate(&self) -> Result<(), super::LabError> {
+        if !(1..=MAX_PAPER_ORDERBOOK_AGE_SECONDS).contains(&self.max_orderbook_age_seconds) {
+            return Err(super::LabError::InvalidConfig(format!(
+                "paper orderbook_execution.max_orderbook_age_seconds must be in 1..={MAX_PAPER_ORDERBOOK_AGE_SECONDS}, got {}",
+                self.max_orderbook_age_seconds
+            )));
+        }
+        if let Some(cap) = self.max_spread_bps
+            && cap.get() <= rust_decimal::Decimal::ZERO
+        {
+            return Err(super::LabError::InvalidConfig(
+                "paper orderbook_execution.max_spread_bps must be positive when set".into(),
+            ));
+        }
+        if let Some(cap) = self.max_estimated_slippage_bps
+            && cap.get() <= rust_decimal::Decimal::ZERO
+        {
+            return Err(super::LabError::InvalidConfig(
+                "paper orderbook_execution.max_estimated_slippage_bps must be positive when set"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -21,6 +88,8 @@ pub enum PaperSessionWrite {
         execution_resolution: CandleInterval,
         latency_ms: u64,
         execution: ExecutionPolicy,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        orderbook_execution: Option<PaperOrderbookExecutionPolicy>,
         markets: Vec<PaperMarketStart>,
     },
     Pause {
@@ -68,8 +137,6 @@ pub enum PaperSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<PaperSessionCursor>,
-        /// Deprecated: `cursor.session_id`; send one of them, not both.
-        after_session_id: Option<super::PaperSessionId>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -82,8 +149,6 @@ pub enum PaperSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<PaperEventCursor>,
-        /// Deprecated: `cursor.sequence`; send one of them, not both.
-        after_sequence: Option<u64>,
         /// Page size; 50 when omitted.
         #[serde(default = "super::default_page_limit")]
         limit: u32,
@@ -94,8 +159,6 @@ pub enum PaperSessionQuery {
         /// The previous answer's `next_cursor`, unchanged; absent for the first page.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cursor: Option<PaperEventCursor>,
-        /// Deprecated: `cursor.sequence`; send one of them, not both.
-        after_sequence: Option<u64>,
         /// The fixed prefix; defaults to `cursor.as_of_sequence` so `next_cursor` alone
         /// continues the same view. Pages are cut at 128 KiB, so fewer than `limit`
         /// items with a `next_cursor` is normal.
@@ -287,6 +350,8 @@ pub struct PaperScenarioPreset {
     pub costs: CostPolicy,
     pub market_rules: PaperMarketRuleScenario,
     pub execution: ExecutionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orderbook_execution: Option<PaperOrderbookExecutionPolicy>,
     pub latency_ms: u64,
     pub editable: bool,
     pub source_note: String,
@@ -382,6 +447,8 @@ pub struct PaperSessionView {
     pub policy_ref: PolicyRevisionRef,
     pub decision_interval: CandleInterval,
     pub execution_resolution: CandleInterval,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orderbook_execution: Option<PaperOrderbookExecutionPolicy>,
     pub mode: PaperSessionMode,
     pub created_at: UtcTimestamp,
     pub started_at: UtcTimestamp,

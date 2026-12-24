@@ -80,33 +80,34 @@ async fn no_mode_mounts_public_mcp_or_public_realtime_events()
         (mock_exchange, &mock_controllers),
         &std::sync::Arc::new(backcraft_runtime::control_services::OperatorApprovalIssuer::claim()?),
     );
-    let oauth = backcraft_interface::oauth::OAuthState::new(
-        "https://skybackcraft.store",
-        "owner-code-1234567890".into(),
-    )
-    .map_err(LabError::InvalidConfig)?;
+    let trading_tokens =
+        backcraft_interface::local_auth::LocalTradingTokens::new("a".repeat(64), "b".repeat(64))
+            .map_err(LabError::InvalidConfig)?;
 
-    for auth in [ServerAuth::None, ServerAuth::OAuth(oauth)] {
-        let oauth_mode = matches!(auth, ServerAuth::OAuth(_));
+    for tokens in [None, Some(trading_tokens)] {
+        let trading_mode = tokens.is_some();
         let cancellation = tokio_util::sync::CancellationToken::new();
         let realtime_tasks = RealtimeEventTasks::default();
         let config = StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
             .with_json_response(true)
             .with_cancellation_token(cancellation.child_token());
-        let (mcp_router, oauth_routes) = build_public_mcp_and_oauth_routers(
-            &auth,
-            false,
+        let mcp_router = build_mcp_router(
+            tokens.as_ref(),
             &owner.handle(),
             &upbit,
             &jobs.service(),
             &public_exchange,
-            None,
+            trading_mode.then_some(&public_exchange),
             config,
         )?;
-        let realtime_router =
-            build_public_realtime_router(&auth, &jobs.service(), &cancellation, &realtime_tasks);
-        let app = oauth_routes.merge(mcp_router).merge(realtime_router);
+        let realtime_router = build_public_realtime_router(
+            tokens.as_ref(),
+            &jobs.service(),
+            &cancellation,
+            &realtime_tasks,
+        );
+        let app = mcp_router.merge(realtime_router);
         let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let addr = tcp.local_addr()?;
         let stop = cancellation.clone();
@@ -129,7 +130,7 @@ async fn no_mode_mounts_public_mcp_or_public_realtime_events()
             .await?;
         assert_eq!(public_sse_resp.status(), axum::http::StatusCode::NOT_FOUND);
 
-        // With OAuth /mcp demands credentials (401, not 404); Local lists only realtime_status.
+        // With LocalTrading /mcp demands credentials (401, not 404); Local lists only realtime_status.
         let mcp_resp = client
             .post(format!("http://{addr}/mcp"))
             .header("Accept", "application/json, text/event-stream")
@@ -137,7 +138,7 @@ async fn no_mode_mounts_public_mcp_or_public_realtime_events()
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .send()
             .await?;
-        if oauth_mode {
+        if trading_mode {
             assert_eq!(mcp_resp.status(), axum::http::StatusCode::UNAUTHORIZED);
         } else {
             assert_eq!(mcp_resp.status(), axum::http::StatusCode::OK);
@@ -224,7 +225,6 @@ async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_sa
         &upbit,
         &jobs.service(),
         &exchange,
-        None,
         &cancellation,
         &realtime_tasks,
     );
@@ -271,7 +271,7 @@ async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_sa
     let preflight = client
         .request(
             reqwest::Method::OPTIONS,
-            format!("{base}/desktop/ui/oauth-grants"),
+            format!("{base}/desktop/ui/datasets-catalog"),
         )
         .header(reqwest::header::ORIGIN, "tauri://localhost")
         .send()
@@ -288,7 +288,7 @@ async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_sa
     // 2. Foreign Origin is rejected BEFORE touching transport request permits.
     let before_accepted = desktop_state.snapshot().accepted_requests;
     let denied = client
-        .get(format!("{base}/desktop/ui/oauth-grants"))
+        .get(format!("{base}/desktop/ui/datasets-catalog"))
         .header(reqwest::header::ORIGIN, "https://evil.example")
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .send()
@@ -296,23 +296,23 @@ async fn dedicated_desktop_listener_serves_cors_and_batch_routes_under_public_sa
     assert_eq!(denied.status(), axum::http::StatusCode::UNAUTHORIZED);
     assert_eq!(desktop_state.snapshot().accepted_requests, before_accepted);
 
-    // 3. Authenticated Tauri GET /desktop/ui/oauth-grants succeeds immediately despite public saturation.
-    let grants_resp = client
-        .get(format!("{base}/desktop/ui/oauth-grants"))
+    // 3. Authenticated Tauri GET /desktop/ui/datasets-catalog succeeds immediately despite public saturation.
+    let catalog_resp = client
+        .get(format!("{base}/desktop/ui/datasets-catalog"))
         .header(reqwest::header::ORIGIN, "tauri://localhost")
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
         .send()
         .await?;
-    assert_eq!(grants_resp.status(), axum::http::StatusCode::OK);
+    assert_eq!(catalog_resp.status(), axum::http::StatusCode::OK);
     assert_eq!(
-        grants_resp
+        catalog_resp
             .headers()
             .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
             .and_then(|v| v.to_str().ok()),
         Some("tauri://localhost")
     );
-    let grants_json: serde_json::Value = grants_resp.json().await?;
-    assert_eq!(grants_json["oauth_enabled"], false);
+    let catalog_json: serde_json::Value = catalog_resp.json().await?;
+    assert!(catalog_json["items"].is_array());
 
     drop(saturated);
     drop(client);
@@ -365,7 +365,6 @@ async fn desktop_gate_attests_a_trading_start() -> Result<(), Box<dyn std::error
             &upbit,
             &jobs.service(),
             &exchange,
-            None,
             &cancellation,
             &realtime_tasks,
         ),
@@ -441,10 +440,9 @@ fn daily_debrief_receipt_routes_through_running_cli_endpoint_owner_while_db_lock
     // Seed 2 MOCK sessions before starting the server owner.
     {
         let store = backcraft_storage::storage::Store::open(&data_dir)?;
-        let (_, family, definition) = backcraft_cli::contracts::builtin_policy_definitions()?
-            .into_iter()
-            .next()
-            .ok_or("missing builtin policy")?;
+        let definition =
+            backcraft_engine::engine::test_support::always_long_policy("cli-owner-policy")
+                .definition;
         let policy = FrozenPolicyRevision {
             reference: PolicyRevisionRef {
                 policy_id: PolicyId::new("cli-owner-policy")?,
@@ -453,8 +451,8 @@ fn daily_debrief_receipt_routes_through_running_cli_endpoint_owner_while_db_lock
             },
             revision_number: 1,
             parent_revision_id: None,
-            family,
-            origin: PolicyOrigin::Builtin,
+            family: backcraft_cli::contracts::StrategyKind::Other,
+            origin: PolicyOrigin::User,
             definition,
         };
         let risk = AutomationRiskPolicy {
@@ -473,6 +471,9 @@ fn daily_debrief_receipt_routes_through_running_cli_endpoint_owner_while_db_lock
             max_estimated_slippage_bps: None,
             max_orderbook_age_seconds: None,
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         };
         let conn = rusqlite::Connection::open(data_dir.join("lab.sqlite"))?;
         for (sid, market) in [("cli-sess-btc", "KRW-BTC"), ("cli-sess-eth", "KRW-ETH")] {

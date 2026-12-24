@@ -29,8 +29,6 @@ function renderSettings(runtime: Partial<RuntimeStatusDto> = {}, desktop = true)
     desktopBaseUrl: '',
     desktopToken: '',
     publicPort: 8130,
-    domain: 'local.example',
-    authMode: 'oauth',
     tradingMcpEnabled: false,
     balancePrivacyMasked: true,
     runtime: {
@@ -38,8 +36,6 @@ function renderSettings(runtime: Partial<RuntimeStatusDto> = {}, desktop = true)
       dataRoot: defaultRoot,
       dataRootBase: null,
       upbitCredentialState: 'missing',
-      tunnelRunning: false,
-      oauthOwnerCodeAvailable: false,
       ...runtime,
     },
   };
@@ -79,11 +75,10 @@ describe('데이터 루트 선택', () => {
       },
     });
     const next: DesktopBootstrapDto = {
-      desktopBaseUrl: '', desktopToken: '', publicPort: 8130, domain: 'local.example',
-      authMode: 'oauth', tradingMcpEnabled: false, balancePrivacyMasked: true,
+      desktopBaseUrl: '', desktopToken: '', publicPort: 8130,
+      tradingMcpEnabled: false, balancePrivacyMasked: true,
       runtime: {
         state: 'stopped', dataRootBase: customBase, dataRoot: customBase + '/research',
-        tunnelRunning: false, oauthOwnerCodeAvailable: false,
       },
     };
     render(
@@ -114,11 +109,11 @@ describe('데이터 루트 선택', () => {
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
     const bootstrap = renderSettings();
-    const domain = await screen.findByDisplayValue('local.example');
-    fireEvent.change(domain, { target: { value: 'draft.example' } });
+    const portInput = await screen.findByDisplayValue('8130');
+    fireEvent.change(portInput, { target: { value: '8145' } });
     const row = within(screen.getByTestId('system-data-root-row'));
     expect(row.queryByRole('button', { name: '기본 위치로 복원' })).toBeNull();
-    expect(row.getByText(/기존 데이터는 이동하지 않습니다/)).toHaveTextContent('public-research');
+    expect(row.getByText(/기존 데이터는 이동하지 않습니다/)).toHaveTextContent('research 폴더');
     invoke.mockImplementation(async (_: string, args: { action: string }) => {
       const choose = args.action === 'choose';
       bootstrap.runtime = {
@@ -132,7 +127,7 @@ describe('데이터 루트 선택', () => {
     await row.findByText(customBase);
     expect(row.getByTestId('system-data-root-value')).toHaveTextContent(customBase + '/research');
     expect(row.getByTestId('system-data-root-helper')).toHaveTextContent('BACKCRAFT_DATA_ROOT 또는 --data-root');
-    expect(domain).toHaveValue('draft.example');
+    expect(portInput).toHaveValue(8145);
     fireEvent.click(row.getByRole('button', { name: '데이터 루트 경로 복사' }));
     expect(writeText).toHaveBeenCalledWith(customBase + '/research');
     const reset = row.getByRole('button', { name: '기본 위치로 복원' });
@@ -171,6 +166,14 @@ describe('데이터 루트 선택', () => {
     expect(screen.getByRole('button', { name: '기본 위치로 복원' })).toBeDisabled();
     fireEvent.click(choose);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('shows a root the host does not report as missing, with no copy button', async () => {
+    renderSettings({ dataRoot: null });
+    await screen.findByDisplayValue('8130');
+    const row = within(screen.getByTestId('system-data-root-row'));
+    expect(row.getByText('미확인')).toBeInTheDocument();
+    expect(row.queryByRole('button', { name: '데이터 루트 경로 복사' })).toBeNull();
   });
 
   it('keeps native actions out of a standalone browser', async () => {

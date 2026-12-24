@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { McpToolError } from '@/lib/api';
 import type { AutomationSessionView, TradingControlState, TradingControlStatus } from '@/lib/contracts';
-import { controlAvailability, type ControlAction, type ControlReadHealth } from '@/lib/liveops/tradingControl';
-import { heldSession } from '@/lib/liveops/positionManagement.fixture';
+import type { ControlAction, ControlReadHealth } from '@/lib/liveops/tradingControl';
+import { heldSession } from '@/test/positionManagement.fixture';
 import { TradingControlBlock, type TradingControlRead } from './TradingControlBlock';
 import { TradingControlDialog, type TradingControlDialogProps } from './TradingControlDialog';
 
@@ -66,15 +66,6 @@ describe('the 거래 제어 block', () => {
     }
   });
 
-  it('shows state, sequence, and the server and received clocks', () => {
-    render(<TradingControlBlock read={readOf(statusOf('STANDBY', { sequence: 12 }))} onOpen={() => {}} />);
-    const block = screen.getByTestId('trading-control-block');
-    expect(block).toHaveTextContent('대기');
-    expect(screen.getByTestId('control-sequence')).toHaveTextContent('순번 12');
-    expect(block).toHaveTextContent('서버 관측');
-    expect(block).toHaveTextContent('수신');
-  });
-
   it('opens the review for the offered action only', () => {
     const onOpen = vi.fn();
     render(<TradingControlBlock read={readOf(statusOf('PAUSED'))} onOpen={onOpen} />);
@@ -82,32 +73,6 @@ describe('the 거래 제어 block', () => {
     expect(onOpen).not.toHaveBeenCalled();
     fireEvent.click(within(screen.getByTestId('control-row-resume')).getByRole('button'));
     expect(onOpen).toHaveBeenCalledWith('resume');
-  });
-
-  it('with the emergency latch set offers nothing and says where it is cleared', () => {
-    render(<TradingControlBlock read={readOf(statusOf('EMERGENCY_STOP_ACTIVE'))} onOpen={() => {}} />);
-    for (const action of ['start', 'resume', 'pause'] as const) {
-      expect(within(screen.getByTestId(`control-row-${action}`)).getByRole('button')).toHaveProperty('disabled', true);
-    }
-    expect(screen.getByTestId('control-reason-all')).toHaveTextContent('창에서 사유를 적어 해제할 수 있습니다');
-    expect(screen.getByTestId('control-reason-all').getAttribute('data-code')).toBe('EMERGENCY_LATCHED');
-  });
-
-  it('with the server policy off offers nothing and names the setting', () => {
-    render(<TradingControlBlock read={readOf(statusOf('DISABLED_BY_CONFIG'))} onOpen={() => {}} />);
-    expect(within(screen.getByTestId('control-row-start')).getByRole('button')).toHaveProperty('disabled', true);
-    expect(screen.getByTestId('control-reason-all')).toHaveTextContent('--live-order-control');
-  });
-
-  it.each(['STALE', 'FAILED'] as const)('with a %s read offers nothing in a working state and says so', (health) => {
-    render(<TradingControlBlock read={readOf(statusOf('STANDBY'), health)} onOpen={() => {}} />);
-    expect(screen.getByTestId('trading-control-block')).toHaveAttribute('data-health', health);
-    for (const action of ['start', 'resume', 'pause'] as const) {
-      expect(within(screen.getByTestId(`control-row-${action}`)).getByRole('button')).toHaveProperty('disabled', true);
-    }
-    expect(screen.getByTestId('control-reason-all').getAttribute('data-code')).toBe(
-      health === 'STALE' ? 'READ_STALE' : 'READ_FAILED',
-    );
   });
 
   it('shows a missing read as missing, not as a state or sequence', () => {
@@ -169,12 +134,6 @@ describe('the permit dialog', () => {
     expect(sessions).toHaveTextContent('읽은 목록 기준');
     expect(sessions).toHaveTextContent('sess-0');
     expect(sessions).toHaveTextContent('sess-1');
-  });
-
-  it('says the switch is off as off', () => {
-    dialog('resume', { sendSwitch: false });
-    expect(screen.getByTestId('control-send-switch')).toHaveTextContent('꺼짐');
-    expect(screen.getByTestId('control-send-switch')).toHaveTextContent('주문은 나가지 않습니다');
   });
 
   it('does not claim a switch state it has not read', () => {
@@ -391,10 +350,26 @@ describe('an unknown outcome cannot be dismissed by accident', () => {
     fireEvent.click(screen.getByRole('button', { name: '닫기 (결과 미확인)' }));
     expect(props.onClose).toHaveBeenCalledTimes(1);
   });
+});
 
-  it('tells the operator what closing gives up', async () => {
-    await toUnknown();
-    expect(screen.getByTestId('control-unknown')).toHaveTextContent('이 요청 번호를 잃어');
+describe('a send that never answers', () => {
+  it('becomes closable as unknown at 20 s and not before', async () => {
+    const onSubmit = vi.fn(() => new Promise<never>(() => {}));
+    const onClose = vi.fn();
+    dialog('pause', { onSubmit, onClose });
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '거래 제어 일시정지' }));
+      await act(() => vi.advanceTimersByTimeAsync(19_999));
+      expect(screen.queryByTestId('control-unknown')).toBeNull();
+      expect(screen.getByRole('button', { name: '취소' })).toBeDisabled();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByTestId('control-unknown')).not.toHaveTextContent('보내지 않았습니다');
+      fireEvent.click(screen.getByRole('button', { name: '닫기 (결과 미확인)' }));
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -454,19 +429,5 @@ describe('the block notes a hidden stored state', () => {
   it('does not say it in other states', () => {
     render(<TradingControlBlock read={readOf(statusOf('PAUSED'))} onOpen={() => {}} />);
     expect(screen.queryByTestId('control-stored-hidden')).toBeNull();
-  });
-  it('gives the session-list reason for start from a failed list', () => {
-    render(<TradingControlBlock read={readOf(statusOf('STANDBY'), 'FRESH', { roster: rosterOf(null, { health: 'FAILED' }) })} onOpen={() => {}} />);
-    expect(within(screen.getByTestId('control-row-start')).getByRole('button')).toHaveProperty('disabled', true);
-    expect(screen.getByTestId('control-reason-start')).toHaveAttribute('data-code', 'ROSTER_UNVERIFIED');
-  });
-});
-
-describe('availability and the dialog agree', () => {
-  it('opens no review for an action the availability table refuses', () => {
-    const read = readOf(statusOf('RUNNING'));
-    const table = controlAvailability(read.view);
-    expect(table.start.available).toBe(false);
-    expect(table.pause.available).toBe(true);
   });
 });

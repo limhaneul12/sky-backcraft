@@ -24,7 +24,6 @@ const BLOCKER: Record<AutomationProtectionBlocker, string> = {
   EMERGENCY_STOP: '긴급 정지 중',
   ADMISSION_BLOCKED: '거래 승인 차단',
   LIVE_SEND_DISABLED: '실주문 전송 꺼짐',
-  ORDER_LIMIT: '주문 건수 한도 도달',
   ORDER_BOUNDS: '주문 금액 범위 초과 또는 미달',
   ORDER_RULES_UNKNOWN: '거래소 주문 기준 미확인',
   ADMISSION_UNKNOWN: '거래 승인 상태 미확인',

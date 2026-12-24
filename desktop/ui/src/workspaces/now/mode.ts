@@ -1,8 +1,8 @@
+import { sinceRefresh } from '@/components/ui/RelativeTime';
 import type { AutomationSessionView, LiveNextAction, TradingControlState } from '@/lib/contracts';
 import type { LiveStatusProjection, LiveStatusState } from '@/lib/contracts/live-status';
 import type { ControlReadHealth } from '@/lib/liveops/tradingControl';
-import { labelOfTradingControlState } from '@/lib/liveops/labels';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel, labelOfTradingControlState } from '@/lib/liveops/labels';
 
 export type ModeTone = 'ok' | 'idle' | 'warn' | 'fault' | 'unknown';
 
@@ -23,6 +23,8 @@ export interface ModeInput {
   tradingState: TradingControlState | null;
   /** Health of the trading-control read; a failed or old read is not a state. */
   controlHealth: ControlReadHealth;
+  /** Age of that read's last answer, for the sentence only; `null` or absent when none. */
+  controlAgeMs?: number | null;
   /** `null` while the roster is unknown. An unknown roster is not an empty one. */
   liveSessions: readonly AutomationSessionView[] | null;
   rosterFailed: boolean;
@@ -31,6 +33,10 @@ export interface ModeInput {
   statusFailed: boolean;
   /** The watched session's account balance or private feed is stale or unavailable. */
   accountFeedStale: boolean;
+  /** Age of the stale source, for the sentence only. */
+  accountAgeMs?: number | null;
+  /** Which of the two is the stale one (the older, when both are). */
+  staleSource?: '잔고' | '시세';
   /** What 내가 할 일 lists; the hero only points at it. */
   ownerItems: readonly Pick<OwnerItem, 'title'>[];
   paperRunning: number;
@@ -88,7 +94,7 @@ const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `
  * "AI가 운용 중입니다" is only said when none of the earlier ones holds.
  */
 export function deriveMode(input: ModeInput): ModeView {
-  const { status, liveSessions: sessions } = input;
+  const { status, liveSessions: sessions, staleSource = '잔고' } = input;
   const paper = input.paperRunning > 0 ? ` 모의 세션 ${input.paperRunning}개가 실행 중입니다.` : '';
 
   if (input.emergencyLatched || input.tradingState === 'EMERGENCY_STOP_ACTIVE' || status?.state === 'EMERGENCY_STOPPED') {
@@ -128,8 +134,11 @@ export function deriveMode(input: ModeInput): ModeView {
     return {
       tier: 'feed',
       tone: 'warn',
-      title: '계좌 시세 수신이 끊겼거나 오래되었습니다',
-      detail: `${status?.state === 'ACCOUNT_FEED_DOWN' ? sentence(status.cause_ko) : '계좌 값을 마지막으로 받은 지 오래되었습니다.'} 지금의 잔고가 아닐 수 있으니 연결 화면에서 계좌 연결을 확인해 주십시오.`,
+      title: '계좌 시세 수신이 끊겼거나 늦어지고 있습니다',
+      detail:
+        status?.state === 'ACCOUNT_FEED_DOWN'
+          ? `${sentence(status.cause_ko)} 지금의 잔고가 아닐 수 있으니 연결 화면에서 계좌 연결을 확인해 주십시오.`
+          : `${staleSource === '잔고' ? '계좌 잔고' : '시세'}를 ${sinceRefresh(input.accountAgeMs ?? null)}. 지금의 ${staleSource}가 아닐 수 있으니 연결 화면에서 ${staleSource === '잔고' ? '계좌' : '시세'} 연결을 확인해 주십시오.`,
     };
   }
   const unrecognised =
@@ -144,7 +153,7 @@ export function deriveMode(input: ModeInput): ModeView {
       tier: 'unknown',
       tone: 'unknown',
       title: '상태를 읽지 못했습니다',
-      detail: '마지막 읽기가 실패했거나 오래되었습니다. 실거래에서 새로 불러오거나 서버 연결을 확인해 주십시오.',
+      detail: `${input.rosterFailed || input.statusFailed || input.controlHealth === 'FAILED' ? '마지막 읽기가 실패했습니다' : `거래 제어 상태를 ${sinceRefresh(input.controlAgeMs ?? null)}`}. 실거래에서 새로 불러오거나 서버 연결을 확인해 주십시오.`,
     };
   }
   if (input.tradingState === null || sessions === null) {

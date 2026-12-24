@@ -22,68 +22,21 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-/// Bounded opaque identity for a durable strategy adoption approval record.
-#[derive(
-    Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(try_from = "String", into = "String")]
-#[schemars(with = "String")]
-pub struct AutomationApprovalId(String);
+crate::automation::automation_id!(
+    /// Bounded opaque identity for a durable strategy adoption approval record.
+    AutomationApprovalId,
+    "approval"
+);
 
-impl AutomationApprovalId {
-    /// Construct a bounded opaque strategy adoption approval identity.
-    ///
-    /// # Errors
-    /// Rejects empty, oversized, or unsafe identities.
-    pub fn new(value: impl Into<String>) -> Result<Self, LabError> {
-        let value = value.into();
-        if value.is_empty()
-            || value.len() > 96
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
-        {
-            return Err(LabError::InvalidConfig(
-                "AutomationApprovalId must contain 1..96 ASCII letters, digits, hyphens or underscores"
-                    .into(),
-            ));
-        }
-        Ok(Self(value))
-    }
+/// Maximum LIVE capital in KRW an autonomous non-desktop caller may register
+/// in a strategy adoption approval or allocate to a strategy without owner
+/// confirmation in the native desktop app.
+pub const LIVE_AGENT_TRIAL_CAPITAL_CAP_KRW: u64 = 100_000;
 
-    #[must_use]
-    pub fn from_seed(seed: &str) -> Self {
-        Self(format!(
-            "approval-{}",
-            ContentHash::of_bytes(seed.as_bytes())
-        ))
-    }
-
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl TryFrom<String> for AutomationApprovalId {
-    type Error = LabError;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::new(value)
-    }
-}
-
-impl From<AutomationApprovalId> for String {
-    fn from(value: AutomationApprovalId) -> Self {
-        value.0
-    }
-}
-
-impl fmt::Display for AutomationApprovalId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
+/// Maximum LIVE stop-loss exposure (`approved_capital_krw * hard_stop_loss_bps / 10_000`)
+/// and strategy allocation `max_loss_krw` in KRW an autonomous non-desktop caller
+/// may register or allocate without owner confirmation in the native desktop app.
+pub const LIVE_AGENT_TRIAL_LOSS_CAP_KRW: u64 = 20_000;
 
 /// Durable per-account enforcement mode for pre-start strategy adoption approvals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -92,10 +45,10 @@ pub enum AutomationAdoptionEnforcementMode {
     /// Default on existing/unconfigured accounts: legacy unbound starts remain
     /// permitted while explicitly supplied `approval_id`s are strictly verified
     /// and existing sessions can inspect comparisons before transitioning.
-    #[default]
     ObserveLegacy,
     /// Every `LIVE` start on this account requires a valid, matching
     /// `approval_id`; unapproved starts are refused before session creation.
+    #[default]
     EnforceLiveApproval,
 }
 
@@ -491,6 +444,43 @@ pub struct AutomationSessionApprovalCheckView {
 #[serde(deny_unknown_fields)]
 pub struct AutomationAdoptionApprovalPage {
     pub items: Vec<AutomationAdoptionApproval>,
+    pub returned_count: u64,
+    pub total_count: u64,
+    /// Send back unchanged as `cursor` for the next page; null at the last page.
+    pub next_cursor: Option<u32>,
+    /// Deprecated: the same value as `next_cursor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_offset: Option<u32>,
+}
+
+/// One rejected `register_approval` request awaiting owner review in the
+/// native desktop app, paired with live local-evidence inspection.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRejectedAdoptionRequestItem {
+    pub request_id: RequestId,
+    pub approval_id: AutomationApprovalId,
+    pub account_identity: String,
+    pub created_at_utc: UtcTimestamp,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<super::RefusalReasonCode>,
+    pub require_local_evidence: bool,
+    pub approval: AutomationAdoptionApprovalInput,
+    /// Server-computed local SQLite evidence status for this request's linked artifacts.
+    pub local_evidence: AutomationApprovalLocalEvidenceVerification,
+    /// Server-computed max KRW loss at the declared stop-loss
+    /// (`approved_capital_krw * hard_stop_loss_bps / 10_000`), absent only when
+    /// `hard_stop_loss_bps` is unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_stop_loss_krw: Option<QuoteAmount>,
+}
+
+/// Paginated list of rejected `register_approval` requests (newest first).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutomationRejectedAdoptionRequestPage {
+    pub items: Vec<AutomationRejectedAdoptionRequestItem>,
     pub returned_count: u64,
     pub total_count: u64,
     /// Send back unchanged as `cursor` for the next page; null at the last page.
@@ -958,6 +948,42 @@ pub fn compare_session_against_approval(
             "false".into(),
         );
     }
+    if let Some(approved_trailing) = approved_risk.trailing_stop_bps
+        && req_risk
+            .trailing_stop_bps
+            .is_none_or(|requested| requested > approved_trailing)
+    {
+        push(
+            "risk.trailing_stop_bps",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            approved_trailing.to_string(),
+            format_opt_u32(req_risk.trailing_stop_bps),
+        );
+    }
+    if let Some(approved_be_trigger) = approved_risk.breakeven_trigger_bps
+        && req_risk
+            .breakeven_trigger_bps
+            .is_none_or(|requested| requested > approved_be_trigger)
+    {
+        push(
+            "risk.breakeven_trigger_bps",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            approved_be_trigger.to_string(),
+            format_opt_u32(req_risk.breakeven_trigger_bps),
+        );
+    }
+    if let Some(approved_be_offset) = approved_risk.breakeven_offset_bps
+        && req_risk
+            .breakeven_offset_bps
+            .is_none_or(|requested| requested < approved_be_offset)
+    {
+        push(
+            "risk.breakeven_offset_bps",
+            "APPROVAL_RISK_LIMIT_EXPANDED",
+            approved_be_offset.to_string(),
+            format_opt_u32(req_risk.breakeven_offset_bps),
+        );
+    }
 
     AutomationApprovalComparison {
         approval_id: approval.approval_id.clone(),
@@ -999,6 +1025,9 @@ mod tests {
             max_daily_loss_krw: krw(30_000),
             activation_loss_limit_krw: Some(krw(25_000)),
             hard_stop_loss_bps: Some(300),
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
             reentry_cooldown_bars: Some(4),
             max_open_orders: 2,
             max_orders_per_interval: 1,
@@ -1079,51 +1108,7 @@ mod tests {
 
     #[test]
     fn tightening_risk_passes_while_loosening_any_single_limit_fails() -> Result<(), LabError> {
-        let input = sample_input();
-        let digest = input.canonical_digest()?;
-        let approval = AutomationAdoptionApproval {
-            approval_id: input.approval_id,
-            approval_digest: digest,
-            request_id: RequestId::new("req-reg-1")?,
-            registered_at_utc: at("2026-12-12T12:00:00Z"),
-            account_identity: input.account_identity,
-            mode: input.mode,
-            policy_ref: input.policy_ref,
-            dataset_id: input.dataset_id,
-            dataset_semantic_digest: input.dataset_semantic_digest,
-            market: input.market,
-            decision_interval: input.decision_interval,
-            cost_assumptions_digest: input.cost_assumptions_digest,
-            fee_bps: input.fee_bps,
-            slippage_bps: input.slippage_bps,
-            approved_capital_krw: input.approved_capital_krw,
-            warmup_bars: input.warmup_bars,
-            approved_active_from: input.approved_active_from,
-            approved_active_until: input.approved_active_until,
-            hard_stop_loss_bps: input.hard_stop_loss_bps,
-            reentry_cooldown_bars: input.reentry_cooldown_bars,
-            approved_risk: input.approved_risk,
-            acceptance_criteria_digest: input.acceptance_criteria_digest,
-            criteria_frozen_at_utc: input.criteria_frozen_at_utc,
-            evaluation_completed_at_utc: input.evaluation_completed_at_utc,
-            in_sample_run_id: input.in_sample_run_id,
-            out_of_sample_run_id: input.out_of_sample_run_id,
-            research_suite_id: input.research_suite_id,
-            paper_session_id: input.paper_session_id,
-            valid_from_utc: input.valid_from_utc,
-            valid_until_utc: input.valid_until_utc,
-            local_policy_verified: true,
-            local_evidence: AutomationApprovalLocalEvidenceVerification {
-                policy_revision: AutomationApprovalEvidenceStatus::VerifiedLocal,
-                dataset: AutomationApprovalEvidenceStatus::ExternalReference,
-                in_sample_run: AutomationApprovalEvidenceStatus::ExternalReference,
-                out_of_sample_run: AutomationApprovalEvidenceStatus::ExternalReference,
-                research_suite: AutomationApprovalEvidenceStatus::ExternalReference,
-                paper_session: AutomationApprovalEvidenceStatus::ExternalReference,
-            },
-            review_note: input.review_note,
-        };
-        approval.verify_integrity()?;
+        let approval = approval_from_input(sample_input())?;
 
         let mut tighter = base_risk();
         tighter.max_order_notional_krw = krw(50_000);

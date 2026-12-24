@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query';
-import { McpToolError, type McpDesktopClient } from '@/lib/api';
+import type { McpDesktopClient } from '@/lib/api';
 import type {
   ModelResultSummary,
   PolicyHeader,
@@ -11,7 +11,6 @@ import type {
 import { formatClock, formatKrw, type DecimalInput } from '@/lib/decimal';
 import type { EvidenceRecord } from '@/state/workbench';
 
-export type OriginFilter = 'all' | 'user' | 'builtin';
 export type LedgerSection = 'fills' | 'orders' | 'episodes' | 'signals';
 
 export type StrategyConfirmAction =
@@ -31,18 +30,11 @@ export interface StrategyConfirmCopy {
 export const LEDGER_PAGE_LIMIT = 100;
 
 export const STRATEGY_LABEL_KO: Record<string, string> = {
-  S1: 'S1 변동성 돌파',
-  S2: 'S2 돈치안 채널',
-  S3: 'S3 RSI 눌림목',
-  S4: 'S4 변동성 타겟팅',
-  S5: 'S5 추세 밴드',
-  BUY_AND_HOLD: '단순 보유 (Buy & Hold)',
-  S1_COVERAGE_CONTROL: 'S1 커버리지 대조',
   RULES: 'AI 규칙 전략',
   OTHER: '사용자 전략',
 };
 
-export const JOB_STATUS_KO: Record<string, string> = {
+const JOB_STATUS_KO: Record<string, string> = {
   COMPLETED: '완료',
   PARTIAL: '부분 완료',
   RUNNING: '실행 중',
@@ -81,7 +73,7 @@ export const EPISODE_STATUS_KO: Record<string, string> = {
 };
 
 /** Every `SignalOutcome` variant in crates/backcraft-contracts/src/ledger.rs. */
-export const SIGNAL_OUTCOME_KO: Record<string, string> = {
+const SIGNAL_OUTCOME_KO: Record<string, string> = {
   EXECUTED: '체결',
   NO_ACTION: '조치 없음',
   CAPITAL_BLOCKED: '자금 차단',
@@ -168,7 +160,7 @@ export function middleEllipsis(id: string, head = 6, tail = 7): string {
   return id.length <= head + tail + 1 ? id : `${id.slice(0, head)}…${id.slice(-tail)}`;
 }
 
-export function asRecord(value: unknown): Record<string, unknown> | null {
+function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 }
 
@@ -176,7 +168,7 @@ export function asDecimalInput(value: unknown): DecimalInput {
   return typeof value === 'string' || typeof value === 'number' ? value : null;
 }
 
-export function policyHeaderToOverview(header: PolicyHeader): PolicyOverviewEntry {
+function policyHeaderToOverview(header: PolicyHeader): PolicyOverviewEntry {
   return {
     policy_id: header.policy_id,
     name: header.name,
@@ -187,14 +179,11 @@ export function policyHeaderToOverview(header: PolicyHeader): PolicyOverviewEntr
     revision_count: header.revision_count,
     created_at: header.created_at,
     indicators_summary: [],
-    rules_summary:
-      header.origin === 'BUILTIN'
-        ? `기본 내장 전략 (${STRATEGY_LABEL_KO[header.family] ?? header.family})`
-        : `리비전 ${header.revision_count}개`,
+    rules_summary: `리비전 ${header.revision_count}개`,
     run_count: 0,
     active_paper_count: 0,
     active_live_count: 0,
-    referenced: header.origin === 'BUILTIN',
+    referenced: false,
   };
 }
 
@@ -275,7 +264,7 @@ export function buildStrategyConfirmCopy(
     return {
       title: '미참조 전략과 백테스트를 정리',
       description:
-        '어떤 모의투자·실거래도 쓰지 않는 사용자 전략과 그 백테스트 기록을 이 기기에서 지웁니다. 기본 내장 전략과 사용 중인 전략은 남습니다.',
+        '어떤 모의투자·실거래도 쓰지 않는 전략과 그 백테스트 기록을 이 기기에서 지웁니다. 사용 중인 전략은 남습니다.',
       count: unreferencedUserCount,
       countUnit: '개 전략',
       confirmLabel: '미참조 전략·백테스트 삭제',
@@ -423,33 +412,5 @@ export async function fetchPoliciesOverviewWithFallback(
       unreferenced_user_count: items.filter((p) => p.origin === 'USER' && !p.referenced).length,
       items,
     };
-  }
-}
-
-export async function fetchRunChartBundleWithFallback(
-  client: McpDesktopClient,
-  params: {
-    run_id: string;
-    model_id: string | null;
-    preferred_policy_id: string | null;
-  },
-  signal?: AbortSignal,
-): Promise<RunChartBundle> {
-  try {
-    const bundle = await client.fetchRunChartBundle({ ...params, max_points: 600 }, signal);
-    if (bundle?.summary) {
-      return bundle;
-    }
-    throw new McpToolError('Run chart bundle unavailable', {
-      code: 'DESKTOP_HTTP_ERROR',
-      httpStatus: 404,
-    });
-  } catch (err) {
-    // Test-only fallback for mock clients that only mock MCP callTool
-    if (err instanceof McpToolError && err.httpStatus === 404) {
-      const summary = await client.resultQuerySummary(params.run_id, signal);
-      return { summary, model_costs: null, equity_chart: null };
-    }
-    throw err;
   }
 }

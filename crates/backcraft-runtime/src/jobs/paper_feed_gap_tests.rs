@@ -5,7 +5,7 @@ use crate::contracts::{
     CandleInterval, ContentHash, LabError, MarketId, PaperEventKind, PaperRecoveryCause,
     PaperSessionId, RequestId, UtcTimestamp,
 };
-use crate::contracts::{PaperSessionState, PaperSessionView, PaperSessionWrite, PolicyWrite};
+use crate::contracts::{PaperSessionState, PaperSessionWrite, PolicyWrite};
 use backcraft_paper::paper::test_support::{
     PaperFeedTestRoot, mtf_rules_revision, mtf_start_write, paper_economic_snapshot, test_require,
     test_require_eq,
@@ -13,26 +13,15 @@ use backcraft_paper::paper::test_support::{
 
 #[derive(Debug, Clone)]
 struct SyntheticPaperFeedRequest {
-    stage: String,
     path: String,
-    served_at: UtcTimestamp,
     authorization_present: bool,
-}
-
-#[derive(Debug, Clone)]
-struct SyntheticPaperFeedPublication {
-    stage: String,
-    candle_close: UtcTimestamp,
-    available_at: UtcTimestamp,
 }
 
 #[derive(Default)]
 struct SyntheticPaperFeedData {
-    stage: String,
     rows: Vec<serde_json::Value>,
     h1_rows: Vec<serde_json::Value>,
     requests: Vec<SyntheticPaperFeedRequest>,
-    publications: Vec<SyntheticPaperFeedPublication>,
 }
 
 #[derive(Clone)]
@@ -41,46 +30,24 @@ struct SyntheticPaperFeed {
 }
 
 impl SyntheticPaperFeed {
-    fn new(
-        rows: Vec<serde_json::Value>,
-        h1_rows: Vec<serde_json::Value>,
-        initial_available_at: UtcTimestamp,
-    ) -> Self {
-        let mut data = SyntheticPaperFeedData {
-            stage: "GAP_WITHHELD".into(),
+    fn new(rows: Vec<serde_json::Value>, h1_rows: Vec<serde_json::Value>) -> Self {
+        let data = SyntheticPaperFeedData {
             rows,
             h1_rows,
             ..SyntheticPaperFeedData::default()
         };
-        data.publications.push(SyntheticPaperFeedPublication {
-            stage: "GAP_WITHHELD".into(),
-            candle_close: UtcTimestamp(initial_available_at.0 - chrono::Duration::minutes(30)),
-            available_at: initial_available_at,
-        });
         Self {
             inner: std::sync::Arc::new(std::sync::Mutex::new(data)),
         }
     }
 
-    fn publish_late_bar(
-        &self,
-        row: serde_json::Value,
-        candle_close: UtcTimestamp,
-        available_at: UtcTimestamp,
-    ) {
+    fn publish_late_bar(&self, row: serde_json::Value) {
         let mut data = self.inner.lock().expect("paper feed state lock");
-        let stage = "LATE_BAR_PUBLISHED".to_owned();
-        data.stage = stage.clone();
         data.rows.push(row);
         data.rows.sort_by(|left, right| {
             right["candle_date_time_utc"]
                 .as_str()
                 .cmp(&left["candle_date_time_utc"].as_str())
-        });
-        data.publications.push(SyntheticPaperFeedPublication {
-            stage,
-            candle_close,
-            available_at,
         });
     }
 
@@ -99,14 +66,6 @@ impl SyntheticPaperFeed {
             .requests
             .clone()
     }
-
-    fn publications(&self) -> Vec<SyntheticPaperFeedPublication> {
-        self.inner
-            .lock()
-            .expect("paper feed state lock")
-            .publications
-            .clone()
-    }
 }
 
 async fn synthetic_paper_feed_response(
@@ -120,11 +79,8 @@ async fn synthetic_paper_feed_response(
 ) {
     let body = {
         let mut data = feed.inner.lock().expect("paper feed state lock");
-        let stage = data.stage.clone();
         data.requests.push(SyntheticPaperFeedRequest {
-            stage,
             path: uri.path().to_owned(),
-            served_at: UtcTimestamp::now(),
             authorization_present: headers.contains_key(axum::http::header::AUTHORIZATION),
         });
         let rows = if uri.path().ends_with("/minutes/60") {
@@ -193,10 +149,8 @@ struct SyntheticPaperWireFixture {
     h1_rows: Vec<serde_json::Value>,
     late_rows: Vec<serde_json::Value>,
     missing_close: UtcTimestamp,
-    second_missing_close: UtcTimestamp,
     latest_close: UtcTimestamp,
     started_at: UtcTimestamp,
-    initial_available_at: UtcTimestamp,
 }
 
 fn synthetic_paper_wire_candle(open_at: UtcTimestamp, index: i64) -> serde_json::Value {
@@ -222,9 +176,6 @@ fn synthetic_paper_wire_fixture(now: UtcTimestamp) -> Result<SyntheticPaperWireF
     let second_missing_index = missing_index + 1;
     let missing_open = UtcTimestamp(first_open.0 + chrono::Duration::minutes(missing_index));
     let missing_close = UtcTimestamp(missing_open.0 + CandleInterval::M1.duration());
-    let second_missing_open =
-        UtcTimestamp(first_open.0 + chrono::Duration::minutes(second_missing_index));
-    let second_missing_close = UtcTimestamp(second_missing_open.0 + CandleInterval::M1.duration());
     let mut initial_rows = Vec::with_capacity(197);
     let mut late_rows = Vec::with_capacity(2);
     for index in 0..199_i64 {
@@ -260,10 +211,8 @@ fn synthetic_paper_wire_fixture(now: UtcTimestamp) -> Result<SyntheticPaperWireF
         h1_rows,
         late_rows,
         missing_close,
-        second_missing_close,
         latest_close,
         started_at,
-        initial_available_at: UtcTimestamp(missing_close.0 + chrono::Duration::minutes(30)),
     })
 }
 
@@ -310,82 +259,6 @@ async fn paper_durable_test_snapshot(
         .await
 }
 
-fn export_paper_recovery_projections_if_requested(
-    export_root: Option<&std::path::Path>,
-    before: &PaperSessionView,
-    after: &PaperSessionView,
-    fixture: &SyntheticPaperWireFixture,
-    feed: &SyntheticPaperFeed,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(export_root) = export_root else {
-        return Ok(());
-    };
-    if !export_root.is_absolute()
-        || !export_root.is_dir()
-        || std::fs::read_dir(export_root)?
-            .next()
-            .transpose()?
-            .is_some()
-    {
-        return Err(
-            "paper recovery projection export root must be an existing empty directory".into(),
-        );
-    }
-    let before_bytes = serde_json::to_vec_pretty(before)?;
-    let after_bytes = serde_json::to_vec_pretty(after)?;
-    let before_path = export_root.join("paper-session-before-resume.json");
-    let after_path = export_root.join("paper-session-after-resume.json");
-    if !before_path.starts_with(export_root) || !after_path.starts_with(export_root) {
-        return Err("paper recovery projection path escaped its export root".into());
-    }
-    std::fs::write(&before_path, &before_bytes)?;
-    std::fs::write(&after_path, &after_bytes)?;
-    let requests = feed.requests();
-    let publications = feed.publications();
-    let late = publications
-        .get(1)
-        .ok_or("synthetic late-bar publication receipt missing")?;
-    let initial = publications
-        .first()
-        .ok_or("synthetic initial feed publication receipt missing")?;
-    let receipt = serde_json::json!({
-        "fixture_input_class": "SYNTHETIC_TEST_ONLY",
-        "feed_endpoint": "loopback http via UpbitClient::synthetic_local",
-        "request_count": requests.len(),
-        "request_paths": requests.iter().map(|request| &request.path).collect::<Vec<_>>(),
-        "request_stages": requests.iter().map(|request| &request.stage).collect::<Vec<_>>(),
-        "request_served_at_utc": requests.iter().map(|request| request.served_at).collect::<Vec<_>>(),
-        "authorization_header_present": requests.iter().any(|request| request.authorization_present),
-        "candle_model_missing_close_utc": fixture.missing_close,
-        "fixture_initial_publication_at_utc": initial.available_at,
-        "fixture_late_available_at_utc": late.available_at,
-        "fixture_late_available_lag_ms": (late.available_at.0 - late.candle_close.0).num_milliseconds(),
-        "fixture_latest_close_utc": fixture.latest_close,
-        "synthetic_first_availability_only": true,
-        "not_actual_upbit_first_seen_or_fillability": true,
-        "before_projection_sha256": ContentHash::of_bytes(&before_bytes),
-        "after_projection_sha256": ContentHash::of_bytes(&after_bytes),
-    });
-    let receipt_bytes = serde_json::to_vec_pretty(&receipt)?;
-    std::fs::write(export_root.join("fixture-receipt.json"), &receipt_bytes)?;
-    let files = [
-        before_path,
-        after_path,
-        export_root.join("fixture-receipt.json"),
-    ];
-    for path in files {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        if !metadata.is_file() || metadata.file_type().is_symlink() {
-            return Err(format!(
-                "paper recovery projection is not a regular file: {}",
-                path.display()
-            )
-            .into());
-        }
-    }
-    Ok(())
-}
-
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -395,11 +268,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
 -> Result<(), Box<dyn std::error::Error>> {
     let root = PaperFeedTestRoot::new()?;
     let fixture = synthetic_paper_wire_fixture(UtcTimestamp::now())?;
-    let feed = SyntheticPaperFeed::new(
-        fixture.initial_rows.clone(),
-        fixture.h1_rows.clone(),
-        fixture.initial_available_at,
-    );
+    let feed = SyntheticPaperFeed::new(fixture.initial_rows.clone(), fixture.h1_rows.clone());
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -556,17 +425,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
             "partial recovery emits no economic candle event beyond the gap",
         )?;
 
-        let late_available_at = fixture.latest_close;
-        feed.publish_late_bar(
-            fixture.late_rows[0].clone(),
-            fixture.missing_close,
-            late_available_at,
-        );
-        test_require_eq(
-            &3_600_000_i64,
-            &(late_available_at.0 - fixture.missing_close.0).num_milliseconds(),
-            "synthetic fixture withholds the bar for exactly one hour",
-        )?;
+        feed.publish_late_bar(fixture.late_rows[0].clone());
 
         let intermediate_request = RequestId::new("paper-feed-gap-second-boundary-resume")?;
         let intermediate_write = PaperSessionWrite::Resume {
@@ -622,16 +481,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
             "same-market later gap emits no prefix CandleProcessed event",
         )?;
 
-        feed.publish_late_bar(
-            fixture.late_rows[1].clone(),
-            fixture.second_missing_close,
-            late_available_at,
-        );
-        test_require_eq(
-            &3_540_000_i64,
-            &(late_available_at.0 - fixture.second_missing_close.0).num_milliseconds(),
-            "second synthetic boundary becomes available after its modeled 59-minute lag",
-        )?;
+        feed.publish_late_bar(fixture.late_rows[1].clone());
 
         database
             .call("install_paper_resume_fault", |store| {
@@ -842,7 +692,7 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
             &recovered_market.last_account_mark_at,
             "catch-up account-mark rows reconcile with the market projection",
         )?;
-        let successful_receipt = recovered_snapshot
+        recovered_snapshot
             .receipt
             .as_ref()
             .ok_or("successful recovery receipt missing")?;
@@ -864,42 +714,6 @@ fn paper_feed_gap_resume_is_explicit_idempotent_nonretroactive_and_restart_safe(
                 && paths.contains("/v1/candles/minutes/60"),
             "synthetic feed used both unauthenticated M1/H1 public candle paths",
         )?;
-        let publications = feed.publications();
-        let late_publication = publications
-            .get(1)
-            .ok_or("first late fixture publication receipt missing")?;
-        test_require_eq(
-            &fixture.missing_close,
-            &late_publication.candle_close,
-            "late fixture publication is bound to the missing candle",
-        )?;
-        test_require_eq(
-            &fixture.latest_close,
-            &late_publication.available_at,
-            "fixture first-availability time remains separate from candle model time",
-        )?;
-        test_require(
-            late_publication.stage == "LATE_BAR_PUBLISHED",
-            "fixture records its late-bar publication stage",
-        )?;
-        let second_late_publication = publications
-            .get(2)
-            .ok_or("second late fixture publication receipt missing")?;
-        test_require_eq(
-            &fixture.second_missing_close,
-            &second_late_publication.candle_close,
-            "second late fixture publication is bound to the later gap",
-        )?;
-        let export_root = std::env::var_os("BACKCRAFT_PAPER_RECOVERY_EXPORT_ROOT")
-            .map(std::path::PathBuf::from);
-        export_paper_recovery_projections_if_requested(
-            export_root.as_deref(),
-            &initial.session,
-            &recovered_view,
-            &fixture,
-            &feed,
-        )?;
-        let _ = successful_receipt;
         Ok((session_id.clone(), retry_request.clone(), recovered_snapshot))
     });
     drop(service);

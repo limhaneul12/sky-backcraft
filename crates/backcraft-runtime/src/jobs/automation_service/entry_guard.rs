@@ -1,13 +1,12 @@
 //! LIVE entry guards: market warning and orderbook liquidity.
 
 use super::admission::PlannedOrder;
-use super::bounded_reason;
 use crate::contracts::{
     AssetQuantity, AutomationIntentId, AutomationOrderKind, AutomationSide, LabError, QuoteAmount,
     UtcTimestamp,
 };
 use crate::jobs::JobService;
-use backcraft_engine::automation::AutomationRuntimeRecord;
+use backcraft_engine::automation::{AutomationPendingOrder, AutomationRuntimeRecord};
 use serde_json::Value;
 
 impl JobService {
@@ -18,24 +17,36 @@ impl JobService {
         plan: &PlannedOrder,
     ) -> Result<bool, LabError> {
         // Never block protective or risk-reducing ASK exits on market warnings.
-        if plan.side != AutomationSide::Bid || !record.view.risk.block_warning_market_entries {
+        if plan.side != AutomationSide::Bid {
             return Ok(true);
         }
-        let reason = match self.resolve_market_catalog_entry(&record.view.market).await {
-            Ok(Some(entry)) if !entry.investment_warning => return Ok(true),
-            Ok(Some(_)) => format!(
-                "MARKET_INVESTMENT_WARNING_ACTIVE: market {} is flagged as investment warning",
-                record.view.market
-            ),
-            Ok(None) => format!(
-                "MARKET_NOT_LISTED_IN_KRW_CATALOG: market {} not found in KRW catalog",
-                record.view.market
-            ),
-            Err(err) => format!("MARKET_CATALOG_UNVERIFIED: {err}"),
+        let Err(reason) = self.check_live_entry_market(record).await else {
+            return Ok(true);
         };
-        self.reject_intent(intent_id, &bounded_reason(&reason), UtcTimestamp::now())
+        self.reject_intent(intent_id, &reason, UtcTimestamp::now())
             .await?;
         Ok(false)
+    }
+
+    async fn check_live_entry_market(
+        &self,
+        record: &AutomationRuntimeRecord,
+    ) -> Result<(), String> {
+        if !record.view.risk.block_warning_market_entries {
+            return Ok(());
+        }
+        match self.resolve_market_catalog_entry(&record.view.market).await {
+            Ok(Some(entry)) if !entry.investment_warning => Ok(()),
+            Ok(Some(_)) => Err(format!(
+                "MARKET_INVESTMENT_WARNING_ACTIVE: market {} is flagged as investment warning",
+                record.view.market
+            )),
+            Ok(None) => Err(format!(
+                "MARKET_NOT_LISTED_IN_KRW_CATALOG: market {} not found in KRW catalog",
+                record.view.market
+            )),
+            Err(err) => Err(format!("MARKET_CATALOG_UNVERIFIED: {err}")),
+        }
     }
 
     /// `held`: the session's base quantity before this order; a guarded
@@ -57,7 +68,7 @@ impl JobService {
             }
             Ok(None) => Ok(true),
             Err(reason) => {
-                self.reject_intent(intent_id, &bounded_reason(&reason), UtcTimestamp::now())
+                self.reject_intent(intent_id, &reason, UtcTimestamp::now())
                     .await?;
                 Ok(false)
             }
@@ -72,7 +83,7 @@ impl JobService {
         intent_id: &AutomationIntentId,
         plan: &PlannedOrder,
     ) {
-        let Ok(target) = orderbook_execution_target_for_plan(plan) else {
+        let Ok(target) = orderbook_execution_target(plan.side, &plan.order) else {
             return;
         };
         let cached = self.peek_realtime_orderbook(&record.view.market);
@@ -89,44 +100,15 @@ impl JobService {
         plan: &PlannedOrder,
         held: AssetQuantity,
     ) -> Result<Option<OrderbookLiquidityTelemetry>, String> {
-        let target = orderbook_execution_target_for_plan(plan).map_err(|err| err.to_string())?;
-        let guard = record.view.risk.orderbook_liquidity_guard();
-        if plan.side == AutomationSide::Bid && guard.is_active() {
-            let resolved = self
-                .resolve_orderbook_snapshot(
-                    &record.view.market,
-                    crate::contracts::MicrostructureSourcePreference::RealtimeOrRest,
-                    guard.effective_max_orderbook_age_seconds(),
-                )
+        let target =
+            orderbook_execution_target(plan.side, &plan.order).map_err(|err| err.to_string())?;
+        if plan.side == AutomationSide::Bid
+            && record.view.risk.orderbook_liquidity_guard().is_active()
+        {
+            return self
+                .check_live_entry_book(record, target, held)
                 .await
-                .map_err(|err| format!("ORDERBOOK_UNAVAILABLE: {err}"))?;
-            let evaluated_at = UtcTimestamp::now();
-            let telemetry = evaluate_live_buy_orderbook_guard(
-                &record.view.market,
-                resolved.as_ref(),
-                target,
-                &guard,
-                evaluated_at,
-            )?;
-            // Sized for exit (owner decision 2026-12-16): the hard stop sells
-            // into the bids with no guard, so the entry is refused when the
-            // whole position after it could not leave within the same bounds.
-            let exit_volume = held
-                .get()
-                .checked_add(telemetry.estimate.filled_base_volume.get())
-                .ok_or_else(|| "EXIT_ESTIMATE_VOLUME_OVERFLOW".to_owned())
-                .and_then(|volume| AssetQuantity::new(volume).map_err(|err| err.to_string()))?;
-            evaluate_live_buy_orderbook_guard(
-                &record.view.market,
-                resolved.as_ref(),
-                crate::contracts::OrderbookExecutionTarget::SellBaseVolume {
-                    volume: exit_volume,
-                },
-                &guard,
-                evaluated_at,
-            )
-            .map_err(|reason| format!("EXIT_ESTIMATE_{reason}"))?;
-            return Ok(Some(telemetry));
+                .map(Some);
         }
 
         // Protective/risk-reducing exits (Ask) and unguarded entries never block on
@@ -138,6 +120,82 @@ impl JobService {
             cached.as_ref(),
             target,
         ))
+    }
+
+    /// The admission guards again, in admission's order, for a reserved LIVE
+    /// entry carried over from an earlier cycle. `Err` is the reason it may no
+    /// longer be sent.
+    pub(super) async fn recheck_reserved_live_entry(
+        &self,
+        order: &AutomationPendingOrder,
+    ) -> Result<(), String> {
+        let target = orderbook_execution_target(order.request.side, &order.request.order)
+            .map_err(|err| err.to_string())?;
+        let record = self
+            .load_runtime_record(&order.session_id, UtcTimestamp::now())
+            .await
+            .map_err(|err| err.to_string())?;
+        self.check_live_entry_market(&record).await?;
+        if !record.view.risk.orderbook_liquidity_guard().is_active() {
+            return Ok(());
+        }
+        let position = self
+            .read_account_position(&order.session_id, order.decision_mark, UtcTimestamp::now())
+            .await
+            .map_err(|err| err.to_string())?;
+        if position.equity_krw.is_none() {
+            return Err(
+                "ACCOUNT_EQUITY_UNKNOWN: non-session account asset lacks a fresh market mark"
+                    .to_owned(),
+            );
+        }
+        self.check_live_entry_book(&record, target, position.actual_qty)
+            .await
+            .map(|_| ())
+    }
+
+    async fn check_live_entry_book(
+        &self,
+        record: &AutomationRuntimeRecord,
+        target: crate::contracts::OrderbookExecutionTarget,
+        held: AssetQuantity,
+    ) -> Result<OrderbookLiquidityTelemetry, String> {
+        let guard = record.view.risk.orderbook_liquidity_guard();
+        let resolved = self
+            .resolve_orderbook_snapshot(
+                &record.view.market,
+                crate::contracts::MicrostructureSourcePreference::RealtimeOrRest,
+                guard.effective_max_orderbook_age_seconds(),
+            )
+            .await
+            .map_err(|err| format!("ORDERBOOK_UNAVAILABLE: {err}"))?;
+        let evaluated_at = UtcTimestamp::now();
+        let telemetry = evaluate_live_buy_orderbook_guard(
+            &record.view.market,
+            resolved.as_ref(),
+            target,
+            &guard,
+            evaluated_at,
+        )?;
+        // Sized for exit (owner decision 2026-12-16): the hard stop sells
+        // into the bids with no guard, so the entry is refused when the
+        // whole position after it could not leave within the same bounds.
+        let exit_volume = held
+            .get()
+            .checked_add(telemetry.estimate.filled_base_volume.get())
+            .ok_or_else(|| "EXIT_ESTIMATE_VOLUME_OVERFLOW".to_owned())
+            .and_then(|volume| AssetQuantity::new(volume).map_err(|err| err.to_string()))?;
+        evaluate_live_buy_orderbook_guard(
+            &record.view.market,
+            resolved.as_ref(),
+            crate::contracts::OrderbookExecutionTarget::SellBaseVolume {
+                volume: exit_volume,
+            },
+            &guard,
+            evaluated_at,
+        )
+        .map_err(|reason| format!("EXIT_ESTIMATE_{reason}"))?;
+        Ok(telemetry)
     }
 }
 
@@ -179,10 +237,11 @@ impl OrderbookLiquidityTelemetry {
     }
 }
 
-fn orderbook_execution_target_for_plan(
-    plan: &PlannedOrder,
+fn orderbook_execution_target(
+    side: AutomationSide,
+    order: &AutomationOrderKind,
 ) -> Result<crate::contracts::OrderbookExecutionTarget, LabError> {
-    match (plan.side, &plan.order) {
+    match (side, order) {
         (AutomationSide::Bid, AutomationOrderKind::MarketBuy { budget }) => {
             Ok(crate::contracts::OrderbookExecutionTarget::BuyQuoteBudget {
                 budget_krw: *budget,

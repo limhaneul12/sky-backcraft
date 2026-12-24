@@ -74,17 +74,6 @@ async fn analysis_rpc_arguments(
     Ok(serde_json::from_str(&result_text(result))?)
 }
 
-fn save_analysis_wire(name: &str, value: &serde_json::Value) -> Result<(), LabError> {
-    if let Some(directory) = std::env::var_os("SKY_BACKCRAFT_DECISION_ANALYSIS_WIRE_DIR") {
-        let directory = std::path::PathBuf::from(directory);
-        std::fs::create_dir_all(&directory)
-            .map_err(|error| LabError::Internal(format!("create test wire directory: {error}")))?;
-        std::fs::write(directory.join(name), serde_json::to_vec_pretty(value)?)
-            .map_err(|error| LabError::Internal(format!("save test wire: {error}")))?;
-    }
-    Ok(())
-}
-
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -169,7 +158,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                         selection: selection.clone(),
                         page: DecisionAnalysisPageRequest {
                             cursor: None,
-                            offset: Some(0),
                             limit: 1,
                         },
                         filter: None,
@@ -189,8 +177,7 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     DecisionAnalysisQuery::Decisions {
                         selection: selection.clone(),
                         page: DecisionAnalysisPageRequest {
-                            cursor: None,
-                            offset: Some(1),
+                            cursor: Some(1),
                             limit: 1,
                         },
                         filter: None,
@@ -280,7 +267,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                         selection: history_selection.clone(),
                         page: DecisionAnalysisPageRequest {
                             cursor: None,
-                            offset: Some(0),
                             limit: 1,
                         },
                         filter: None,
@@ -303,7 +289,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                 assert_eq!(unavailable["comparison"]["unavailable_reason"], "no_previous_decision");
                 assert!(unavailable["comparison"]["compared"].is_null());
                 assert!(unavailable["compared_source_snapshot"].is_null());
-                save_analysis_wire(&format!("{family}-no-previous-compare.json"), &unavailable)?;
 
                 let mut all_markets = population.clone();
                 all_markets.market = None;
@@ -327,7 +312,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                 assert!(all_comparison["selected_source_snapshot"]["selection"]["population"]["market"].is_null());
                 assert!(all_comparison["compared_source_snapshot"]["selection"]["population"]["market"].is_null());
                 assert_eq!(all_comparison["comparison"]["compared"]["row"]["decision_id"], serde_json::to_value(&previous)?);
-                save_analysis_wire(&format!("{family}-all-markets-compare.json"), &all_comparison)?;
                 if family == "automation" {
                     all_markets.period.start = crate::contracts::UtcTimestamp::parse_rfc3339(
                         detail["decision"]["row"]["decision_time"].as_str()
@@ -351,7 +335,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                     .await?;
                     assert!(context_comparison["compared_source_snapshot"]["selection"]["population"]["market"].is_null());
                     assert_eq!(context_comparison["comparison"]["compared"]["row"]["decision_id"], serde_json::to_value(&previous)?);
-                    save_analysis_wire("automation-preperiod-all-markets-compare.json", &context_comparison)?;
                 }
                 let explicit_comparison = analysis_rpc(
                     client.peer(),
@@ -372,7 +355,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                         selection: selection.clone(),
                         page: DecisionAnalysisPageRequest {
                             cursor: None,
-                            offset: Some(0),
                             limit: 10,
                         },
                         filter: Some(DecisionAnalysisDecisionFilter {
@@ -394,16 +376,6 @@ fn saved_decision_analysis_mcp_workflow_preserves_both_source_families()
                 .await?;
                 assert_eq!(reread["source_snapshot"], overview["source_snapshot"]);
                 assert_eq!(reread["totals"], overview["totals"]);
-                for (kind, value) in [
-                    ("overview", &overview),
-                    ("decisions", &page),
-                    ("decision", &detail),
-                    ("compare", &comparison),
-                    ("selected-compare", &explicit_comparison),
-                    ("buy-decisions", &buys),
-                ] {
-                    save_analysis_wire(&format!("{family}-{kind}.json"), value)?;
-                }
             }
             Ok::<(), LabError>(())
         }

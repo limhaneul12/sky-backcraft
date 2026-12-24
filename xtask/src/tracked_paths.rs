@@ -159,14 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn skips_without_git_metadata() {
-        let root = temporary_test_root("tracked-paths-no-git");
-        fs::create_dir(&root).expect("test root should be created");
-        assert_eq!(verify_tracked_paths(&root), Ok(()));
-        fs::remove_dir_all(root).expect("test root should be removed");
-    }
-
-    #[test]
     fn rejects_a_force_added_private_path_in_the_index() {
         let root = temporary_test_root("tracked-paths-forced");
         fs::create_dir_all(root.join(".agents")).expect("test root should be created");

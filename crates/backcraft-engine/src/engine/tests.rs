@@ -4,7 +4,8 @@ use super::execution::{
 };
 use super::run_model;
 use super::test_support::{
-    amount, buy_and_hold_fixture, decimal, observation, price, qty, rules, time, zero_costs,
+    always_long_policy, amount, buy_and_hold_fixture, decimal, ema_vol_rules_policy, mtf_dataset,
+    observation, price, qty, rules, time, zero_costs,
 };
 use backcraft_contracts::policy::{
     BoolExpr, CompareOp, FrozenPolicyRevision, NumericExpr, PolicyDefinition, PolicyIndicator,
@@ -12,12 +13,11 @@ use backcraft_contracts::policy::{
     PolicySignalExpiry, PolicyTarget, RulesProgram,
 };
 use backcraft_contracts::{
-    BasisPoints, CausalExecutionPolicy, ContentHash, CostPolicy, DatasetSnapshot, DynamicCostKind,
-    DynamicCostModel, EvidenceId, EvidenceImport, EvidenceProvenance, EvidencePurpose,
-    EvidenceRevisionId, EvidenceVersion, ExecutionPolicy, HistoricalFeeSchedule, MarkKind,
-    MarketId, ModelAdmission, ModelStatus, OrderStatus, PitPolicy, ReasonCode, ResolvedPlan,
-    RuleProvenance, RuleSnapshotId, RunId, Side, StateParameters, StrategyKind, StrategySpec,
-    TerminalPolicy, UtcRange, UtcTimestamp, Weight, experiment_config_digest,
+    BasisPoints, CandleInterval, CandleObservation, CausalExecutionPolicy, ContentHash, CostPolicy,
+    DatasetSnapshot, DynamicCostKind, DynamicCostModel, ExecutionPolicy, HistoricalFeeSchedule,
+    MarkKind, ModelAdmission, ModelStatus, OrderStatus, ReasonCode, ResolvedPlan, RuleProvenance,
+    RuleSnapshotId, RunId, Side, StrategyKind, TerminalPolicy, UtcRange, UtcTimestamp, Weight,
+    experiment_config_digest,
 };
 use rust_decimal::Decimal;
 
@@ -198,7 +198,7 @@ fn market_sizing_floors_quantity_to_prior_volume_cap_and_blocks_min_notional() {
 #[test]
 fn buy_and_hold_runs_from_cash_at_next_eligible_open_with_bounded_unique_events() {
     let (plan, dataset, admission, run_id, evaluation_start) = buy_and_hold_fixture();
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 100, &|| false)
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 100, &|| false)
         .expect("fixture model executes");
 
     assert_eq!(ledger.status, ModelStatus::Completed);
@@ -285,16 +285,13 @@ fn buy_and_hold_runs_from_cash_at_next_eligible_open_with_bounded_unique_events(
 }
 
 #[test]
-fn s1_warmup_state_enters_from_cash_without_phantom_inventory() {
+fn ema_vol_warmup_state_enters_from_cash_without_phantom_inventory() {
     let (mut plan, mut dataset, mut admission, run_id, evaluation_start) = buy_and_hold_fixture();
-    admission.strategy = StrategyKind::S1;
-    plan.spec.strategies = vec![StrategySpec::S1 {
-        state: StateParameters {
-            ema_length: 2,
-            vol_length: 2,
-            k: 0.0,
-        },
-    }];
+    let policy = ema_vol_rules_policy(2, 2, "ema-vol-warmup");
+    plan.spec.policy_selections = vec![policy.reference.clone()];
+    plan.policy_revisions = vec![policy.clone()];
+    admission.strategy = StrategyKind::Other;
+    admission.policy_ref = Some(policy.reference);
     plan.admissions = vec![admission.clone()];
     dataset.observations = vec![
         observation("warmup-1", "2025-01-01T21:00:00Z", "100", "100"),
@@ -312,8 +309,8 @@ fn s1_warmup_state_enters_from_cash_without_phantom_inventory() {
     dataset.manifest.semantic_digest = digest.clone();
     plan.dataset_digests[0].1 = digest;
 
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 500, &|| false)
-        .expect("S1 fixture executes");
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 500, &|| false)
+        .expect("EMA/vol rules fixture executes");
     assert_eq!(ledger.fills.len(), 1);
     assert_eq!(ledger.fills[0].price.get(), decimal("110"));
     assert_eq!(ledger.fills[0].qty.get(), decimal("9"));
@@ -379,7 +376,6 @@ fn frozen_custom_rule_policy_runs_and_records_exact_trace() {
         definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
     };
     plan.spec.schema_version = "2.0".into();
-    plan.spec.strategies.clear();
     plan.spec.policy_selections = vec![reference.clone()];
     plan.policy_revisions = vec![FrozenPolicyRevision {
         reference: reference.clone(),
@@ -393,7 +389,7 @@ fn frozen_custom_rule_policy_runs_and_records_exact_trace() {
     admission.policy_ref = Some(reference.clone());
     plan.admissions = vec![admission.clone()];
 
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 750, &|| false)
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 750, &|| false)
         .expect("custom policy executes from frozen definition");
     assert_eq!(ledger.fills.len(), 1);
     let signal = ledger.signals.first().expect("custom signal");
@@ -414,7 +410,6 @@ fn causal_execution_ignores_a_gapped_future_suffix() {
     let expected = run_model(
         &plan,
         std::slice::from_ref(&baseline),
-        None,
         &run_id,
         &admission,
         820,
@@ -425,8 +420,9 @@ fn causal_execution_ignores_a_gapped_future_suffix() {
     assert!(saved.actual_weight_at_decision.is_some());
     assert!(
         saved
-            .decision_trace
+            .policy_trace
             .as_ref()
+            .and_then(|trace| trace.condition_trace.as_ref())
             .is_some_and(|trace| trace.iter().any(|condition| condition.evidence.is_some()))
     );
     let mut with_future_gap = baseline;
@@ -443,7 +439,6 @@ fn causal_execution_ignores_a_gapped_future_suffix() {
     let actual = run_model(
         &future_plan,
         &[with_future_gap],
-        None,
         &run_id,
         &admission,
         820,
@@ -457,29 +452,7 @@ fn causal_execution_ignores_a_gapped_future_suffix() {
 }
 
 #[test]
-fn legacy_v1_and_v2_keep_whole_vector_continuity_validation() {
-    let (mut v1_plan, mut v1_dataset, v1_admission, v1_run_id, _) = buy_and_hold_fixture();
-    v1_dataset.observations.push(observation(
-        "legacy-v1-future-gap",
-        "2025-01-02T04:00:00Z",
-        "999999",
-        "1",
-    ));
-    refresh_dataset_identity(&mut v1_dataset, b"legacy-v1-future-gap");
-    v1_plan.dataset_digests[0].1 = v1_dataset.manifest.semantic_digest.clone();
-    assert!(matches!(
-        run_model(
-            &v1_plan,
-            &[v1_dataset],
-            None,
-            &v1_run_id,
-            &v1_admission,
-            830,
-            &|| false,
-        ),
-        Err(backcraft_contracts::LabError::DataGap(_))
-    ));
-
+fn legacy_v2_keeps_whole_vector_continuity_validation() {
     let (mut v2_plan, mut v2_dataset, v2_admission, v2_run_id, _) = causal_s1_fixture();
     v2_plan.spec.schema_version = "2.0".into();
     v2_plan.spec.causal_execution = None;
@@ -495,7 +468,6 @@ fn legacy_v1_and_v2_keep_whole_vector_continuity_validation() {
         run_model(
             &v2_plan,
             &[v2_dataset],
-            None,
             &v2_run_id,
             &v2_admission,
             830,
@@ -515,14 +487,11 @@ fn causal_execution_ignores_history_before_declared_policy_warmup() {
     let mut altered_plan = plan.clone();
     altered_plan.dataset_digests[0].1 = altered_past.manifest.semantic_digest.clone();
 
-    let expected = run_model(&plan, &[baseline], None, &run_id, &admission, 840, &|| {
-        false
-    })
-    .expect("baseline causal fixture executes");
+    let expected = run_model(&plan, &[baseline], &run_id, &admission, 840, &|| false)
+        .expect("baseline causal fixture executes");
     let actual = run_model(
         &altered_plan,
         &[altered_past],
-        None,
         &run_id,
         &admission,
         840,
@@ -545,123 +514,13 @@ fn causal_execution_requires_the_declared_warmup_start_boundary() {
     plan.dataset_digests[0].1 = dataset.manifest.semantic_digest.clone();
 
     assert!(matches!(
-        run_model(&plan, &[dataset], None, &run_id, &admission, 850, &|| false),
+        run_model(&plan, &[dataset], &run_id, &admission, 850, &|| false),
         Err(backcraft_contracts::LabError::InsufficientWarmup(_))
     ));
 }
 
 #[test]
-fn causal_execution_ignores_evidence_available_only_after_the_range() {
-    let (mut plan, dataset, mut admission, run_id, _) = causal_s1_fixture();
-    install_causal_policy(
-        &mut plan,
-        &mut admission,
-        &StrategySpec::S5 {
-            state: StateParameters {
-                ema_length: 2,
-                vol_length: 2,
-                k: 0.0,
-            },
-        },
-        "s5",
-    );
-    let base_version = evidence_version(
-        "evidence-base",
-        "evidence-event",
-        "2025-01-01T23:00:00Z",
-        "1",
-        None,
-    );
-    let base = crate::evidence::build_snapshot(EvidenceImport {
-        public_non_sensitive_ack: true,
-        versions: vec![base_version.clone()],
-    })
-    .expect("base evidence snapshot");
-    let with_future = crate::evidence::build_snapshot(EvidenceImport {
-        public_non_sensitive_ack: true,
-        versions: vec![
-            base_version,
-            evidence_version(
-                "evidence-future",
-                "evidence-event",
-                "2025-01-02T04:00:00Z",
-                "0.1",
-                Some("evidence-base"),
-            ),
-        ],
-    })
-    .expect("future evidence snapshot");
-
-    let mut base_plan = plan.clone();
-    base_plan.evidence_digest = Some(base.digest.clone());
-    base_plan.spec.evidence_snapshot_id = Some(base.id.clone());
-    let mut future_plan = plan;
-    future_plan.evidence_digest = Some(with_future.digest.clone());
-    future_plan.spec.evidence_snapshot_id = Some(with_future.id.clone());
-    let base_ledger = run_model(
-        &base_plan,
-        std::slice::from_ref(&dataset),
-        Some(&base),
-        &run_id,
-        &admission,
-        860,
-        &|| false,
-    )
-    .expect("base evidence executes");
-    let future_ledger = run_model(
-        &future_plan,
-        &[dataset],
-        Some(&with_future),
-        &run_id,
-        &admission,
-        860,
-        &|| false,
-    )
-    .expect("future evidence suffix executes");
-    assert_eq!(base_ledger.signals.len(), future_ledger.signals.len());
-    for (base_signal, future_signal) in base_ledger.signals.iter().zip(&future_ledger.signals) {
-        assert_eq!(
-            base_signal.constrained_target_weight,
-            future_signal.constrained_target_weight
-        );
-        assert_eq!(base_signal.reasons, future_signal.reasons);
-        let eligible_revisions = |signal: &backcraft_contracts::SignalRecord| {
-            signal
-                .evidence_effect
-                .as_ref()
-                .expect("S5 records evidence")
-                .eligible
-                .iter()
-                .map(|item| item.revision_id.clone())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            eligible_revisions(base_signal),
-            eligible_revisions(future_signal)
-        );
-    }
-}
-
-#[test]
 fn causal_schema_is_exact_and_legacy_serialization_stays_omitted() {
-    let (mut v1_plan, v1_dataset, v1_admission, v1_run_id, _) = buy_and_hold_fixture();
-    let v1_bytes = serde_json::to_vec(&v1_plan.spec).expect("v1 spec serializes");
-    assert!(!String::from_utf8_lossy(&v1_bytes).contains("causal_execution"));
-    let v1_digest = experiment_config_digest(&v1_plan.spec, &[]).expect("v1 digest");
-    let v1_replay = run_model(
-        &v1_plan,
-        &[v1_dataset],
-        None,
-        &v1_run_id,
-        &v1_admission,
-        890,
-        &|| false,
-    )
-    .expect("v1 replay executes");
-
-    v1_plan.spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
-    assert!(v1_plan.spec.validate().is_err());
-
     let (mut v2_plan, v2_dataset, v2_admission_exact, v2_run_id, _) = causal_s1_fixture();
     let mut v2_admission = v2_admission_exact.clone();
     v2_plan.spec.schema_version = "2.0".into();
@@ -677,27 +536,17 @@ fn causal_schema_is_exact_and_legacy_serialization_stays_omitted() {
     let v2_replay = run_model(
         &v2_plan,
         &[v2_dataset],
-        None,
         &v2_run_id,
         &v2_admission_exact,
         900,
         &|| false,
     )
     .expect("v2 replay executes");
-    // Both re-pinned for engine v3: the replay carries the engine label. The
-    // v1 ledger is otherwise unchanged; in the v2 one the second decision
-    // already met its target and no longer records a zero-quantity rejection.
-    assert_eq!(
-        ContentHash::of_value(&v1_replay)
-            .expect("v1 replay digest")
-            .to_string(),
-        "3e6ad2dc46242c4b409e04bcf33523b776bd3ac4ec55f3a9bb2f46705d3f54b4"
-    );
     assert_eq!(
         ContentHash::of_value(&v2_replay)
             .expect("v2 replay digest")
             .to_string(),
-        "059643fe7b2e481cc47e77d8fbdd46233be270ad4cfd68be88e79dfe11d9400c"
+        "33be3b6d9f487068efeb3fdc457ee61284c68c765d9ff175d6763b266d86ae53"
     );
 
     v2_plan.spec.schema_version = "3.0".into();
@@ -706,9 +555,6 @@ fn causal_schema_is_exact_and_legacy_serialization_stays_omitted() {
     assert!(v2_plan.spec.validate().is_ok());
     assert!(experiment_config_digest(&v2_plan.spec, &v2_plan.policy_revisions).is_ok());
     assert!(experiment_config_digest(&v2_plan.spec, &[]).is_err());
-    v2_plan.spec.pit_policy = PitPolicy::LatestVersionProxy;
-    assert!(v2_plan.spec.validate().is_err());
-    v2_plan.spec.pit_policy = PitPolicy::StrictPit;
     v2_admission.policy_ref = None;
     assert!(backcraft_contracts::strategy_binding(&v2_plan, &v2_admission).is_err());
 
@@ -716,14 +562,9 @@ fn causal_schema_is_exact_and_legacy_serialization_stays_omitted() {
     unknown["causal_execution"] = serde_json::Value::String("UNKNOWN".into());
     assert!(serde_json::from_value::<backcraft_contracts::ExperimentSpec>(unknown).is_err());
 
-    assert_eq!(v1_digest, ContentHash::of_bytes(&v1_bytes));
-    assert_eq!(
-        v1_digest.to_string(),
-        "f8e9c7b4a02a489414a4ce5dc3970e9473409fb2176fca20d3ba5051aa398ffa"
-    );
     assert_eq!(
         v2_digest.to_string(),
-        "3f202d94fd13b0f53b56eeac411406504a178bbde2300fbfcce26e55218846cd"
+        "ebfca782bbd8e6e5085f0a2f31ca46cdb4c9a103eeddf502511ed2ea243c829e"
     );
 }
 
@@ -733,8 +574,7 @@ fn causal_passive_execution_needs_only_one_pre_range_execution_bar() {
     install_causal_policy(
         &mut plan,
         &mut admission,
-        &StrategySpec::BuyAndHold,
-        "passive-buy-hold",
+        always_long_policy("passive-buy-hold"),
     );
     plan.spec.execution = ExecutionPolicy::PassiveBuy {
         offset_bps: BasisPoints::new(Decimal::ZERO).expect("offset"),
@@ -756,7 +596,7 @@ fn causal_passive_execution_needs_only_one_pre_range_execution_bar() {
     refresh_dataset_identity(&mut dataset, b"causal-passive-one-prior");
     plan.dataset_digests[0].1 = dataset.manifest.semantic_digest.clone();
 
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 880, &|| false)
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 880, &|| false)
         .expect("one pre-range execution bar supports passive prior-two-bar indexing");
     assert_eq!(ledger.fills.len(), 1);
     assert!(matches!(
@@ -768,10 +608,14 @@ fn causal_passive_execution_needs_only_one_pre_range_execution_bar() {
 #[test]
 fn rejected_order_keeps_created_and_rejected_events_with_one_final_projection() {
     let (mut plan, dataset, admission, run_id, _) = buy_and_hold_fixture();
-    plan.spec.market_rules.min_notional = amount("2000");
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 900, &|| false)
+    // Cash 1000 pays the minimum, but the step-floored order (9 units at
+    // ~100) is below it: a recorded rule rejection, not a capital block.
+    plan.spec.market_rules.min_notional = amount("1000");
+    plan.spec.market_rules.quantity_step = qty("3");
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 900, &|| false)
         .expect("rule rejection is a completed economic outcome");
     assert!(ledger.fills.is_empty());
+    assert!(!ledger.orders.is_empty());
     assert_eq!(ledger.order_events.len(), ledger.orders.len() * 2);
     for (projection, events) in ledger
         .orders
@@ -797,23 +641,14 @@ fn replay_graph_and_economics_are_stable_across_run_occurrences() {
     let first = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &first_run,
         &admission,
         1200,
         &|| false,
     )
     .expect("first occurrence executes");
-    let second = run_model(
-        &plan,
-        &[dataset],
-        None,
-        &second_run,
-        &admission,
-        1200,
-        &|| false,
-    )
-    .expect("retry occurrence executes");
+    let second = run_model(&plan, &[dataset], &second_run, &admission, 1200, &|| false)
+        .expect("retry occurrence executes");
 
     assert_ne!(
         first.signals[0].context.run_id,
@@ -835,10 +670,8 @@ fn replay_graph_and_economics_are_stable_across_run_occurrences() {
 fn delayed_fill_at_shared_time_precedes_the_next_decision() {
     let (mut plan, dataset, admission, run_id, _) = buy_and_hold_fixture();
     plan.spec.latency_ms = 3_600_000;
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 1600, &|| {
-        false
-    })
-    .expect("delayed fixture executes");
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 1600, &|| false)
+        .expect("delayed fixture executes");
     let fill = ledger.fills.first().expect("delayed fill exists");
     let same_time_later_signal = ledger
         .signals
@@ -867,10 +700,8 @@ fn arrival_volume_clip_emits_partial_fill_then_cancels_remainder() {
     };
     *participation_cap = Weight::new(decimal("0.5")).expect("fixture cap");
     dataset.observations[0].candle.volume = qty("5");
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 1900, &|| {
-        false
-    })
-    .expect("partial fixture executes");
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 1900, &|| false)
+        .expect("partial fixture executes");
     assert_eq!(ledger.fills[0].qty.get(), decimal("2.5"));
     let history = ledger
         .order_events
@@ -996,10 +827,8 @@ fn passive_partial_accounts_at_bar_end_before_close_mark_and_next_decision() {
     dataset.observations[1].candle.high = price("102");
     dataset.observations[1].candle.low = price("99");
     dataset.observations[1].candle.close = price("101");
-    let ledger = run_model(&plan, &[dataset], None, &run_id, &admission, 2200, &|| {
-        false
-    })
-    .expect("passive fixture executes");
+    let ledger = run_model(&plan, &[dataset], &run_id, &admission, 2200, &|| false)
+        .expect("passive fixture executes");
     let fill = ledger.fills.first().expect("passive fill exists");
     assert_eq!(fill.qty.get(), decimal("5"));
     assert!(matches!(
@@ -1056,14 +885,11 @@ fn causal_s1_fixture() -> (
     UtcTimestamp,
 ) {
     let (mut plan, mut dataset, mut admission, run_id, evaluation_start) = buy_and_hold_fixture();
-    let strategy = StrategySpec::S1 {
-        state: StateParameters {
-            ema_length: 2,
-            vol_length: 2,
-            k: 0.0,
-        },
-    };
-    install_causal_policy(&mut plan, &mut admission, &strategy, "s1");
+    install_causal_policy(
+        &mut plan,
+        &mut admission,
+        ema_vol_rules_policy(2, 2, "causal-s1"),
+    );
     dataset.observations = vec![
         observation("too-old", "2025-01-01T20:00:00Z", "1", "1"),
         observation("warmup-1", "2025-01-01T21:00:00Z", "100", "100"),
@@ -1084,39 +910,14 @@ fn causal_s1_fixture() -> (
 fn install_causal_policy(
     plan: &mut ResolvedPlan,
     admission: &mut ModelAdmission,
-    strategy: &StrategySpec,
-    suffix: &str,
+    policy: FrozenPolicyRevision,
 ) {
-    let definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: format!("causal_{suffix}"),
-        description: "SYNTHETIC_TEST_ONLY".into(),
-        program: PolicyProgram::Builtin {
-            strategy: strategy.clone(),
-        },
-    };
-    let reference = PolicyRevisionRef {
-        policy_id: backcraft_contracts::PolicyId::new(format!("policy-causal-{suffix}"))
-            .expect("policy id"),
-        revision_id: backcraft_contracts::PolicyRevisionId::new(format!(
-            "policy-revision-causal-{suffix}"
-        ))
-        .expect("revision id"),
-        definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
-    };
+    let reference = policy.reference.clone();
     plan.spec.schema_version = "3.0".into();
-    plan.spec.strategies.clear();
     plan.spec.policy_selections = vec![reference.clone()];
     plan.spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
-    plan.policy_revisions = vec![FrozenPolicyRevision {
-        reference: reference.clone(),
-        revision_number: 1,
-        parent_revision_id: None,
-        family: strategy.kind(),
-        origin: PolicyOrigin::Builtin,
-        definition,
-    }];
-    admission.strategy = strategy.kind();
+    plan.policy_revisions = vec![policy];
+    admission.strategy = StrategyKind::Other;
     admission.policy_ref = Some(reference);
     plan.admissions = vec![admission.clone()];
 }
@@ -1124,45 +925,6 @@ fn install_causal_policy(
 fn refresh_dataset_identity(dataset: &mut DatasetSnapshot, seed: &[u8]) {
     dataset.manifest.row_count = dataset.observations.len() as u64;
     dataset.manifest.semantic_digest = ContentHash::of_bytes(seed);
-}
-
-fn evidence_version(
-    revision: &str,
-    event: &str,
-    available_at: &str,
-    multiplier: &str,
-    parent: Option<&str>,
-) -> EvidenceVersion {
-    let body = format!("synthetic body {revision}");
-    let body_hash = ContentHash::of_bytes(body.as_bytes());
-    let available_at = time(available_at);
-    EvidenceVersion {
-        evidence_id: EvidenceId::new(format!("evidence-{event}")).expect("evidence id"),
-        revision_id: EvidenceRevisionId::new(revision).expect("revision id"),
-        event_id: event.into(),
-        purpose: EvidencePurpose::StrategyInput,
-        category: "synthetic-boundary".into(),
-        regime_label: None,
-        markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
-        source_refs: vec!["https://example.invalid/synthetic".into()],
-        body,
-        body_hash: body_hash.clone(),
-        event_time: Some(available_at),
-        published_at: Some(available_at),
-        first_seen_at: Some(available_at),
-        content_updated_at: None,
-        declared_available_at: available_at,
-        registered_at: available_at,
-        valid_until: time("2025-01-03T00:00:00Z"),
-        supersedes_revision_id: parent
-            .map(|id| EvidenceRevisionId::new(id).expect("parent revision id")),
-        provenance: EvidenceProvenance::ForwardCaptured {
-            captured_at: available_at,
-            captured_body_hash: body_hash,
-        },
-        mapping_version: "synthetic-v1".into(),
-        weight_multiplier: Weight::new(decimal(multiplier)).expect("evidence multiplier"),
-    }
 }
 
 fn remove_occurrence_run_ids(value: &mut serde_json::Value) {
@@ -1210,7 +972,6 @@ fn verified_historical_fee_boundary_switches_execution_costs_pit() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         10,
@@ -1246,7 +1007,6 @@ fn verified_historical_fee_boundary_switches_execution_costs_pit() {
     let control = run_model(
         &control_plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         10,
@@ -1267,7 +1027,6 @@ fn suspended_market_rejects_the_order_and_never_fills() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         10,
@@ -1326,7 +1085,6 @@ fn dynamic_volatility_cost_uses_only_the_completed_liquidity_bar() {
     let ledger = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         10,
@@ -1367,7 +1125,6 @@ fn dynamic_volatility_cost_uses_only_the_completed_liquidity_bar() {
     let wide = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         10,
@@ -1459,7 +1216,6 @@ fn continuous_split_carries_pending_exit_and_open_episode_across_boundary() {
         definition_digest: ContentHash::of_value(&definition).expect("definition digest"),
     };
     plan.spec.schema_version = "2.0".into();
-    plan.spec.strategies.clear();
     plan.spec.policy_selections = vec![reference.clone()];
     plan.policy_revisions = vec![FrozenPolicyRevision {
         reference: reference.clone(),
@@ -1477,22 +1233,21 @@ fn continuous_split_carries_pending_exit_and_open_episode_across_boundary() {
     let whole = run_model(
         &plan,
         std::slice::from_ref(&dataset),
-        None,
         &run_id,
         &admission,
         2400,
         &|| false,
     )
     .expect("whole replay executes");
-    let (checkpoint, split) = super::run_model_split_continuous(
+    let (checkpoint, split) = super::run_model_split_with_cache(
         &plan,
         &[dataset],
-        None,
         &run_id,
         &admission,
         2400,
         split_at,
         &|| false,
+        None,
     )
     .expect("split replay resumes after the pending-order boundary");
 
@@ -1531,4 +1286,214 @@ fn continuous_split_carries_pending_exit_and_open_episode_across_boundary() {
         serde_json::to_vec(&whole).expect("whole ledger serializes"),
         "detached split replay preserves exact ledger bytes"
     );
+}
+
+#[test]
+fn continuous_rejects_range_endpoints_and_off_grid_split() {
+    let (plan, dataset, _, run_id, _) = buy_and_hold_fixture();
+    for split in [
+        plan.spec.range.start(),
+        UtcTimestamp(plan.spec.range.start().0 + chrono::Duration::seconds(1)),
+        plan.spec.range.end(),
+    ] {
+        assert!(matches!(
+            super::run_model_split_with_cache(
+                &plan,
+                std::slice::from_ref(&dataset),
+                &run_id,
+                &plan.admissions[0],
+                0,
+                split,
+                &|| false,
+                None,
+            ),
+            Err(backcraft_contracts::LabError::InvalidConfig(_))
+        ));
+    }
+}
+
+fn build_scalp_latency_observations_and_dataset() -> (Vec<CandleObservation>, DatasetSnapshot) {
+    let observations = vec![
+        observation("scalp-warmup", "2025-01-01T23:00:00Z", "1000", "1000"),
+        observation(
+            "scalp-entry-decision",
+            "2025-01-02T00:00:00Z",
+            "1000",
+            "1000",
+        ),
+        observation("scalp-entry-fill", "2025-01-02T01:00:00Z", "1000", "1030"),
+    ];
+    let dataset = mtf_dataset("dataset-scalp-latency", observations.clone());
+    (observations, dataset)
+}
+
+fn build_scalp_latency_plan(dataset: &DatasetSnapshot) -> ResolvedPlan {
+    let definition = PolicyDefinition {
+        schema_version: "1.0".into(),
+        name: "scalp_one_bar_expiry_with_latency".into(),
+        description: "SYNTHETIC_TEST_ONLY".into(),
+        program: PolicyProgram::Rules {
+            program: RulesProgram {
+                condition_roles: Vec::new(),
+                indicators: vec![PolicyIndicator {
+                    id: "close".into(),
+                    indicator: PolicyIndicatorKind::Close,
+                    source_interval: None,
+                    source_market: None,
+                }],
+                states: Vec::new(),
+                rules: vec![
+                    PolicyRule {
+                        id: "tp_exit".into(),
+                        condition: BoolExpr::And {
+                            conditions: vec![
+                                BoolExpr::PositionIs {
+                                    state: backcraft_contracts::PositionState::Long,
+                                },
+                                BoolExpr::Compare {
+                                    comparison: CompareOp::Gte,
+                                    left: NumericExpr::LiquidationNetReturnBps,
+                                    right: NumericExpr::Constant { value: 200.0 },
+                                },
+                            ],
+                        },
+                        target: PolicyTarget::Weight {
+                            value: NumericExpr::Constant { value: 0.0 },
+                        },
+                    },
+                    PolicyRule {
+                        id: "enter_long".into(),
+                        condition: BoolExpr::PositionIs {
+                            state: backcraft_contracts::PositionState::Cash,
+                        },
+                        target: PolicyTarget::Weight {
+                            value: NumericExpr::Constant { value: 0.5 },
+                        },
+                    },
+                ],
+                fallback: PolicyTarget::Hold,
+                signal_expiry: PolicySignalExpiry::DecisionBars { bars: 1 },
+            },
+        },
+    };
+    let reference = PolicyRevisionRef {
+        policy_id: backcraft_contracts::PolicyId::new("policy-scalp-lat").expect("policy id"),
+        revision_id: backcraft_contracts::PolicyRevisionId::new("policy-rev-scalp-lat-1")
+            .expect("rev id"),
+        definition_digest: ContentHash::of_value(&definition).expect("digest"),
+    };
+    let (mut plan, _, mut admission, _, _) = buy_and_hold_fixture();
+    let spec = &mut plan.spec;
+    spec.schema_version = "3.0".into();
+    spec.dataset_ids = vec![dataset.manifest.id.clone()];
+    spec.range = UtcRange::new(time("2025-01-02T00:00:00Z"), time("2025-01-02T05:00:00Z"))
+        .expect("eval range");
+    spec.market_rules.valid_range = spec.range;
+    spec.policy_selections = vec![reference.clone()];
+    spec.causal_execution = Some(CausalExecutionPolicy::DeclaredPolicyWarmup);
+    spec.capital_mode = Some(backcraft_contracts::CapitalMode::IndependentModels);
+    spec.decision_interval = CandleInterval::H1;
+    spec.execution_resolution = CandleInterval::H1;
+    spec.latency_ms = 250;
+    let fee_5bps = BasisPoints::new(decimal("5")).expect("5 bps");
+    let zero_bps = BasisPoints::new(Decimal::ZERO).expect("0 bps");
+    spec.costs = CostPolicy {
+        buy_fee_bps: fee_5bps,
+        sell_fee_bps: fee_5bps,
+        maker_fee_bps: fee_5bps,
+        half_spread_bps: zero_bps,
+        slippage_bps: zero_bps,
+        impact_bps: zero_bps,
+        assumption_label: "scalp latency test".into(),
+        dynamic: None,
+    };
+    plan.dataset_digests = vec![(
+        dataset.manifest.id.clone(),
+        dataset.manifest.semantic_digest.clone(),
+    )];
+    plan.policy_revisions = vec![FrozenPolicyRevision {
+        reference: reference.clone(),
+        revision_number: 1,
+        parent_revision_id: None,
+        family: StrategyKind::Other,
+        origin: PolicyOrigin::User,
+        definition,
+    }];
+    admission.strategy = StrategyKind::Other;
+    admission.policy_ref = Some(reference);
+    plan.admissions = vec![admission];
+    plan
+}
+
+#[test]
+fn position_view_preserves_episode_accounting_and_execution_snapshots_after_fill_drain() {
+    let (obs, dataset) = build_scalp_latency_observations_and_dataset();
+    let plan = build_scalp_latency_plan(&dataset);
+    let adm = &plan.admissions[0];
+    let binding = backcraft_contracts::strategy_binding(&plan, adm).expect("binding");
+    let mut state = super::EngineState::new(
+        RunId::from_seed("run-scalp-drain-test"),
+        adm,
+        binding.clone(),
+        plan.spec.initial_cash,
+        1,
+    )
+    .expect("engine state");
+    let mut eval_runner = crate::policy_engine::PolicyEvaluator::compile(
+        binding,
+        &plan,
+        adm.market.clone(),
+        plan.spec.decision_interval,
+    )
+    .expect("compile evaluator");
+    let cash = crate::strategy::PositionView::cash().expect("cash");
+    eval_runner.observe(&obs[0], cash).expect("warmup");
+    let evaluation = eval_runner
+        .observe(&obs[1], cash)
+        .expect("eval")
+        .expect("ready");
+    let zero_w = Weight::new(Decimal::ZERO).expect("zero");
+    let exp = time("2025-01-02T03:00:00Z");
+    let sig_idx = state
+        .push_signal(&obs[1], &evaluation, zero_w, exp)
+        .expect("push signal");
+    let half_w = Weight::new(decimal("0.5")).expect("w");
+    let eff = time("2025-01-02T01:00:00Z");
+    let mut pending = state
+        .create_pending(
+            sig_idx,
+            half_w,
+            &obs[1],
+            &obs[1],
+            decimal("500"),
+            eff,
+            exp,
+            &plan,
+        )
+        .expect("create pending");
+    assert!(pending.is_some(), "pending order must be created");
+    let cap_w = Weight::new(Decimal::ONE).expect("cap");
+    state
+        .process_pending_at(&mut pending, &obs[2], &obs[1], cap_w, &plan, true)
+        .expect("process pending fill");
+    assert_eq!(state.fills.len(), 1);
+    let close_at = obs[2].candle.close_time_utc;
+    let marked_before = state.account.mark(obs[2].candle.close).expect("mark");
+    let view_before = state
+        .position_view(marked_before, &obs[2], None, &plan, close_at)
+        .expect("view before drain");
+    let drained_fills = std::mem::take(&mut state.fills);
+    assert_eq!(drained_fills.len(), 1);
+    assert!(state.fills.is_empty());
+
+    let marked_after = state.account.mark(obs[2].candle.close).expect("mark");
+    let view_after = state
+        .position_view(marked_after, &obs[2], None, &plan, close_at)
+        .expect("view after drain");
+    assert_eq!(view_before.execution, view_after.execution);
+    assert_eq!(view_before.accounting, view_after.accounting);
+    let exec_snap = view_after.execution.expect("execution snapshot");
+    let acc_snap = view_after.accounting.expect("accounting snapshot");
+    assert_eq!(exec_snap.episode_fill_count, 1);
+    assert!(acc_snap.allocated_entry_fee_krw.get() > Decimal::ZERO);
 }

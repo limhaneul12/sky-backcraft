@@ -16,14 +16,10 @@ The reply's `reference` `{policy_id, revision_id, definition_digest}` goes verba
 | `compile_preview` | `spec` (+ optional `decision_interval`) | compile the compact DSL to a canonical `PolicyDefinition`, required warm-up and static lints; stores nothing |
 | `create` | `request_id`, `definition` | new policy and revision 1 |
 | `revise` | `request_id`, `policy_id`, `expected_parent_revision_id`, `definition` | new revision; `CONFLICT` unless the parent is the current head |
-| `preflight` | `request_id`, `family`, `template`, `mode` (+ optional `research`) | count sweep candidates and size; stores nothing |
+| `preflight` | `request_id`, `rules_template`, `mode` (+ optional `decision_interval`, `research`) | count sweep candidates and size; stores nothing |
 | `sweep` | as `preflight` | one policy per distinct candidate, at most 32; identical parameters reuse the existing policy |
 
-- `definition.schema_version` is `"1.0"`; `program.kind` is `BUILTIN` or `RULES`.
-- `BUILTIN` strategies: `S1`, `S5`, `S1_COVERAGE_CONTROL` (`state:{ema_length, vol_length, k}`);
-  `S2` (`entry_length`, `exit_length`); `S3` (`rsi_length`, `trend_length`, `entry_threshold`,
-  `exit_threshold`, `max_holding_bars`, `signal_expiry_bars`); `S4` (`state`, `target_annual_vol`,
-  `vol_floor`, `rebalance_band` as a decimal string); `BUY_AND_HOLD`.
+- `definition.schema_version` is `"1.0"`; `program.kind` is `RULES`.
 - Never hand-write a `RULES` AST. Send the `definition` that `compile_preview` returned; `create` then
   returns the same `definition_digest`.
 - A user policy's `family` reads back as `OTHER`.
@@ -72,31 +68,54 @@ python3 -c 'import json,sys; d=json.load(open("compiled.json")); json.dump({"act
   | backcraft call policy_write --request -
 ```
 
-A `BUILTIN` definition is written directly, for example
-`{"schema_version":"1.0","name":"S2 breakout 20/10","description":"…","program":{"kind":"BUILTIN","strategy":{"kind":"S2","entry_length":20,"exit_length":10}}}`.
-
 `revise`: read the head with `policy_query` `get`, copy the whole definition, change only what should
 change, and send it with `policy_id` and `expected_parent_revision_id` set to the head revision.
 
-`preflight` / `sweep`: `template` is a builtin strategy (`{"kind":"S2","entry_length":20,"exit_length":10}`);
-`mode` is `{"kind":"grid","axes":{"entry_length":[{"integer":20},{"integer":55}]}}` or
-`{"kind":"tuples","tuples":[{"entry_length":{"integer":20},"exit_length":{"integer":10}}]}`. Sweep values
-are tagged (`{"integer":20}`, `{"float":0.5}`), not bare numbers. `sweep` returns
-`plan.candidates[]`, `plan.duplicates_suppressed` and `revisions[].reference`; that reference list is a
-ready `research_suite` candidate list.
+`preflight` / `sweep`: supply a custom compact `RULES` template (`rules_template` with `${param}` placeholders, plus optional `decision_interval`). `mode` is `{"kind":"grid","axes":{"win":[{"integer":12},{"integer":24}]}}` or `{"kind":"tuples","tuples":[{"win":{"integer":12},"z_min":{"float":1.0}}]}`. Sweep values are tagged (`{"integer":20}`, `{"float":0.5}`), not bare numbers. `sweep` returns `plan.candidates[]`, `plan.duplicates_suppressed` and `revisions[].reference`; that reference list is a ready `research_suite` candidate list.
+
+Custom `RULES` `preflight` example with `${param}` placeholders, `vwap`, and `quote_turnover` z-score:
+
+```json
+{
+  "action": "preflight",
+  "request_id": "pw-rules-sweep-001",
+  "decision_interval": "h1",
+  "rules_template": {
+    "name": "Volume breakout ${win}",
+    "description": "Custom RULES sweep with quote_turnover filter and vwap",
+    "indicators": [
+      {"id": "px", "expr": "close"},
+      {"id": "vwap_n", "expr": "vwap(${win})"},
+      {"id": "turn_z", "expr": "z_score(quote_turnover, ${win})"}
+    ],
+    "rules": [
+      {"id": "exit", "role": "EXIT", "when": "in_position and px < vwap_n", "target": "0"},
+      {"id": "entry", "role": "ENTRY", "when": "is_cash and px > vwap_n and turn_z > ${z_min}", "target": "1"}
+    ],
+    "fallback": "hold"
+  },
+  "mode": {
+    "kind": "grid",
+    "axes": {
+      "win": [{"integer": 12}, {"integer": 24}],
+      "z_min": [{"float": 1.0}, {"float": 1.5}]
+    }
+  }
+}
+```
 
 ## Compact DSL (`compile_preview.spec`)
 
 - `name` and `rules` and `fallback` are required; `description`, `indicators:[{id, expr}]`,
   `states:[{id, initial, scope, next}]`, `signal_expiry` are optional.
-- Indicators: `close`, `open`, `high`, `low`, `volume`, `quote_turnover`;
-  `sma|ema|rsi|sample_vol|annual_vol|z_score|roc|drawdown_from_high(close, N)`; `prior_high(N)`,
-  `prior_low(N)`, `atr(N)`; `bollinger_upper|lower|bandwidth|percent_b(close, N, k)`;
-  `macd_line(close, fast, slow)`, `macd_signal|macd_histogram(close, fast, slow, signal)`. The series
-  argument may be omitted. Keyword arguments `interval=h4` and `market=KRW-BTC` come after the
-  positional ones. Anything else (for example `vwap`) is rejected.
-- Window indicators read close only (`prior_high`/`prior_low` read high/low): `sma(volume, 20)` is
-  rejected. Filter on volume with the raw `volume` indicator and an average kept in a state.
+- Indicators: raw series `close`, `open`, `high`, `low`, `volume`, `quote_turnover`;
+  series-taking window indicators `sma|ema|rsi|sample_vol|annual_vol|z_score|roc|drawdown_from_high(series, N)`
+  and `bollinger_upper|lower|bandwidth|percent_b(series, N, k)` and `macd_line(series, fast, slow)` /
+  `macd_signal|macd_histogram(series, fast, slow, signal)`, where `series` is any of `open`, `high`,
+  `low`, `close`, `volume`, `quote_turnover` (omitted defaults to `close`); OHLCV rolling indicators
+  `prior_high(N)`, `prior_low(N)`, `atr(N)`, and `vwap(N)` (volume-weighted average price over `N`
+  completed bars). Keyword arguments `interval=h4` and `market=KRW-BTC` come after positional ones.
+  Example: `sma(volume, 20)`, `z_score(quote_turnover, 20)`, `vwap(20, interval=h1)`.
 - Expressions: `> >= < <= ==`, `and or not` (or `&& || !`), `+ - * /`, `min`, `max`, `abs`,
   `clamp(x,lo,hi)`, `if(c,a,b)`, `crosses_above(a,b)`, `crosses_below(a,b)`, `position == LONG|CASH`,
   `in_position`, `is_long`, `is_cash`.
@@ -111,8 +130,9 @@ ready `research_suite` candidate list.
 - `states[].scope`: `GLOBAL` (default, whole run) or `EPISODE` (reset when flat and on a new holding).
   Rules read a state's value from the previous bar. States start updating once every indicator is warm.
 - `signal_expiry`: `{"kind":"END_OF_RANGE"}` (default) or `{"kind":"DECISION_BARS","bars":N}`.
-- Limits: 8 KiB and 512 tokens per expression, nesting depth 12; identifiers 1..64 characters starting
-  with a letter or `_`, not a reserved word or operand name.
+- Limits: definition up to 256 KiB; compiled AST up to 512 nodes, depth 20, 48 indicators, 48 rules,
+  24 state slots, 60,000 aggregate window slots; compact expression up to 8 KiB / 512 tokens / nesting
+  depth 12; identifiers 1..64 characters starting with a letter or `_`, not a reserved word or operand name.
 - The fill-event operands (`episode_fill_count`, `last_fill_price`, `seconds_since_last_fill`,
   `move_since_last_fill_bps`) describe the open position and read `0` while flat. They cannot express a
   re-entry cooldown. Count bars in a `GLOBAL` state instead:

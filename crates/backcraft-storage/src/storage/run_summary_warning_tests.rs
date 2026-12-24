@@ -24,8 +24,7 @@ fn published_summary(label: &str, latency_ms: u64) -> RunResultSummary {
             digests: dataset_digests(dataset).expect("fixture dataset digests"),
         };
         let transaction = store.connection.transaction().expect("dataset transaction");
-        insert_dataset_rows(&transaction, dataset, &prepared, None)
-            .expect("persist fixture dataset");
+        insert_dataset_rows(&transaction, dataset, &prepared).expect("persist fixture dataset");
         transaction.commit().expect("commit fixture dataset");
     }
     store

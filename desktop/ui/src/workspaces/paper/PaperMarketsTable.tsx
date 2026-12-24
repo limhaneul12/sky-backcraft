@@ -5,7 +5,7 @@ import { MoneyValue, QtyValue, StatusBadge } from '@/components/ui/Primitives';
 import { DirectionValue } from '@/components/ui/DirectionValue';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 import type { EvidenceRecord } from '@/state/workbench';
-import { baseAsset, formatAgeSecondsKo, toBadgeTone } from './paperModel';
+import { baseAsset, formatAgeSecondsKo, paperMarketWsBadge } from './paperModel';
 
 interface PaperMarketsTableProps {
   entry: PaperSessionOverviewDto;
@@ -59,9 +59,14 @@ export function PaperMarketsTable({ entry, marketViewByMarket, inspectEvidence }
                       {mkt.market}
                     </button>
                     <div className="mt-0.5">
-                      <StatusBadge tone={toBadgeTone(mv?.ws_status_tone ?? 'muted')} mono={false}>
-                        {mv?.ws_status_label_ko ?? '—'}
-                      </StatusBadge>
+                      {(() => {
+                        const wsBadge = paperMarketWsBadge(mv?.ws_status);
+                        return (
+                          <StatusBadge tone={wsBadge.tone} mono={false}>
+                            {wsBadge.label}
+                          </StatusBadge>
+                        );
+                      })()}
                     </div>
                   </td>
                   <td className="px-2 text-right whitespace-nowrap">

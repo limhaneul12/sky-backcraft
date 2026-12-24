@@ -156,9 +156,6 @@ pub struct DecisionAnalysisPageRequest {
     /// The previous answer's `page.next_cursor`, unchanged; absent for the first page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<u32>,
-    /// Deprecated name of `cursor`; send one of them, not both.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub offset: Option<u32>,
     /// Page size; 50 when omitted.
     #[serde(default = "super::default_page_limit")]
     pub limit: u32,
@@ -168,7 +165,6 @@ impl Default for DecisionAnalysisPageRequest {
     fn default() -> Self {
         Self {
             cursor: None,
-            offset: None,
             limit: super::DEFAULT_PAGE_LIMIT,
         }
     }
@@ -176,16 +172,16 @@ impl Default for DecisionAnalysisPageRequest {
 
 impl DecisionAnalysisPageRequest {
     fn validate(self) -> Result<(), LabError> {
-        super::validate_page_limit(self.limit, MAX_DECISION_ANALYSIS_PAGE_SIZE)?;
-        self.start().map(|_| ())
+        super::validate_page_limit(self.limit, MAX_DECISION_ANALYSIS_PAGE_SIZE)
     }
 
-    /// The first row of the page: `cursor`, or its legacy name `offset`, or 0.
-    ///
-    /// # Errors
-    /// Refuses a page request that sends both `cursor` and `offset`.
-    pub fn start(self) -> Result<u32, LabError> {
-        Ok(super::page_cursor(self.cursor, self.offset, "offset")?.unwrap_or(0))
+    /// The first row of the page: `cursor`, or 0.
+    #[must_use]
+    pub const fn start(self) -> u32 {
+        match self.cursor {
+            Some(cursor) => cursor,
+            None => 0,
+        }
     }
 }
 

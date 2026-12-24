@@ -89,12 +89,9 @@ fn ord<'a>(
 fn build_session_and_policy(
     candle_specs: &[CandleSpec<'_>],
 ) -> (AutomationReviewSession, FrozenPolicyRevision) {
-    let (policy_id, family, definition) = builtin_policy_definitions().expect("seeds").remove(0);
-    let policy_ref = PolicyRevisionRef {
-        policy_id,
-        revision_id: PolicyRevisionId::from_seed("episode-review"),
-        definition_digest: ContentHash::of_value(&definition).expect("policy digest"),
-    };
+    let frozen_policy =
+        backcraft_engine::engine::test_support::always_long_policy("episode-review");
+    let policy_ref = frozen_policy.reference.clone();
     let max_hour = candle_specs
         .iter()
         .map(|spec| spec.open_hour + 1)
@@ -104,7 +101,7 @@ fn build_session_and_policy(
         session_id: AutomationSessionId::from_seed("episode-review"),
         mode: AutomationSessionMode::Mock,
         state: AutomationSessionState::Stopped,
-        policy_ref: policy_ref.clone(),
+        policy_ref,
         market: MarketId::parse_upbit("KRW-BTC").expect("market"),
         decision_interval: CandleInterval::H1,
         risk: serde_json::from_value(json!({
@@ -120,14 +117,6 @@ fn build_session_and_policy(
         .expect("risk policy"),
         created_at_utc: ts(0, 0, 0),
         updated_at_utc: ts(max_hour, 5, 0),
-    };
-    let frozen_policy = FrozenPolicyRevision {
-        reference: policy_ref,
-        revision_number: 1,
-        parent_revision_id: None,
-        family,
-        origin: PolicyOrigin::Builtin,
-        definition,
     };
     (session, frozen_policy)
 }

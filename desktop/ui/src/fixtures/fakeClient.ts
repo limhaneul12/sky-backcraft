@@ -1,5 +1,5 @@
 import type { McpDesktopClient } from '@/lib/api';
-import { liveStatus, nextAction } from '@/lib/liveops/liveStatus.fixture';
+import { liveStatus, nextAction } from '@/fixtures/liveStatus';
 import { withSceneData, type FixtureData } from './sceneData';
 import {
   asMarkers, fillsAtCandles, iso, kstDate, kstDayStart, kstMinuteNow, makeCandles, marketCatalog, microstructure, notionalKrw, paperChart, paperOverview, policyDetail,
@@ -87,8 +87,12 @@ function makeBaseClient(scene: FixtureScene, control?: FixtureControl): McpDeskt
   const specs = [...(estop || idle ? [] : [LIVE_RUNNING]), ...LIVE_ENDED];
   const sessions = specs.map(session);
   const roster = specs.map((spec, index) => ({
-    session: sessions[index]!, strategy_name: spec.strategy, sort_rank: spec.state === 'RUNNING' ? 0 : 3,
-    status_view: { mode_label: 'LIVE', combined_label: spec.state, stop_only: false, has_row_warning: false, has_error: false },
+    session: sessions[index]!,
+    strategy_name: spec.strategy,
+    sort_rank: spec.state === 'RUNNING' ? 0 : 3,
+    status_view: { stop_only: false, has_row_warning: false, has_error: false },
+    holding: 'none' as const,
+    hard_stop_runs: spec.state === 'RUNNING' || spec.state === 'PAUSED' ? ('runs' as const) : ('unknown' as const),
   }));
   const trading = {
     exchange_read_mode: 'LIVE_READ',
@@ -180,9 +184,106 @@ function makeBaseClient(scene: FixtureScene, control?: FixtureControl): McpDeskt
       total_active_allocated_krw: '45000', strategy_loss_used_krw: '0', currently_valid_for_new_risk: true,
     },
   };
+  const accountCapitalSummary = {
+    account_identity: 'live:upbit:fixture',
+    mode: 'LIVE' as const,
+    account_cap: {
+      account_identity: 'live:upbit:fixture',
+      mode: 'LIVE' as const,
+      max_account_capital_krw: '200000',
+      max_account_order_notional_krw: '100000',
+      max_account_daily_notional_krw: '300000',
+      max_account_asset_exposure_krw: '150000',
+      max_account_daily_loss_krw: '15000',
+      account_held_funds_krw: '10000',
+      version: 2,
+      updated_at_utc: iso(-120),
+      request_id: 'cap-fixture-v2',
+      operator_note: '데스크톱 초기 상한',
+    },
+    total_active_allocated_krw: '45000',
+    total_active_strategy_held_funds_krw: '0',
+    remaining_allocatable_cap_krw: '145000',
+    account_quote_free_krw: '100002.31',
+    account_quote_exchange_locked_krw: '0',
+    account_local_reserved_quote_krw: '0',
+    account_tradable_free_quote_krw: '100002.31',
+    observed_at_utc: iso(-1),
+  };
+  const pendingApprovalItem = {
+    request_id: 'req-approval-pending-1',
+    approval_id: 'approval-btc-m15-trial-plus',
+    account_identity: 'live:upbit:fixture',
+    created_at_utc: iso(-15),
+    reason: 'CONFLICT: DESKTOP_APPROVAL_REQUIRED: approved_capital_krw (150000) exceeds autonomous LIVE trial limit (100000 KRW)',
+    reason_code: 'DESKTOP_APPROVAL_REQUIRED',
+    require_local_evidence: true,
+    approval: {
+      approval_id: 'approval-btc-m15-trial-plus',
+      account_identity: 'live:upbit:fixture',
+      mode: 'LIVE' as const,
+      policy_ref: { policy_id: 'pol-s3-rsi', revision_id: 'rev-0004', definition_digest: 'a'.repeat(64) },
+      dataset_id: 'ds-krw-btc-m15-fixture',
+      dataset_semantic_digest: 'b'.repeat(64),
+      market: 'KRW-BTC',
+      decision_interval: 'm15' as const,
+      cost_assumptions_digest: 'c'.repeat(64),
+      fee_bps: 5,
+      slippage_bps: 5,
+      approved_capital_krw: '150000',
+      warmup_bars: 50,
+      hard_stop_loss_bps: 200,
+      reentry_cooldown_bars: 3,
+      approved_risk: { ...sessionRisk, hard_stop_loss_bps: 200 },
+      acceptance_criteria_digest: 'd'.repeat(64),
+      criteria_frozen_at_utc: iso(-1440),
+      evaluation_completed_at_utc: iso(-120),
+      in_sample_run_id: 'run-is-fixture-01',
+      out_of_sample_run_id: 'run-oos-fixture-02',
+      research_suite_id: 'suite-wf-fixture-01',
+      paper_session_id: 'paper-m1-btc-a1',
+      valid_from_utc: iso(-60),
+      valid_until_utc: iso(60 * 24 * 7),
+      review_note: '15분봉 모멘텀 돌파 전략입니다. 워크포워드 OOS와 모의투자를 통과해 150,000원 승인을 요청합니다.',
+    },
+    local_evidence: {
+      policy_revision: 'VERIFIED_LOCAL' as const,
+      dataset: 'VERIFIED_LOCAL' as const,
+      in_sample_run: 'VERIFIED_LOCAL' as const,
+      out_of_sample_run: 'VERIFIED_LOCAL' as const,
+      research_suite: 'VERIFIED_LOCAL' as const,
+      paper_session: 'VERIFIED_LOCAL' as const,
+    },
+    max_stop_loss_krw: '3000',
+  };
+  const rejectedAdoptionRequests = {
+    items: [pendingApprovalItem],
+    returned_count: 1,
+    total_count: 1,
+    next_cursor: null,
+  };
   const known: Record<string, unknown> = {
     getBaseUrl: () => 'http://fixture.invalid',
     getToken: () => 'fixture-token',
+    accountCapitalCap: () => accountCapitalSummary,
+    setAccountCapitalCap: (args: { request_id: string; expected_version: number }) => ({
+      receipt: {
+        request_id: args.request_id,
+        action: 'SET_ACCOUNT_CAP',
+        outcome: 'APPLIED',
+        version: args.expected_version + 1,
+        observed_at_utc: new Date().toISOString(),
+      },
+      account_cap: { ...accountCapitalSummary.account_cap, version: args.expected_version + 1 },
+    }),
+    registerAdoptionApproval: (args: { request_id: string }) => ({
+      receipt: {
+        request_id: args.request_id,
+        action: 'REGISTER_APPROVAL',
+        outcome: 'APPLIED',
+        observed_at_utc: new Date().toISOString(),
+      },
+    }),
     automationSessionList: () => ({ items: sessions, returned_count: sessions.length, total_count: sessions.length }),
     tradingControl: () => trading,
     liveOrderControl: () => send,
@@ -215,6 +316,22 @@ function makeBaseClient(scene: FixtureScene, control?: FixtureControl): McpDeskt
         live_status: ended
           ? liveStatus({ state: 'STOPPED', headline_ko: '이 세션은 끝났습니다', cause_ko: '새 주문을 내지 않습니다', session_id: pick.id, market: pick.market })
           : status,
+        position_management: picked
+          ? {
+              status: 'flat',
+              position: 'none',
+              reasons: [],
+              stop_loss: 'none',
+              protective_stop: false,
+              max_feed_age_seconds: 30,
+              last_finalized_age_seconds: 0,
+              last_finalized_candle_at: iso(0),
+              recovery_reason: null,
+              session_state: picked.state,
+              can_resume: true,
+              order_control_available: true,
+            }
+          : null,
         dashboard: null,
         active_session: picked ? { ...picked, risk: sessionRisk, account_risk: accountRisk } : null,
         active_strategy_name: pick?.strategy ?? null,
@@ -232,6 +349,9 @@ function makeBaseClient(scene: FixtureScene, control?: FixtureControl): McpDeskt
         })),
         orders: [],
         fills,
+        live_account_identity: 'live:upbit:fixture',
+        account_capital_summary: accountCapitalSummary,
+        rejected_adoption_requests: rejectedAdoptionRequests,
       };
     },
     // Synthetic: six KST days of a paper book, the newest one stopping at the fixture's "now".

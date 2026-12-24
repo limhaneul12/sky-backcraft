@@ -303,6 +303,12 @@ pub(super) fn run_schemas(args: &[String]) -> Result<(), LabError> {
             ))?,
         ),
         (
+            "automation-rejected-adoption-request-page",
+            schema_json(&schemars::schema_for!(
+                backcraft_cli::contracts::AutomationRejectedAdoptionRequestPage
+            ))?,
+        ),
+        (
             "live-status-projection",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::LiveStatusProjection
@@ -517,12 +523,6 @@ pub(super) fn run_schemas(args: &[String]) -> Result<(), LabError> {
             "model-ledger",
             schema_json(&schemars::schema_for!(
                 backcraft_cli::contracts::ModelLedger
-            ))?,
-        ),
-        (
-            "evidence-import",
-            schema_json(&schemars::schema_for!(
-                backcraft_cli::contracts::EvidenceImport
             ))?,
         ),
         (

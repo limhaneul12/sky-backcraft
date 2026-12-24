@@ -3,8 +3,10 @@
 
 use super::codec::sql_error;
 use super::fs_guard::{ensure_root, reject_symlink};
-use super::raw_object::RawObjectStore;
-use super::{DATABASE_FILE, MAX_DATABASE_BYTES, delete_store, job_inputs, migrations};
+use super::market::raw_object::RawObjectStore;
+use super::{
+    DATABASE_FILE, MAX_DATABASE_BYTES, maintenance::delete_store, migrations, research::job_inputs,
+};
 use backcraft_contracts::LabError;
 use rusqlite::Connection;
 use std::path::Path;
@@ -13,6 +15,8 @@ use std::time::Duration;
 const DATABASE_PAGE_BYTES: i64 = 4_096;
 const WAL_AUTOCHECKPOINT_PAGES: i64 = 1_000;
 const WAL_JOURNAL_LIMIT_BYTES: i64 = 64 * 1024 * 1024;
+/// Bounded 16 MiB SQLite page cache (negative value specifies KiB).
+const SQLITE_PAGE_CACHE_KIB: i64 = -16_384;
 
 pub struct Store {
     #[cfg(not(any(test, feature = "test-support")))]
@@ -25,6 +29,7 @@ pub struct Store {
     pub(super) raw: RawObjectStore,
     pub(super) active_job_input_holds:
         std::collections::HashMap<backcraft_contracts::AttemptId, job_inputs::ActiveJobInputHold>,
+    pub(super) cached_plan_batch_bounds: Option<super::research::run_store::CachedPlanBatchBounds>,
 }
 
 impl Store {
@@ -52,6 +57,7 @@ impl Store {
             connection,
             raw,
             active_job_input_holds: std::collections::HashMap::new(),
+            cached_plan_batch_bounds: None,
         })
     }
 
@@ -99,6 +105,12 @@ fn configure_database_capacity(connection: &Connection) -> Result<(), LabError> 
         .map_err(sql_error)?;
     connection
         .pragma_update(None, "journal_size_limit", WAL_JOURNAL_LIMIT_BYTES)
+        .map_err(sql_error)?;
+    connection
+        .pragma_update(None, "cache_size", SQLITE_PAGE_CACHE_KIB)
+        .map_err(sql_error)?;
+    connection
+        .pragma_update(None, "temp_store", "MEMORY")
         .map_err(sql_error)?;
     let page_count: i64 = connection
         .pragma_query_value(None, "page_count", |row| row.get(0))

@@ -3,16 +3,14 @@
 pub mod counterfactual;
 
 use backcraft_contracts::{
-    CandidateEliminationReason, ContentHash, CostPolicy, DatasetSnapshot, EligibleEvidence,
-    EliminatedCandidate, EvidenceSnapshot, ExperimentSpec, FrozenPolicyRevision,
-    FrozenResearchSuite, LabError, MAX_RUN_EVENTS, MAX_SUITE_CELLS, MAX_SUITE_FOLDS,
-    MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus, ObservationId, PolicyRevisionRef,
-    ResearchAssumptionsProvenance, ResearchDesign, ResearchSuiteRequest, ResolvedPlan, RunId,
-    RunModelComparison, SuiteCase, SuiteCaseId, SuiteCaseStatus, SuiteId, SuitePhase, SuiteRecord,
-    SuiteSummary, UtcRange, Weight, add_bars, plan_suite_shape, strategy_binding,
-    validate_frozen_policy,
+    CandidateEliminationReason, ContentHash, CostPolicy, DatasetSnapshot, EliminatedCandidate,
+    ExperimentSpec, FrozenPolicyRevision, FrozenResearchSuite, LabError, MAX_RUN_EVENTS,
+    MAX_SUITE_CELLS, MAX_SUITE_FOLDS, MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus,
+    ObservationId, PolicyRevisionRef, ResearchAssumptionsProvenance, ResearchDesign,
+    ResearchSuiteRequest, ResolvedPlan, RunId, RunModelComparison, SuiteCase, SuiteCaseId,
+    SuiteCaseStatus, SuiteId, SuitePhase, SuiteRecord, SuiteSummary, UtcRange, add_bars,
+    plan_suite_shape, strategy_binding, validate_frozen_policy,
 };
-use backcraft_engine::evidence::EvidenceEvaluator;
 use rust_decimal::Decimal;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,7 +124,6 @@ struct CausalInputProjection<'a> {
     version: &'static str,
     config: CausalConfigProjection<'a>,
     observations: Vec<CausalObservation<'a>>,
-    evidence: Vec<CausalEvidence>,
 }
 
 #[derive(Serialize)]
@@ -140,19 +137,6 @@ struct CausalConfigProjection<'a> {
 struct CausalObservation<'a> {
     id: &'a ObservationId,
     content_digest: &'a ContentHash,
-}
-
-#[derive(Serialize)]
-struct CausalEvidence {
-    market: String,
-    decision_time: backcraft_contracts::UtcTimestamp,
-    eligible: Vec<CausalEligibleEvidence>,
-}
-
-#[derive(Serialize)]
-struct CausalEligibleEvidence {
-    effect: EligibleEvidence,
-    version_digest: ContentHash,
 }
 
 #[derive(Debug)]
@@ -173,10 +157,9 @@ pub fn expand_geometry(request: &ResearchSuiteRequest) -> Result<ResearchGeometr
     if request.template.schema_version != "3.0"
         || request.template.causal_execution
             != Some(backcraft_contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
-        || request.template.pit_policy != backcraft_contracts::PitPolicy::StrictPit
     {
         return Err(LabError::InvalidConfig(
-            "research suites require v3 declared-policy warmup and STRICT_PIT".into(),
+            "research suites require v3 declared-policy warmup".into(),
         ));
     }
     let scenarios = scenarios(request)?;
@@ -320,38 +303,32 @@ pub fn freeze(
     })
 }
 
-/// Hash only the v3 causal observation windows and PIT-eligible evidence inputs.
+/// Hash only the v3 causal observation windows.
 ///
-/// Appending or changing observations/evidence outside those windows cannot alter this digest.
-/// Legacy v1/v2 plans retain their existing full-plan input digest unchanged.
+/// Appending or changing observations outside those windows cannot alter this digest.
+/// Legacy v2 plans retain their existing full-plan input digest unchanged.
 /// # Errors
-/// Rejects non-v3 plans, missing frozen policies, corrupt evidence or conflicting observations.
+/// Rejects non-v3 plans, missing frozen policies, or conflicting observations.
 pub fn causal_input_digest(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
-    evidence: Option<&EvidenceSnapshot>,
 ) -> Result<ContentHash, LabError> {
     let cache = backcraft_engine::policy_engine::PreparedBarCache::prewarm_for_plan(
         plan,
         datasets,
         &|| false,
     );
-    causal_input_digest_with_cache(plan, datasets, evidence, Some(&cache))
+    causal_input_digest_with_cache(plan, datasets, Some(&cache))
 }
 
-/// Hash only the v3 causal observation windows and PIT-eligible evidence inputs,
+/// Hash only the v3 causal observation windows,
 /// reusing an optional pre-warmed [`backcraft_engine::policy_engine::PreparedBarCache`].
 ///
 /// # Errors
 /// Has the same failure contract as [`causal_input_digest`].
-#[expect(
-    clippy::too_many_lines,
-    reason = "one audit path binds declared windows and PIT evidence into a single causal identity"
-)]
 pub fn causal_input_digest_with_cache(
     plan: &ResolvedPlan,
     datasets: &[DatasetSnapshot],
-    evidence: Option<&EvidenceSnapshot>,
     bar_cache: Option<&backcraft_engine::policy_engine::PreparedBarCache>,
 ) -> Result<ContentHash, LabError> {
     if plan.spec.schema_version != "3.0" && plan.spec.causal_execution.is_none() {
@@ -360,27 +337,21 @@ pub fn causal_input_digest_with_cache(
     if plan.spec.schema_version != "3.0"
         || plan.spec.causal_execution
             != Some(backcraft_contracts::CausalExecutionPolicy::DeclaredPolicyWarmup)
-        || plan.spec.pit_policy != backcraft_contracts::PitPolicy::StrictPit
     {
         return Err(LabError::InvalidConfig(
-            "causal input digest requires a v3 STRICT_PIT plan".into(),
+            "causal input digest requires a v3 declared-policy warmup plan".into(),
         ));
     }
     let mut causal_spec = plan.spec.clone();
     causal_spec.dataset_ids.clear();
-    causal_spec.evidence_snapshot_id = None;
-    let evaluator = EvidenceEvaluator::new(evidence, plan.spec.pit_policy)?;
-    let zero_weight = Weight::new(Decimal::ZERO)?;
     let mut observations = BTreeMap::<ObservationId, ContentHash>::new();
-    let mut evidence_points = BTreeMap::new();
     for admission in &plan.admissions {
         if admission.status != backcraft_contracts::AdmissionStatus::Eligible {
             continue;
         }
-        let market_code = admission.market.code();
         let binding = strategy_binding(plan, admission)?;
         let compiled = backcraft_engine::policy_engine::PolicyEvaluator::compile(
-            binding.clone(),
+            binding,
             plan,
             admission.market.clone(),
             plan.spec.decision_interval,
@@ -395,14 +366,6 @@ pub fn causal_input_digest_with_cache(
             .spec
             .range
             .with_warmup(1, plan.spec.execution_resolution)?;
-        let requires_evidence = binding
-            .policy_ref()
-            .and_then(|reference| {
-                plan.policy_revisions
-                    .iter()
-                    .find(|policy| policy.reference == *reference)
-            })
-            .is_some_and(|policy| policy.definition.requires_evidence());
         let decision_bars = backcraft_engine::policy_engine::prepare_interval_bars_cached(
             datasets,
             &admission.market,
@@ -444,67 +407,19 @@ pub fn causal_input_digest_with_cache(
             )?;
             insert_causal_observations(&mut observations, &source_bars, |_| true)?;
         }
-        if requires_evidence {
-            for observation in decision_bars.iter() {
-                if observation.candle.close_time_utc < plan.spec.range.end() {
-                    evidence_points.insert(
-                        (market_code.clone(), observation.candle.close_time_utc),
-                        admission.market.clone(),
-                    );
-                }
-            }
-        }
     }
     let observations = observations
         .iter()
         .map(|(id, content_digest)| CausalObservation { id, content_digest })
         .collect();
-    let version_digests = evidence
-        .map(|snapshot| {
-            snapshot
-                .versions
-                .iter()
-                .map(|version| Ok((&version.revision_id, ContentHash::of_value(version)?)))
-                .collect::<Result<BTreeMap<_, _>, LabError>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
-    let mut causal_evidence = Vec::with_capacity(evidence_points.len());
-    for ((market_code, decision_time), market) in evidence_points {
-        let effect = evaluator.effect(&market, decision_time, zero_weight, false)?;
-        let eligible = effect
-            .eligible
-            .into_iter()
-            .map(|eligible| {
-                let version_digest = version_digests
-                    .get(&eligible.revision_id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        LabError::InputHashMismatch(
-                            "eligible evidence revision is absent from frozen snapshot".into(),
-                        )
-                    })?;
-                Ok(CausalEligibleEvidence {
-                    version_digest,
-                    effect: eligible,
-                })
-            })
-            .collect::<Result<Vec<_>, LabError>>()?;
-        causal_evidence.push(CausalEvidence {
-            market: market_code,
-            decision_time,
-            eligible,
-        });
-    }
     ContentHash::of_value(&CausalInputProjection {
-        version: "causal-input-v2-mtf-admission",
+        version: "causal-input-v3-rules-only",
         config: CausalConfigProjection {
             spec_without_input_ids: causal_spec,
             policy_revisions: &plan.policy_revisions,
             admissions: &plan.admissions,
         },
         observations,
-        evidence: causal_evidence,
     })
 }
 

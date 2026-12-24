@@ -245,7 +245,6 @@ fn replay_candidate(
     candidate.warm_up_pre_start(
         &pre_start_decision_bars,
         &pre_start_source_bars,
-        None,
         context.session.started_at,
     )?;
     // The session's own readiness test: while it reports a gap a session running this candidate
@@ -299,13 +298,12 @@ fn replay_candidate(
             candidate.catch_up_paused_bars(
                 std::slice::from_ref(bar),
                 &event_source_bars,
-                None,
                 processed_at,
             )?
         } else {
             let mut source_frame =
                 PreparedPaperSourceFrame::new(&candidate.evaluator, &event_source_bars);
-            candidate.step_bar_with_prepared_sources(bar, &mut source_frame, None, processed_at)?
+            candidate.step_bar_with_prepared_sources(bar, &mut source_frame, processed_at)?
         };
         if let Some(reason) = outcome.recovery_required {
             return Err(LabError::DataGap(format!(

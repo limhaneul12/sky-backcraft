@@ -1,0 +1,76 @@
+{
+  "$defs": {
+    "BasisPoints": {
+      "description": "Nonnegative rate in basis points; one basis point is 1/10000.",
+      "type": "string"
+    },
+    "MarketScreenerSortBy": {
+      "description": "Deterministic sort axis for `market_screener_query`.",
+      "enum": [
+        "acc_trade_price24h_desc",
+        "change_rate_desc",
+        "change_rate_asc",
+        "intraday_range_bps_desc",
+        "spread_bps_asc"
+      ],
+      "type": "string"
+    },
+    "QuoteAmount": {
+      "description": "`KRW` quote amount (cash, notional, fees). Non-negative.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Read-only query over all listed Upbit `KRW-*` markets ranked by 24h quote\nturnover, change rate, intraday volatility range, or top-of-book spread.",
+  "examples": [
+    {
+      "limit": 20,
+      "sort_by": "acc_trade_price24h_desc"
+    }
+  ],
+  "properties": {
+    "include_caution": {
+      "default": false,
+      "description": "When `false` (default), excludes markets with an active investment warning\nor any Upbit market caution flag.",
+      "type": "boolean"
+    },
+    "include_orderbook_spread": {
+      "default": false,
+      "description": "When `true`, enriches candidate markets (`limit <= 30`) with live/REST\ntop-of-book spread and best bid/ask prices.",
+      "type": "boolean"
+    },
+    "limit": {
+      "default": 20,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_spread_bps": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BasisPoints"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "min_acc_trade_price_24h_krw": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuoteAmount"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "sort_by": {
+      "$ref": "#/$defs/MarketScreenerSortBy",
+      "default": "acc_trade_price24h_desc"
+    }
+  },
+  "title": "MarketScreenerQuery",
+  "type": "object"
+}

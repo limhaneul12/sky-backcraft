@@ -1,21 +1,16 @@
 import type {
   AutomationSessionState,
+  PaperMarketWsStatusDto,
   PaperOverviewResponse,
   PaperSessionOverviewDto,
   PaperSessionView,
+  PaperWsBannerDto,
 } from '@/lib/contracts';
-import { McpToolError } from '@/lib/api';
 import { formatClock } from '@/lib/decimal';
 import type { BadgeTone } from '@/components/ui/Primitives';
+import type { StatusGlyphKind } from '@/components/ui/StatusGlyph';
 import { labelOfSessionState } from '@/lib/liveops/labels';
 import { attentionReason, sessionGroup, type SessionGroup } from '../now/mode';
-
-export type PaperControl = {
-  action: 'pause' | 'resume' | 'stop';
-  request_id: string;
-  session_id: string;
-  expected_sequence: number;
-};
 
 /** Tier T2: each destructive action names what it will do and to how many before it runs. */
 export type PaperConfirm =
@@ -23,54 +18,6 @@ export type PaperConfirm =
   | { kind: 'prune-stopped' }
   | { kind: 'delete'; entry: PaperSessionOverviewDto }
   | { kind: 'stop-one'; entry: PaperSessionOverviewDto };
-
-/** Accessible name of the roster's overflow menu; focus returns to it once a session is stopped. */
-export const ROSTER_MENU_LABEL = '세션 목록 정리';
-
-/** Pre-commit server error codes where no durable paper receipt was written. */
-const DEFINITIVE_RESUME_REFUSAL_CODES = new Set([
-  'CONFLICT',
-  'INVALID_CONFIG',
-  'DATA_GAP',
-  'BLOCKED_EVIDENCE',
-  'RESOURCE_LIMIT',
-  'STORAGE_PRESSURE',
-  'CONTRACT_PARSE',
-]);
-
-const TRANSIENT_RESUME_PREFLIGHT_CODES = new Set([
-  'NETWORK_UNAVAILABLE',
-  'RATE_LIMITED',
-  'TEMPORARILY_BLOCKED',
-  'CAPACITY_EXCEEDED',
-  'CANCELLED',
-]);
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
-/** The server's `error_code` on a failed paper write, when it named one. */
-export function paperErrorCode(err: unknown): string | null {
-  return err instanceof McpToolError && isRecord(err.payload) && typeof err.payload.error_code === 'string'
-    ? err.payload.error_code
-    : null;
-}
-
-/**
- * The operator message when the server definitively refused a resume (no durable receipt was
- * written, so the request is not ambiguous); null when the outcome is unknown.
- */
-export function resumeRefusalMessage(errorCode: string | null): string | null {
-  if (errorCode === null) return null;
-  if (TRANSIENT_RESUME_PREFLIGHT_CODES.has(errorCode)) {
-    return '누락 시세 확인에 실패해 재개가 적용되지 않았습니다. 최신 세션 상태를 확인한 뒤 다시 시도하십시오.';
-  }
-  if (DEFINITIVE_RESUME_REFUSAL_CODES.has(errorCode)) {
-    return '서버가 재개 요청을 거절했습니다. 최신 세션 상태와 복구 사유를 확인하십시오.';
-  }
-  return null;
-}
 
 export function recoveryHint(session: PaperSessionView): string | null {
   if (session.state !== 'RECOVERY_REQUIRED') return null;
@@ -81,24 +28,6 @@ export function recoveryHint(session: PaperSessionView): string | null {
     return '거래소에서 제공하지 않은 구간이 있습니다. 서버가 해당 구간을 검증하기 전에는 직접 재개할 수 없습니다.';
   }
   return '복구 사유를 확인할 수 없어 직접 재개할 수 없습니다.';
-}
-
-/** An applied resume may still leave the session waiting for more candles. */
-export function resumeState(response: unknown, request: PaperControl): PaperSessionView['state'] | null {
-  if (!isRecord(response)) return null;
-  const { receipt, session } = response;
-  if (!isRecord(receipt) || !isRecord(session) ||
-      receipt.action !== 'resume' || receipt.request_id !== request.request_id ||
-      receipt.session_id !== request.session_id || session.session_id !== request.session_id ||
-      receipt.expected_sequence !== request.expected_sequence ||
-      (receipt.outcome !== 'APPLIED' && receipt.outcome !== 'REPLAYED') ||
-      typeof receipt.sequence !== 'number' || !Number.isSafeInteger(receipt.sequence) ||
-      receipt.sequence <= request.expected_sequence ||
-      typeof session.sequence !== 'number' || !Number.isSafeInteger(session.sequence) ||
-      session.sequence < receipt.sequence) return null;
-  const state = session.state;
-  return state === 'RUNNING' || state === 'RECOVERY_REQUIRED' || state === 'STOPPED' || state === 'PAUSED'
-    ? state : null;
 }
 
 const PAPER_STATE: Record<string, { label: string; tone: BadgeTone }> = {
@@ -147,11 +76,82 @@ export function paperUpdatedAtMs(session: PaperSessionView): number | null {
 /** "KRW-BTC" -> "BTC": the unit of the market's quantities. */
 export const baseAsset = (market: string) => market.split('-')[1] ?? market;
 
-export function toBadgeTone(tone: string): BadgeTone {
-  if (tone === 'ok' || tone === 'warn' || tone === 'err' || tone === 'info') {
-    return tone;
+export function paperWsBannerPresentation(
+  banner: PaperWsBannerDto,
+): { glyph: StatusGlyphKind; tone: BadgeTone; headlineKo: string } {
+  if (banner.is_recovering) {
+    return {
+      glyph: 'stale',
+      tone: 'warn',
+      headlineKo: '연결 단절 감지 → 끊긴 시간 구간 REST 캔들 보충 중',
+    };
   }
-  return 'muted';
+  if (banner.state === 'READY') {
+    return {
+      glyph: 'ok',
+      tone: 'ok',
+      headlineKo: '실시간 Upbit WebSocket 수신 중',
+    };
+  }
+  if (banner.state === 'CONNECTING') {
+    return {
+      glyph: 'off',
+      tone: 'muted',
+      headlineKo: 'Upbit WebSocket 실시간 시세 접속 중…',
+    };
+  }
+  if (banner.state === 'STALE' || banner.state === 'ERROR') {
+    return {
+      glyph: 'error',
+      tone: 'err',
+      headlineKo: '실시간 시세 수신 지연 감지 · 재연결 후 끊긴 구간을 REST 확정봉으로 자동 보충합니다',
+    };
+  }
+  return {
+    glyph: 'off',
+    tone: 'muted',
+    headlineKo:
+      '활성 실시간 구독 대기 중 · AI 에이전트가 모의투자를 시작하면 Upbit WebSocket 시세와 단절 시 REST 자동 보충이 즉시 가동됩니다',
+  };
+}
+
+const PAPER_MARKET_WS_BADGE: Record<PaperMarketWsStatusDto, { label: string; tone: BadgeTone }> = {
+  RECOVERING_REST: { label: 'REST 구간 보충 중', tone: 'warn' },
+  CONFIRMING_REST: { label: 'REST 확정봉 교차검증 중', tone: 'warn' },
+  SESSION_STOPPED: { label: '세션 종료', tone: 'muted' },
+  SESSION_PAUSED: { label: '일시정지', tone: 'warn' },
+  REALTIME_OK: { label: '실시간 WS 정상', tone: 'ok' },
+  FEED_DELAYED: { label: '시세 지연 · 복구 대기', tone: 'warn' },
+  CONNECTING: { label: 'WS 연결 대기', tone: 'muted' },
+};
+
+export function paperMarketWsBadge(
+  status: PaperMarketWsStatusDto | string | null | undefined,
+): { label: string; tone: BadgeTone } {
+  if (status && Object.hasOwn(PAPER_MARKET_WS_BADGE, status)) {
+    return PAPER_MARKET_WS_BADGE[status as PaperMarketWsStatusDto];
+  }
+  return { label: '—', tone: 'muted' };
+}
+
+export function formatKstHm(utcIso: string): string {
+  const ms = Date.parse(utcIso);
+  if (!Number.isFinite(ms)) return '—';
+  const kst = new Date(ms + 9 * 3_600_000);
+  const hh = String(kst.getUTCHours()).padStart(2, '0');
+  const mm = String(kst.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatDurationKo(durationMs: number): string {
+  if (!Number.isFinite(durationMs) || durationMs < 0) return '—';
+  if (durationMs < 1000) return `${Math.round(durationMs)}ms`;
+  if (durationMs < 60_000) {
+    const tenths = Math.floor((durationMs + 50) / 100);
+    return `${Math.floor(tenths / 10)}.${tenths % 10}초`;
+  }
+  const secs = Math.floor((durationMs + 500) / 1000);
+  return `${Math.floor(secs / 60)}분 ${secs % 60}초`;
 }
 
 export function formatAgeSecondsKo(iso: string | null | undefined): string {
@@ -159,10 +159,11 @@ export function formatAgeSecondsKo(iso: string | null | undefined): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return formatClock(iso);
   const diffSec = Math.max(0, (Date.now() - ms) / 1000);
-  if (diffSec < 60) return `${diffSec.toFixed(1)}초 전`;
-  if (diffSec < 3600) {
-    return `${Math.floor(diffSec / 60)}분 ${Math.round(diffSec % 60)}초 전`;
-  }
+  // Round once and branch on what is printed, so 59.96 s is "1분 0초", never "60.0초".
+  const tenths = Math.round(diffSec * 10) / 10;
+  if (tenths < 60) return `${tenths.toFixed(1)}초 전`;
+  const total = Math.round(diffSec);
+  if (total < 3600) return `${Math.floor(total / 60)}분 ${total % 60}초 전`;
   return formatClock(iso);
 }
 
@@ -173,10 +174,8 @@ export function fallbackOverviewFromSessions(items: PaperSessionView[]): PaperOv
     active_count: activeCount,
     stopped_count: items.length - activeCount,
     ws_banner: {
-      tone: 'muted',
-      pulse: false,
-      headline_ko:
-        '활성 실시간 구독 대기 중 · AI 에이전트가 모의투자를 시작하면 Upbit WebSocket 시세와 단절 시 REST 자동 보충이 즉시 가동됩니다',
+      state: 'IDLE',
+      is_recovering: false,
       events_last_60s: 0,
       last_received_at_utc: null,
       recovery_pages_scanned: null,
@@ -187,13 +186,16 @@ export function fallbackOverviewFromSessions(items: PaperSessionView[]): PaperOv
       session,
       strategy_name: session.policy_ref.policy_id,
       rules_summary: '',
-      interval_label_ko: session.decision_interval,
-      state_label_ko: session.state,
-      state_tone: 'muted',
       market_views: session.markets.map((m) => ({
         market: m.market,
-        ws_status_label_ko: m.freshness,
-        ws_status_tone: 'muted',
+        ws_status:
+          session.state === 'STOPPED'
+            ? 'SESSION_STOPPED'
+            : session.state === 'PAUSED'
+              ? 'SESSION_PAUSED'
+              : m.freshness === 'LIVE'
+                ? 'REALTIME_OK'
+                : 'CONNECTING',
         return_ratio: null,
         last_ws_received_at_utc: m.last_source_event_at,
         recovery_progress: null,

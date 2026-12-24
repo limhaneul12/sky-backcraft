@@ -17,12 +17,10 @@ afterEach(() => {
 
 function snapshot(state: string, root = '/old'): DesktopBootstrapDto {
   return {
-    runtime: { state, dataRoot: root, tunnelRunning: false, oauthOwnerCodeAvailable: false },
+    runtime: { state, dataRoot: root },
     desktopBaseUrl: 'http://127.0.0.1:49123',
     desktopToken: 'fixture',
     publicPort: 8130,
-    domain: 'localhost',
-    authMode: 'oauth',
     tradingMcpEnabled: false,
     balancePrivacyMasked: true,
   };

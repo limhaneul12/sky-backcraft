@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { AutomationSessionState, AutomationSessionView } from '@/lib/contracts';
-import { labelOfSessionState } from '@/lib/liveops/labels';
+import { intervalLabel, labelOfSessionState } from '@/lib/liveops/labels';
 import { StatusBadge, type BadgeTone } from '@/components/ui/Primitives';
 import type { StatusGlyphKind } from '@/components/ui/StatusGlyph';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { attentionReason, sessionGroup, type SessionGroup } from '../now/mode';
-import { intervalLabel } from '../liveops/SessionHeader';
 
 /** A session that is no longer going to trade: only STOPPED, the same rule as 홈. */
 export function isEndedSession(session: Pick<AutomationSessionView, 'state'>): boolean {

@@ -10,7 +10,7 @@ use backcraft_contracts::{
     PaperSessionId, PaperSessionView, PaperSessionWrite, PaperShadowReport, PolicyDefinition,
     PolicyIndicator, PolicyIndicatorKind, PolicyProgram, PolicyRevisionRef, PolicyRule,
     PolicySignalExpiry, PolicyTarget, PolicyWrite, PriceKrw, QuoteAmount, RequestId, RulesProgram,
-    StrategyKind, StrategySpec, TickBand, UtcTimestamp, Weight, observation_digest,
+    TickBand, UtcTimestamp, Weight, observation_digest,
 };
 use chrono::Duration;
 use rust_decimal::Decimal;
@@ -107,6 +107,7 @@ fn session_start(
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: MarketId::parse_upbit("KRW-BTC")?,
             initial_cash: QuoteAmount::new(Decimal::from(10_000))?,
@@ -134,17 +135,13 @@ fn session_start(
 }
 
 fn breakout_candidate() -> PolicyDefinition {
-    PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "Shadow breakout candidate".into(),
-        description: "SYNTHETIC_TEST_ONLY S2 breakout needing three pre-start H1 bars".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::S2 {
-                entry_length: 3,
-                exit_length: 2,
-            },
-        },
-    }
+    let mut definition =
+        backcraft_engine::engine::test_support::donchian_rules_policy(3, 2, "shadow-breakout")
+            .definition;
+    definition.name = "Shadow breakout candidate".into();
+    definition.description =
+        "SYNTHETIC_TEST_ONLY Donchian breakout needing three pre-start H1 bars".into();
+    definition
 }
 
 /// H1 decisions (SMA 4: three pre-start bars) gated by an M15 SMA 10 source stream.
@@ -156,7 +153,10 @@ fn multi_interval_candidate() -> PolicyDefinition {
 fn source_sma_candidate(source_interval: CandleInterval, source_window: usize) -> PolicyDefinition {
     let indicator = |id: &str, window, source_interval| PolicyIndicator {
         id: id.into(),
-        indicator: PolicyIndicatorKind::Sma { window },
+        indicator: PolicyIndicatorKind::Sma {
+            window,
+            series: backcraft_contracts::PolicySeries::Close,
+        },
         source_interval,
         source_market: None,
     };
@@ -287,17 +287,13 @@ fn live_pair_steps(
     let root = TempRoot::new(label);
     let mut store = Store::open(&root.0)?;
     let seeded_at = time("2026-09-30T00:00:00Z");
-    store.seed_builtin_policies_once(
-        &backcraft_contracts::builtin_policy_definitions()?,
+    let baseline_ref = crate::storage::test_support::create_always_long_policy_in_store(
+        &mut store,
+        &format!("shadow-warmup-baseline-{label}"),
         seeded_at,
-    )?;
-    let baseline_ref = store
-        .paper_start_options()?
-        .policy_options
-        .into_iter()
-        .find(|option| option.family == StrategyKind::BuyAndHold)
-        .ok_or("built-in BuyAndHold policy is missing")?
-        .reference;
+    )?
+    .snapshot
+    .reference;
     let candidate_ref = store
         .write_policy(
             &PolicyWrite::Create {

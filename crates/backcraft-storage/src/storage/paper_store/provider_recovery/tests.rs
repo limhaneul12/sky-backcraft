@@ -47,17 +47,13 @@ fn start_session_with_execution(
     execution: ExecutionPolicy,
     latency_ms: u64,
 ) -> Result<(PaperSessionId, PolicyRevisionRef), LabError> {
-    store.seed_builtin_policies_once(
-        &backcraft_contracts::builtin_policy_definitions()?,
+    let policy_ref = crate::storage::test_support::create_always_long_policy_in_store(
+        store,
+        &format!("provider-recovery-{request_id}"),
         started_at,
-    )?;
-    let policy_ref = store
-        .paper_start_options()?
-        .policy_options
-        .into_iter()
-        .find(|option| option.reference.policy_id.as_str() == "builtin-buy-and-hold")
-        .expect("builtin buy-and-hold fixture exists")
-        .reference;
+    )?
+    .snapshot
+    .reference;
     let markets = market_codes
         .iter()
         .map(|code| {
@@ -76,6 +72,7 @@ fn start_session_with_execution(
         execution_resolution: CandleInterval::M5,
         latency_ms,
         execution,
+        orderbook_execution: None,
         markets,
     };
     let session_id = store.paper_write(&write, started_at)?.session.session_id;
@@ -450,6 +447,14 @@ fn large_provider_gap_continues_same_session_after_restart_and_rechecks_consumed
         event_json_prefix(&reopened, &session_id)?,
         before_rejected_tick
     );
+    let still_held = reopened
+        .paper_get_session(&session_id, late_fetched)?
+        .session;
+    assert_eq!(still_held.state, PaperSessionState::RecoveryRequired);
+    assert_eq!(
+        still_held.recovery_cause,
+        Some(PaperRecoveryCause::ProviderGap)
+    );
     Ok(())
 }
 
@@ -652,9 +657,6 @@ fn multi_market_recovery_waits_for_all_proofs_and_rolls_back_event_failure_atomi
     Ok(())
 }
 
-// Append this test body to `storage/paper_store/provider_recovery/tests.rs`
-// after `provider-recovery-tests.rs`; it reuses that module's fixture helpers.
-
 fn mtf_recovery_checkpoint(
     store: &TestStore,
     session_id: &PaperSessionId,
@@ -691,7 +693,10 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
                 condition_roles: Vec::new(),
                 indicators: vec![backcraft_contracts::PolicyIndicator {
                     id: "m5_sma".into(),
-                    indicator: backcraft_contracts::PolicyIndicatorKind::Sma { window: 2 },
+                    indicator: backcraft_contracts::PolicyIndicatorKind::Sma {
+                        window: 2,
+                        series: backcraft_contracts::PolicySeries::Close,
+                    },
                     source_interval: Some(source_interval),
                     source_market: None,
                 }],
@@ -719,6 +724,7 @@ fn h1_provider_recovery_clips_to_loaded_m5_sources_then_completes_at_h1_boundary
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,
@@ -1326,10 +1332,11 @@ fn provider_absence_decode_memo_rechecks_cached_raw_file() -> Result<(), Box<dyn
     let (proof_id, raw) =
         provider_readback_test_proof(&mut store, &market, test_time("2025-06-01T00:00:00Z"))?;
     let span = provider_readback_span_for_test(&store, &proof_id)?;
-    let mut memo = super::super::super::public_feed_recovery::ProviderAbsenceDecodeMemo::default();
+    let mut memo =
+        super::super::super::market::public_feed_recovery::ProviderAbsenceDecodeMemo::default();
     for _ in 0..2 {
         let verified =
-            super::super::super::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
+            super::super::super::market::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
                 &store.connection,
                 store.raw_objects(),
                 &market,
@@ -1345,7 +1352,7 @@ fn provider_absence_decode_memo_rechecks_cached_raw_file() -> Result<(), Box<dyn
 
     corrupt_decode_memo_test_raw(&root, &raw)?;
     let error =
-        super::super::super::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
+        super::super::super::market::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
             &store.connection,
             store.raw_objects(),
             &market,
@@ -1368,9 +1375,10 @@ fn provider_absence_decode_memo_validates_third_and_fourth_raw_witnesses()
     let (first_proof_id, _first_raw) =
         provider_readback_test_proof(&mut store, &market, test_time("2025-06-01T00:00:00Z"))?;
     let first_span = provider_readback_span_for_test(&store, &first_proof_id)?;
-    let mut memo = super::super::super::public_feed_recovery::ProviderAbsenceDecodeMemo::default();
+    let mut memo =
+        super::super::super::market::public_feed_recovery::ProviderAbsenceDecodeMemo::default();
     let verified =
-        super::super::super::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
+        super::super::super::market::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
             &store.connection,
             store.raw_objects(),
             &market,
@@ -1400,7 +1408,7 @@ fn provider_absence_decode_memo_validates_third_and_fourth_raw_witnesses()
         second_span.snapshots[1].raw_object_id
     );
     let verified =
-        super::super::super::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
+        super::super::super::market::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
             &store.connection,
             store.raw_objects(),
             &market,
@@ -1415,7 +1423,7 @@ fn provider_absence_decode_memo_validates_third_and_fourth_raw_witnesses()
 
     corrupt_decode_memo_test_raw(&root, &second_first_raw)?;
     let error =
-        super::super::super::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
+        super::super::super::market::public_feed_recovery::load_verified_provider_absence_spans_with_memo(
             &store.connection,
             store.raw_objects(),
             &market,
@@ -1808,6 +1816,7 @@ fn source_market_gap_holds_external_session_until_proof_and_source_catch_up()
                 execution: ExecutionPolicy::NextBarOpen {
                     participation_cap: Weight::new(Decimal::ONE)?,
                 },
+                orderbook_execution: None,
                 markets: vec![PaperMarketStart {
                     market: xrp.clone(),
                     initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,

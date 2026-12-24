@@ -3,8 +3,8 @@
  *
  * Every next-step sentence in the live-ops UI is a `Remedy`: a typed kind plus a description of
  * the condition. The sentence is rendered here from the two, so a reworded description cannot
- * quietly turn into a different step, and a kind that touches the market or the session can be
- * listed and checked in one table (`remedies.test.ts`).
+ * quietly turn into a different step, and every printed sentence is checked against what the
+ * backend does in `remedies.test.ts`.
  *
  * The description states conditions and facts. It never carries an imperative about the market;
  * the step, when there is one, lives in the kind.
@@ -35,26 +35,13 @@ export interface Remedy {
   kind: RemedyKind;
   /** The condition or fact, without an imperative about the market. `null` when there is none. */
   description: string | null;
+  /** `operator:new-session` only: the session is already stopped, so it is not told to stop. */
+  sessionStopped?: boolean;
 }
 
 /** What is true of the emergency latch, stated wherever a block says it is set. */
 export const EMERGENCY_CLEAR_FACT =
   '긴급 정지는 "긴급 정지" 창에서 사유를 적어 해제할 수 있습니다. 해제해도 거래 제어는 일시정지, 실주문 전송은 꺼진 채로 남습니다';
-
-/** Kinds that name a step affecting the session, trading control or the position. */
-export const MARKET_AFFECTING_KINDS: ReadonlySet<RemedyKind> = new Set<RemedyKind>([
-  'operator:resume-session',
-  'operator:resume-trading-control',
-  'operator:acknowledge-flow',
-  'operator:release-position',
-  'operator:server-setting',
-  'operator:new-session',
-  'exchange-manual',
-]);
-
-export function isMarketAffecting(kind: RemedyKind): boolean {
-  return MARKET_AFFECTING_KINDS.has(kind);
-}
 
 /**
  * `LIVE_TRADING_DISABLED` is the shared send gate being off whenever a gate exists
@@ -76,35 +63,17 @@ const KIND_SENTENCE: Record<RemedyKind, string | null> = {
   'operator:release-position':
     '그 세션을 먼저 종료한 뒤, 그 세션의 보유 기록을 해제해야 합니다. 해제는 아무것도 팔지 않고, 되돌릴 수 없습니다',
   'operator:server-setting':
-    '이 값은 서버 시작 설정(--live-order-control)이고 서버를 다시 시작해야 바뀝니다. 패키지 앱은 OAuth 인증이며 시스템 · 저장소의 "Trading MCP 노출"이 켜져 있을 때만 이 설정으로 서버를 시작합니다',
+    '이 값은 서버 시작 설정(--live-order-control)이고 서버를 다시 시작해야 바뀝니다. 패키지 앱은 Upbit API 키가 연결되어 있을 때 이 설정으로 서버를 시작합니다',
   'operator:new-session':
     '중지하십시오. 이 세션이 산 코인이 남아 있으면 먼저 업비트에서 팔거나 데스크톱에서 포지션 기록을 해제한 뒤 새 세션을 시작하십시오. 새 세션은 기존 포지션을 이어받지 않습니다. 시작은 그 계좌·마켓에 실행 중·일시정지·대조 필요 세션이 없고, 코인을 보유한 종료된 세션도 없을 때만 받아들여집니다',
   'exchange-manual': '보유 포지션은 업비트에서 직접 확인하고 처리해야 합니다',
 };
 
-/**
- * The step alone, in one short phrase, for a headline that already sits above the full text
- * (the held-position line). It is a function of the kind only, so it cannot drift from it.
- */
-const KIND_SHORT: Record<RemedyKind, string | null> = {
-  none: null,
-  refresh: '새로 불러와야 합니다',
-  'wait-server': '서버가 조건을 확인하면 풀립니다',
-  'operator:resume-session': '세션을 직접 재개해야 합니다',
-  'operator:resume-trading-control': '"거래 제어" 블록에서 거래 제어를 시작하거나 재개해야 합니다',
-  'operator:acknowledge-flow': '원화와 코인의 외부 변동은 인정할 수 있습니다',
-  'operator:release-position': '세션을 종료한 뒤 그 세션의 보유 기록을 해제해야 합니다',
-  'operator:server-setting': '서버 시작 설정이 바뀌어야 합니다',
-  'operator:new-session': '재개할 수 없어 중지한 뒤 새 세션이 필요합니다',
-  'exchange-manual': '보유 포지션은 업비트에서 직접 처리해야 합니다',
-};
-
-export function renderRemedyShort(remedy: Remedy): string | null {
-  return KIND_SHORT[remedy.kind];
-}
-
 export function renderRemedy(remedy: Remedy): string | null {
-  const parts = [remedy.description, KIND_SENTENCE[remedy.kind]].filter(
+  const sentence = remedy.sessionStopped
+    ? KIND_SENTENCE[remedy.kind]?.replace('중지하십시오.', '이 세션은 이미 종료되어 재개할 수 없습니다.')
+    : KIND_SENTENCE[remedy.kind];
+  const parts = [remedy.description, sentence].filter(
     (part): part is string => typeof part === 'string' && part !== '',
   );
   return parts.length > 0 ? parts.join('. ') : null;

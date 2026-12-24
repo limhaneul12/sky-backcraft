@@ -43,7 +43,7 @@ Source paths below are relative to `crates/lab/src/` unless otherwise stated.
 | Input values, units and source | ALREADY_SUPPORTED with limits | `IndicatorSnapshot.policy_values` + original AST declare inputs; exact economic values remain Decimal strings, indicator/state values remain finite f64. `SignalRecord.source_bar_ids` records the decision bar, not a closure of all MTF indicator inputs. |
 | Independent snapshot-rule / source-indicator audit | IMPLEMENTATION_GAP, deferred by requested scope | No independent generic evaluator is added. Return raw AST/saved facts; interpretation must label these lanes NOT_PROVIDED/INSUFFICIENT_EVIDENCE. Recalling the operational evaluator would not prove independence. |
 | Saved accounting/event/reference checks | ALREADY_SUPPORTED | `paper/verification.rs::verify_paper_session`; pure `paper_session_query.request` → `paper_readback_request` exposes current scoped PASS/FAIL/NOT_AVAILABLE and lifecycle without polling/reconciliation. Match session sequence to review cutoff before associating it. It is not strategy/source-indicator/provider-time/benchmark/profitability certification. |
-| MOCK/LIVE automation review | ALREADY_SUPPORTED | `automation_session_query` decisions/detail/performance/export_manifest/export_read, `storage/automation_review.rs`, `reporting/automation_review/`. Private read authorization remains. Use saved evaluation, original MOCK/LIVE and explicit KRW fields. Offset decision pages are individual read snapshots; digest-pinned export is required for consistent whole-session review. |
+| MOCK/LIVE automation review | ALREADY_SUPPORTED | `automation_session_query` decisions/detail/performance/export_manifest/export_read, `storage/live/automation_review.rs`, `reporting/automation_review/`. Private read authorization remains. Use saved evaluation, original MOCK/LIVE and explicit KRW fields. Offset decision pages are individual read snapshots; digest-pinned export is required for consistent whole-session review. |
 | BACKTEST / shared capital / regime | ALREADY_SUPPORTED | `result_query` summary + model-scoped ledger; portfolio contributions and regime summary; `research_suite` comparisons. Bind the exact `run_id/model_id/policy_ref`, not the first implicit model. Export preserves frozen plan/datasets; `verify_run` and same-engine replay have different proof scopes. |
 | Candidate research vs rejected-event counterfactual | ALREADY_SUPPORTED research; event attribution UNVERIFIED | Existing predeclared suite variants compare frozen policies/costs/folds. No event-linked missed-trade result was found. Existing runtime suite availability was not queried. No new suite, collection or comparison session is started. |
 | Strategy contract mismatch / risk limits | ALREADY_SUPPORTED facts; approved requirement comparison NOT_PROVIDED | Read frozen program/execution/risk settings and existing admission/preflight. Target weight is a requested target, not automatically a continuously enforced cap. Paper models have independent capital; portfolio backtests have a shared pool. No natural-language approval contract is generated. |
@@ -62,7 +62,7 @@ because the original paper query had processing side effects and no cutoff.
 The existing tool `paper_session_query` adds only the `review_events` action:
 
 ```json
-{"action":"review_events","session_id":"paper-session-example","after_sequence":null,"as_of_sequence":null,"limit":50}
+{"action":"review_events","session_id":"paper-session-example","cursor":null,"as_of_sequence":null,"limit":50}
 ```
 
 The response is `PaperSessionReviewPage`, schema `1.0`:
@@ -74,15 +74,15 @@ The response is `PaperSessionReviewPage`, schema `1.0`:
   backtests retain their existing contracts and units.
 - `as_of_sequence`: inclusive event-prefix cutoff, pinned on the first request.
   This is a sequence boundary, not a provider timestamp or a global DB snapshot.
-- `after_sequence`: exclusive lower boundary (zero initially).
+- `cursor`: opaque continuation cursor returned in `page.next_cursor` (`null` initially).
 - `page`: unchanged `PaperSessionEventPage`. `total_count` counts the complete
   prefix `[1, as_of_sequence]`, independent of the lower cursor; `returned_count`
-  counts this page; `next_cursor.sequence` is the last returned item if more exist.
+  counts this page; `next_cursor` is the continuation token if more exist.
 
-Echo both the last cursor and the same cutoff on continuation:
+Echo the returned `next_cursor` (and optional matching cutoff) on continuation:
 
 ```json
-{"action":"review_events","session_id":"paper-session-example","after_sequence":50,"as_of_sequence":120,"limit":50}
+{"action":"review_events","session_id":"paper-session-example","cursor":{"sequence":50,"as_of_sequence":120},"as_of_sequence":120,"limit":50}
 ```
 
 Stop at `next_cursor: null`. This means no more rows in the **requested suffix**;

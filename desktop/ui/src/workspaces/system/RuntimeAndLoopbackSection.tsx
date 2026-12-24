@@ -1,8 +1,7 @@
 import { memo, useEffect, useState } from 'react';
-import { Copy, Globe, Play, Radio, RotateCw, Server, Square } from 'lucide-react';
+import { Copy, Play, Radio, RotateCw, Server, Square, Terminal } from 'lucide-react';
 import {
   controlRuntime,
-  copyOAuthOwnerCode,
   isTauriEnvironment,
   readRuntimeLogs,
   updateRuntimeConfig,
@@ -16,6 +15,9 @@ interface RuntimeAndLoopbackSectionProps {
   setHostBusy: (busy: boolean) => void;
   onError: (message: string | null) => void;
 }
+
+const STDIO_READ_CMD = 'backcraft mcp-stdio --role read';
+const STDIO_CONTROL_CMD = 'backcraft mcp-stdio --role control';
 
 export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection({
   hostBusy,
@@ -39,24 +41,18 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   const [standaloneToken, setStandaloneToken] = useState('');
 
   // Tauri runtime config state
-  const savedDomain = bootstrap?.domain ?? 'skybackcraft.store';
   const savedPort = bootstrap?.publicPort ?? 8130;
-  const savedAuth = bootstrap?.authMode ?? 'oauth';
   const savedTrading = bootstrap?.tradingMcpEnabled ?? false;
-  const [domain, setDomain] = useState(savedDomain);
   const [publicPort, setPublicPort] = useState(savedPort);
-  const [authMode, setAuthMode] = useState(savedAuth);
   const [tradingMcpEnabled, setTradingMcpEnabled] = useState(savedTrading);
   const [logsText, setLogsText] = useState('');
   const [logPath, setLogPath] = useState('');
 
-  // A Keychain or data-root status refresh must not discard edits to the network settings.
+  // A Keychain or data-root status refresh must not discard edits to the loopback settings.
   useEffect(() => {
-    setDomain(savedDomain);
     setPublicPort(savedPort);
-    setAuthMode(savedAuth);
     setTradingMcpEnabled(savedTrading);
-  }, [savedDomain, savedPort, savedAuth, savedTrading]);
+  }, [savedPort, savedTrading]);
 
   const handleHostControl = async (action: 'start' | 'stop' | 'restart') => {
     setHostBusy(true);
@@ -77,14 +73,12 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
     onError(null);
     try {
       await updateRuntimeConfig({
-        domain: domain.trim(),
         publicPort: Number(publicPort),
-        authMode,
         tradingMcpEnabled,
         balancePrivacyMasked: true,
       });
       await refreshBootstrap();
-      pushToast('런타임 구성을 저장했습니다. 네트워크/인증 변경 시 자동 재시작됩니다.', 'ok');
+      pushToast('런타임 구성을 저장했습니다. 포트나 MCP 설정 변경 시 자동 재시작됩니다.', 'ok');
     } catch (err) {
       onError(err instanceof Error ? err.message : '런타임 구성 저장 실패');
     } finally {
@@ -92,15 +86,12 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
     }
   };
 
-  const handleCopyOwnerCode = async () => {
+  const handleCopyCommand = async (command: string, label: string) => {
     try {
-      const res = await copyOAuthOwnerCode();
-      pushToast(
-        res.copied ? 'OAuth 오너 승인 코드를 클립보드에 복사했습니다.' : '복사할 코드가 없습니다.',
-        res.copied ? 'ok' : 'warn',
-      );
-    } catch (err) {
-      onError(err instanceof Error ? err.message : 'OAuth 코드 복사 실패');
+      await navigator.clipboard.writeText(command);
+      pushToast(`${label} 명령을 복사했습니다.`, 'ok');
+    } catch {
+      pushToast('클립보드에 복사하지 못했습니다.', 'warn');
     }
   };
 
@@ -118,13 +109,12 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
     }
   };
 
-  const tunnelStatus: { tone: 'ok' | 'muted'; label: string } = !inTauri
+  const tradingActive = Boolean(savedTrading && runtimeStatus?.upbitCredentialsConfigured);
+  const mcpStatus: { tone: 'ok' | 'muted'; label: string } = !inTauri
     ? { tone: 'muted', label: '루프백 진단 모드' }
-    : runtimeStatus?.externalTunnelDetected
-      ? { tone: 'ok', label: '터널 연결됨 (외부 데몬)' }
-      : runtimeStatus?.tunnelRunning
-        ? { tone: 'ok', label: '터널 실행 중' }
-        : { tone: 'muted', label: '터널 미감지' };
+    : tradingActive
+      ? { tone: 'ok', label: '로컬 거래 MCP 활성 (.mcp-endpoint.json)' }
+      : { tone: 'muted', label: '기본 루프백 (실시간 피드 상태 전용)' };
 
   const desktopPort =
     typeof runtimeStatus?.desktopPort === 'number' && runtimeStatus.desktopPort > 0
@@ -137,13 +127,13 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   return (
     <section
       id="sys-host"
-      aria-label="로컬 서버 · 터널"
+      aria-label="로컬 서버 · 에이전트 MCP"
       className="scroll-mt-2 bg-[var(--card)] border border-[var(--border)] rounded p-4 space-y-3"
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 font-semibold text-section">
           <Server className="w-4 h-4 text-[var(--primary)]" />
-          <span>로컬 서버 · 터널</span>
+          <span>로컬 서버 · 에이전트 MCP</span>
         </div>
         <span>
           <StatusBadge
@@ -161,19 +151,16 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
       >
         <div className="pb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[var(--muted-foreground)] font-medium">
-            <Globe className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
-            <span>Cloudflare 터널</span>
+            <Terminal className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+            <span>로컬 MCP 엔드포인트</span>
           </div>
           <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-            <StatusBadge tone={tunnelStatus.tone} mono={false}>
-              {tunnelStatus.label}
+            <StatusBadge tone={mcpStatus.tone} mono={false}>
+              {mcpStatus.label}
             </StatusBadge>
-            {inTauri && runtimeStatus?.publicUrl ? (
-              <span
-                className="num text-caption text-[var(--muted-foreground)] truncate max-w-[240px]"
-                title={runtimeStatus.publicUrl}
-              >
-                {runtimeStatus.publicUrl}
+            {inTauri ? (
+              <span className="num text-caption text-[var(--muted-foreground)]">
+                http://127.0.0.1:{savedPort}/mcp
               </span>
             ) : null}
           </div>
@@ -238,18 +225,9 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <div>
-              <label className="block text-[var(--muted-foreground)] mb-1">공개 도메인</label>
-              <input
-                type="text"
-                value={domain}
-                onChange={(e) => setDomain(e.target.value)}
-                className="control-field w-full h-8 px-2 num"
-              />
-            </div>
-            <div>
-              <label className="block text-[var(--muted-foreground)] mb-1">공개 리스너 포트</label>
+              <label className="block text-[var(--muted-foreground)] mb-1">루프백 MCP 포트</label>
               <input
                 type="number"
                 min={1}
@@ -259,17 +237,6 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
                 className="control-field w-full h-8 px-2 num"
               />
             </div>
-            <div>
-              <label className="block text-[var(--muted-foreground)] mb-1">인증 모드</label>
-              <select
-                value={authMode}
-                onChange={(e) => setAuthMode(e.target.value)}
-                className="control-field w-full h-8 px-2 num"
-              >
-                <option value="oauth">OAuth 2.1 + S256 PKCE</option>
-                <option value="none">Local None (루프백 전용)</option>
-              </select>
-            </div>
             <div className="flex items-end pb-1">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input
@@ -278,9 +245,31 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
                   onChange={(e) => setTradingMcpEnabled(e.target.checked)}
                   className="accent-[var(--primary)]"
                 />
-                <span>Trading MCP 노출 (스위치는 항상 OFF 기동)</span>
+                <span>실계좌 로컬 MCP 활성화 (실주문 전송은 데스크톱 전용 ON)</span>
               </label>
             </div>
+          </div>
+
+          <div className="p-2.5 rounded bg-[var(--background)] border border-[var(--border)] space-y-1.5 text-caption">
+            <div className="text-[var(--muted-foreground)]">
+              로컬 MCP 클라이언트 연결 (Codex · Gemini · Claude 등 · 토큰은 <code className="num">.mcp-endpoint.json</code>에서 자동 로드):
+            </div>
+            {[
+              { label: '읽기 전용 역할', cmd: STDIO_READ_CMD },
+              { label: '전략 제어 역할', cmd: STDIO_CONTROL_CMD },
+            ].map(({ label, cmd }) => (
+              <div key={cmd} className="flex items-center justify-between gap-2">
+                <code className="num text-caption text-[var(--foreground)] truncate">{cmd}</code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCommand(cmd, label)}
+                  title={`${label} 명령 복사`}
+                  className="h-6 px-2 shrink-0 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] inline-flex items-center gap-1"
+                >
+                  <Copy className="w-3 h-3" /> {label}
+                </button>
+              </div>
+            ))}
           </div>
 
           <div className="flex flex-wrap gap-1.5 pt-1">
@@ -315,13 +304,6 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
               className="h-7 px-2.5 rounded badge-err inline-flex items-center gap-1"
             >
               <Square className="w-3 h-3" /> 중지
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyOwnerCode()}
-              className="h-7 px-2.5 rounded border border-[var(--border)] bg-[var(--background)] inline-flex items-center gap-1"
-            >
-              <Copy className="w-3 h-3" /> OAuth 코드 복사
             </button>
             <button
               type="button"

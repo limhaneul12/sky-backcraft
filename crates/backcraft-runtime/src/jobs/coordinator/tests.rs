@@ -1,10 +1,9 @@
 use super::*;
 use crate::contracts::{
     AssetQuantity, BasisPoints, CandleInterval, CausalExecutionPolicy, CollectRequest, CostPolicy,
-    CostSweep, DatasetId, EvidenceUnavailablePolicy, ExecutionPolicy, MarketId, MarketRuleSnapshot,
-    PitPolicy, PriceKrw, QuoteAmount, ReportClock, ResearchDesign, ResearchSuiteAction,
-    ResearchSuiteRequest, RuleProvenance, RuleSnapshotId, SuiteSummary, TerminalPolicy, TickBand,
-    UtcRange, Weight,
+    CostSweep, DatasetId, ExecutionPolicy, MarketId, MarketRuleSnapshot, PriceKrw, QuoteAmount,
+    ReportClock, ResearchDesign, ResearchSuiteAction, ResearchSuiteRequest, RuleProvenance,
+    RuleSnapshotId, SuiteSummary, TerminalPolicy, TickBand, UtcRange, Weight,
 };
 use crate::jobs::JobRuntime;
 use axum::extract::State;
@@ -145,7 +144,7 @@ fn late_private_bootstrap_invalidation_leaves_terminal_generations_closed() -> R
         Some(crate::contracts::RealtimeFeedFailureCode::Authentication)
     );
     assert_eq!(invalidate_private_generation(&readiness, failed)?, None);
-    assert!(readiness.snapshot().authentication_failed());
+    assert!(readiness.snapshot().authentication_failure_code().is_some());
     assert_eq!(readiness.generation(), failed);
 
     let restarted = readiness.prepare_manual_restart().unwrap();
@@ -162,7 +161,7 @@ fn late_private_bootstrap_invalidation_leaves_terminal_generations_closed() -> R
 }
 
 #[tokio::test]
-async fn synthetic_job_runtime_does_not_open_the_production_public_feed() -> Result<(), LabError> {
+async fn synthetic_job_runtime_refuses_private_realtime_restart() -> Result<(), LabError> {
     use crate::contracts::RealtimeConnectionState;
 
     let root = TempRoot::new("synthetic-no-production-ws");
@@ -175,11 +174,6 @@ async fn synthetic_job_runtime_does_not_open_the_production_public_feed() -> Res
     )
     .await?;
     let service = runtime.service();
-    assert!(service.inner.public_market_feed.is_none());
-    assert_eq!(
-        service.realtime_status().market.state,
-        RealtimeConnectionState::Unavailable
-    );
     assert!(matches!(
         service.restart_private_realtime().await,
         Err(LabError::BlockedEvidence(_))
@@ -375,12 +369,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
         database.clone(),
         UpbitClient::synthetic_local(&format!("http://{rest_address}"))?,
         backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
-        std::sync::Arc::new(
-            backcraft_upbit::upbit::risk::RiskGuard::new(
-                backcraft_upbit::upbit::risk::RiskConfig::default(),
-            )
-            .1,
-        ),
+        std::sync::Arc::new(backcraft_upbit::upbit::risk::RiskGuard::new().1),
         root.0.clone(),
         Some("shared-feed-test".into()),
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,
@@ -438,6 +427,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,
@@ -494,6 +484,9 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
             max_estimated_slippage_bps: None,
             max_orderbook_age_seconds: None,
             block_warning_market_entries: false,
+            trailing_stop_bps: None,
+            breakeven_trigger_bps: None,
+            breakeven_offset_bps: None,
         },
         active_from: None,
         active_until: None,
@@ -663,7 +656,6 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
                     .paper_session_query(PaperSessionQuery::Events {
                         cursor: None,
                         session_id: paper_session_id.clone(),
-                        after_sequence: None,
                         limit: 100,
                     })
                     .await?,
@@ -673,7 +665,6 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
                     .automation_session_query(AutomationSessionQuery::Ledger {
                         cursor: None,
                         session_id: automation_session_id.clone(),
-                        after_sequence: None,
                         limit: 100,
                     })
                     .await?,
@@ -813,6 +804,7 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: Weight::new(Decimal::ONE)?,
         },
+        orderbook_execution: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(100_000))?,
@@ -941,12 +933,7 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
         database.clone(),
         rest_client,
         backcraft_upbit::upbit::client::UpbitPrivateClient::new_mock(),
-        std::sync::Arc::new(
-            backcraft_upbit::upbit::risk::RiskGuard::new(
-                backcraft_upbit::upbit::risk::RiskConfig::default(),
-            )
-            .1,
-        ),
+        std::sync::Arc::new(backcraft_upbit::upbit::risk::RiskGuard::new().1),
         root.0.clone(),
         Some("cold-mtf-feed-cache-test".into()),
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&ws_endpoint)?,
@@ -1179,7 +1166,7 @@ async fn real_runtime_completes_walk_forward_and_reuses_content_stable_plans()
         &CancellationToken::new(),
     )
     .await?;
-    let policy = builtin_policy(&database, "builtin-buy-and-hold").await?;
+    let policy = create_rules_policy(&database, "runtime-suite-long", 0).await?;
     let runtime = JobRuntime::start(
         database.clone(),
         client,
@@ -1263,8 +1250,8 @@ async fn all_unavailable_fold_freezes_no_winner_and_runtime_keeps_processing()
         &CancellationToken::new(),
     )
     .await?;
-    let unavailable = builtin_policy(&database, "builtin-s5").await?;
-    let available = builtin_policy(&database, "builtin-buy-and-hold").await?;
+    let unavailable = create_rules_policy(&database, "blocked-warmup-100", 100).await?;
+    let available = create_rules_policy(&database, "blocked-suite-long", 0).await?;
     let dataset_id = dataset.manifest.id;
     let runtime = JobRuntime::start(
         database.clone(),
@@ -1338,7 +1325,7 @@ async fn saturated_queue_defers_suite_without_mutating_case_or_stopping_runtime(
     let _ignored = fixture.stop.send(());
     fixture.task.await??;
 
-    let policy = builtin_policy(&database, "builtin-buy-and-hold").await?;
+    let policy = create_rules_policy(&database, "queue-saturation-long", 0).await?;
     let slow_server = start_fixture(true).await?;
     let gate = slow_server.gate.clone().expect("slow gate");
     let slow_client = UpbitClient::synthetic_local(&slow_server.base_url)?;
@@ -1448,20 +1435,34 @@ async fn wait_suite(service: &JobService, id: SuiteId) -> Result<SuiteSummary, L
     .map_err(|_| LabError::ResourceLimit("suite test deadline exceeded".into()))?
 }
 
-async fn builtin_policy(
+async fn create_rules_policy(
     database: &backcraft_storage::storage::owner::DatabaseHandle,
-    id: &str,
+    seed: &str,
+    warmup_bars: usize,
 ) -> Result<crate::contracts::PolicyRevisionRef, LabError> {
-    let id = id.to_owned();
+    let seed = seed.to_owned();
     database
-        .call("test_builtin_policy", move |store| {
-            store
-                .list_policies(None, 100)?
-                .items
-                .into_iter()
-                .find(|policy| policy.policy_id.as_str() == id)
-                .map(|policy| policy.head)
-                .ok_or_else(|| LabError::DataCorrupt("built-in policy missing".into()))
+        .call("test_create_rules_policy", move |store| {
+            let definition = if warmup_bars == 0 {
+                backcraft_engine::engine::test_support::always_long_policy(&seed).definition
+            } else {
+                backcraft_engine::engine::test_support::ema_vol_rules_policy(
+                    warmup_bars,
+                    warmup_bars,
+                    &seed,
+                )
+                .definition
+            };
+            Ok(store
+                .write_policy(
+                    &crate::contracts::PolicyWrite::Create {
+                        request_id: RequestId::from_seed(&format!("coord-policy:{seed}")),
+                        definition,
+                    },
+                    UtcTimestamp::now(),
+                )?
+                .snapshot
+                .reference)
         })
         .await
 }
@@ -1480,7 +1481,6 @@ fn suite_request(
             dataset_ids: vec![dataset_id],
             markets: vec![MarketId::parse_upbit("KRW-BTC").expect("market")],
             range,
-            strategies: Vec::new(),
             policy_selections: vec![policy],
             causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
             capital_mode: None,
@@ -1512,9 +1512,6 @@ fn suite_request(
             },
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::MarkToMarket,
-            evidence_snapshot_id: None,
-            pit_policy: PitPolicy::StrictPit,
-            evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -1849,8 +1846,7 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
     use crate::contracts::{
         ArbitrationPolicy, CandleInterval, CollectRequest, DatasetStatus, ExecutionPolicy,
         PortfolioAssetSpec, PortfolioRiskPolicy, PortfolioRunRequest, PortfolioSpec,
-        RequestId as RequestIdType, SCHEMA_VERSION, StrategySpec, TerminalPolicy,
-        UtcRange as FixtureRange, Weight,
+        RequestId as RequestIdType, TerminalPolicy, UtcRange as FixtureRange, Weight,
     };
     let root = TempRoot::new("portfolio-runtime");
     let owner = DatabaseOwner::open(root.0.clone())?;
@@ -1886,14 +1882,14 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
         crate::contracts::UtcTimestamp::parse_rfc3339("2024-01-01T00:00:00Z")?,
         crate::contracts::UtcTimestamp::parse_rfc3339("2024-01-02T00:00:00Z")?,
     )?;
+    let policy = create_rules_policy(&database, "portfolio-runtime-policy", 0).await?;
     let zero = crate::contracts::BasisPoints::new(Decimal::ZERO)?;
     let spec = crate::contracts::ExperimentSpec {
-        schema_version: SCHEMA_VERSION.into(),
+        schema_version: "2.0".into(),
         dataset_ids: vec![dataset.manifest.id.clone()],
         markets: vec![MarketId::parse_upbit("KRW-BTC")?],
         range,
-        strategies: vec![StrategySpec::BuyAndHold],
-        policy_selections: Vec::new(),
+        policy_selections: vec![policy],
         causal_execution: None,
         capital_mode: Some(crate::contracts::CapitalMode::SharedPortfolio),
         decision_interval: CandleInterval::H1,
@@ -1933,9 +1929,6 @@ async fn real_runtime_runs_shared_capital_portfolio_and_publishes_ledger()
         },
         market_rules_history: Vec::new(),
         terminal_policy: TerminalPolicy::LiquidateScenario,
-        evidence_snapshot_id: None,
-        pit_policy: crate::contracts::PitPolicy::StrictPit,
-        evidence_unavailable: crate::contracts::EvidenceUnavailablePolicy::CashWithMatchedControl,
         report_clock: crate::contracts::ReportClock {
             timezone: "UTC".into(),
             min_annualization_days: 1,
@@ -2207,6 +2200,171 @@ async fn recoverable_schedule_probes_all_markets_backfills_and_verifies_freshnes
         serde_json::Value::Null,
         "recovery clears the recorded failure"
     );
+    runtime.shutdown().await?;
+    let _stopped = server.stop.send(());
+    server.task.await??;
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one isolated runtime test collects data, freezes a plan, tightens max_page_count, and verifies zero rows on refusal"
+)]
+async fn nearly_full_database_refuses_backtest_submission_and_creates_no_job_or_run_rows()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::contracts::{
+        CandleInterval, CollectRequest, DatasetStatus, ExecutionPolicy, RequestId as RequestIdType,
+        RunRequest, TerminalPolicy, UtcRange as FixtureRange, Weight,
+    };
+    let root = TempRoot::new("backtest-headroom-refusal");
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let server = start_fixture(false).await?;
+    let client = UpbitClient::synthetic_local(&server.base_url)?;
+    let request = CollectRequest {
+        request_id: RequestIdType::new("headroom-refusal-dataset")?,
+        markets: vec![MarketId::parse_upbit("KRW-BTC")?],
+        range: test_range(),
+        data_resolution: CandleInterval::H1,
+        warmup_bars: 3,
+        completed_only: true,
+    };
+    let dataset =
+        crate::ingest::collect(&client, &database, request, &CancellationToken::new()).await?;
+    assert_eq!(dataset.manifest.status, DatasetStatus::Ready);
+
+    let range = FixtureRange::new(
+        crate::contracts::UtcTimestamp::parse_rfc3339("2024-01-01T02:00:00Z")?,
+        crate::contracts::UtcTimestamp::parse_rfc3339("2024-01-01T06:00:00Z")?,
+    )?;
+    let rules_range = FixtureRange::new(
+        crate::contracts::UtcTimestamp::parse_rfc3339("2024-01-01T00:00:00Z")?,
+        crate::contracts::UtcTimestamp::parse_rfc3339("2024-01-02T00:00:00Z")?,
+    )?;
+    let policy = create_rules_policy(&database, "headroom-refusal-policy", 0).await?;
+    let zero = crate::contracts::BasisPoints::new(Decimal::ZERO)?;
+    let spec = crate::contracts::ExperimentSpec {
+        schema_version: "2.0".into(),
+        dataset_ids: vec![dataset.manifest.id.clone()],
+        markets: vec![MarketId::parse_upbit("KRW-BTC")?],
+        range,
+        policy_selections: vec![policy],
+        causal_execution: None,
+        capital_mode: None,
+        decision_interval: CandleInterval::H1,
+        execution_resolution: CandleInterval::H1,
+        latency_ms: 0,
+        initial_cash: crate::contracts::QuoteAmount::new(Decimal::from(300_000))?,
+        costs: crate::contracts::CostPolicy {
+            buy_fee_bps: zero,
+            sell_fee_bps: zero,
+            maker_fee_bps: zero,
+            half_spread_bps: zero,
+            slippage_bps: zero,
+            impact_bps: zero,
+            assumption_label: "headroom refusal fixture".into(),
+            dynamic: None,
+        },
+        execution: ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        protection: None,
+        market_rules: crate::contracts::MarketRuleSnapshot {
+            id: crate::contracts::RuleSnapshotId::new("headroom-refusal-rules")?,
+            provenance: crate::contracts::RuleProvenance::ExplicitScenario,
+            valid_range: rules_range,
+            observed_at: rules_range.start(),
+            source_refs: vec!["synthetic-loopback".into()],
+            assumption_label: "synthetic runtime fixture".into(),
+            min_notional: crate::contracts::QuoteAmount::new(Decimal::ONE)?,
+            quantity_step: crate::contracts::AssetQuantity::new(Decimal::new(1, 4))?,
+            ticks: vec![crate::contracts::TickBand {
+                lower_bound: crate::contracts::QuoteAmount::new(Decimal::ZERO)?,
+                tick: crate::contracts::PriceKrw::new(Decimal::ONE)?,
+            }],
+            fee_schedule: None,
+            trading_state: None,
+            maintenance_windows: Vec::new(),
+        },
+        market_rules_history: Vec::new(),
+        terminal_policy: TerminalPolicy::LiquidateScenario,
+        report_clock: crate::contracts::ReportClock {
+            timezone: "UTC".into(),
+            min_annualization_days: 1,
+            risk_free_annual: 0.0,
+        },
+        seed: 7,
+    };
+    let plan = crate::plan_preparation::prepare(
+        &database,
+        crate::contracts::PlanRequest {
+            request_id: RequestIdType::new("headroom-refusal-plan")?,
+            spec,
+        },
+    )
+    .await?;
+
+    let runtime = JobRuntime::start(
+        database.clone(),
+        client,
+        root.0.clone(),
+        Some("test".into()),
+    )
+    .await?;
+    let service = runtime.service();
+
+    let (before_jobs, before_runs) = database
+        .call("counts_before_refusal", |store| {
+            store.count_jobs_and_runs_for_test()
+        })
+        .await?;
+    assert_eq!((before_jobs, before_runs), (0, 0));
+
+    // Compact so v36 freelist pages are reclaimed, then tighten max_page_count
+    // so remaining space (~4 pages = 16 KiB) is well below the estimated
+    // footprint (4 bars * 1 policy * 12 KiB = 48 KiB).
+    database
+        .call("tighten_max_pages", |store| {
+            let _ = store.compact_database()?;
+            let (total_pages, _live_pages) = store.page_counts_for_test()?;
+            let _applied = store.set_max_page_count_for_test(total_pages.saturating_add(4))?;
+            Ok(())
+        })
+        .await?;
+
+    let submission = JobSubmission {
+        request_id: RequestIdType::new("headroom-refusal-run")?,
+        payload: JobPayload::Backtest {
+            request: RunRequest {
+                request_id: RequestIdType::new("headroom-refusal-run")?,
+                plan_id: plan.id.clone(),
+                input_digest: plan.input_digest.clone(),
+                split_at_utc: None,
+            },
+        },
+    };
+    let err = service
+        .submit(submission)
+        .await
+        .expect_err("nearly full database must refuse backtest submission");
+    assert!(
+        matches!(&err, LabError::StoragePressure(msg) if msg.contains("estimated_backtest_bytes=")),
+        "expected StoragePressure from backtest headroom gate, got {err:?}"
+    );
+
+    let (after_jobs, after_runs) = database
+        .call("counts_after_refusal", |store| {
+            store.count_jobs_and_runs_for_test()
+        })
+        .await?;
+    assert_eq!(
+        (after_jobs, after_runs),
+        (0, 0),
+        "refused submission must not create any job or run rows"
+    );
+
     runtime.shutdown().await?;
     let _stopped = server.stop.send(());
     server.task.await??;

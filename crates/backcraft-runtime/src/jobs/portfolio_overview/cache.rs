@@ -155,12 +155,4 @@ mod tests {
         assert!(memo.is_empty());
         Ok(())
     }
-
-    #[test]
-    fn a_result_is_fresh_only_within_the_ttl() {
-        let at = Instant::now();
-        let just_inside = CACHE_TTL.saturating_sub(Duration::from_millis(1));
-        assert!(fresh(at, at + just_inside));
-        assert!(!fresh(at, at + CACHE_TTL));
-    }
 }

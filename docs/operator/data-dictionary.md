@@ -39,9 +39,6 @@ an ID into another namespace or infer identity from display text.
 | `RawObjectId` | One immutable content-addressed raw response object |
 | `ObservationId` | One normalized candle observation |
 | `DatasetId` | One immutable dataset snapshot, including its semantic/provenance contract |
-| `EvidenceId` | Logical Evidence item across revisions |
-| `EvidenceRevisionId` | One immutable Evidence revision |
-| `EvidenceSnapshotId` | One frozen set of Evidence versions |
 | `RuleSnapshotId` | One explicit market-rule scenario or historically verified rule set |
 | `PolicyId` | One stable editable policy lineage |
 | `PolicyRevisionId` | One immutable definition revision within a policy lineage |
@@ -193,13 +190,6 @@ hashes or `BLOCKED_DATA`. See [maintenance evidence](upbit-maintenance.md).
 
 | Kind | Contract role |
 | --- | --- |
-| `S1` | State/band family with explicit EMA, volatility lookback and coefficient |
-| `S2` | Donchian-style entry/exit lengths |
-| `S3` | Trend + RSI thresholds, holding limit and signal expiry |
-| `S4` | S1 state plus annual volatility target, floor and rebalance band |
-| `S5` | S1 state modified only by eligible Evidence |
-| `BUY_AND_HOLD` | Explicit comparison model |
-| `S1_COVERAGE_CONTROL` | Matched comparison for S5 Evidence availability |
 | `OTHER` | User-authored finite `RULES` policy; never arbitrary executable code |
 
 The family label is metadata for grouping, admission and reporting. Execution uses an
@@ -207,14 +197,10 @@ exact frozen definition, never a mutable family head. No policy is auto-tuned.
 
 ### Policy registry and revisions
 
-Every data root seeds editable built-in policy lineages for S1-S5, Buy-and-Hold and
-the S1 coverage control exactly once (first open). `PolicyOrigin` is `BUILTIN` or
-`USER`. A `PolicyHeader`
+`PolicyOrigin` is `USER`. Built-in seeded strategies have been retired. A `PolicyHeader`
 contains the stable policy ID, family, origin, creation time, current head reference,
 display name and revision count. Changing a display name or definition appends a new
-revision; it does not mutate prior rows. A hard-deleted built-in policy is never
-silently re-created on restart; explicit reinstallation goes through
-`backcraft reseed-policies --data-root <root>`.
+revision; it does not mutate prior rows.
 
 `PolicyRevisionRef` contains all execution identity fields:
 
@@ -294,28 +280,6 @@ Model admission is `ELIGIBLE`, `BLOCKED_EVIDENCE` or `BLOCKED_DATA`. Planning do
 change the supplied request to make it pass. The configuration digest includes the
 ordered frozen definitions. Retry and replay resolve from the embedded bodies and do
 not read a newer registry head.
-
-## Evidence and point-in-time policy
-
-### Evidence purpose
-
-| Value | Meaning |
-| --- | --- |
-| `POSTHOC_CONTEXT` | Review context only; never changes a strategy decision |
-| `STRATEGY_INPUT` | May affect S5 only when point-in-time eligible |
-
-### Evidence provenance
-
-| Variant | Meaning |
-| --- | --- |
-| `FORWARD_CAPTURED` | Body and capture time/hash were preserved prospectively |
-| `ARCHIVED_PUBLICATION` | Archive reference/time and preserved body hash are supplied |
-| `DECLARED_LATEST` | Current declaration only; not historical PIT proof |
-
-`STRICT_PIT` accepts only Evidence available under the strict clock contract.
-`LATEST_VERSION_PROXY` is an explicit proxy policy and remains distinguishable in facts.
-The application does not fetch or interpret Evidence. Bodies, hashes, source references,
-scope, availability, validity and revision lineage are operator inputs and validated.
 
 ## Durable jobs and attempts
 
@@ -478,8 +442,8 @@ The MCP `result_query` input is tagged by `action`:
 Deletion is a shared two-step contract (`resource_delete_preview` then
 `resource_hard_delete`), available to every caller of the instance with the same
 safety conditions; there is no owner-only restriction. Inputs are registered
-resource IDs only (`policy`, `dataset`, `job`, `run`, `evidence_snapshot`,
-`artifact`); no SQL, paths or shell fragments are accepted. Execution removes the
+resource IDs only (`policy`, `dataset`, `job`, `run`, `artifact`, `suite`, `schedule`,
+`backup`, `paper_session`); no SQL, paths or shell fragments are accepted. Execution removes the
 business rows in one transaction and then deletes the scope's exclusive files
 (exclusive raw objects and export artifacts); shared observations and raw objects
 referenced by surviving resources are retained and disclosed in the preview. Live
@@ -488,9 +452,7 @@ unconditionally. Execution confirms by echoing the exact preview: the server
 revalidates the scope, the binding token and the 600-second expiry, so an expired
 or changed scope is refused.
 A minimal `deletion_journal` row drives file-removal recovery after interruption; it
-records paths and sizes only, never deleted business content. Deleted built-in
-policies are not re-created on restart; reinstallation is explicit
-(`backcraft reseed-policies`). Hard deletion frees database pages for immediate
+records paths and sizes only, never deleted business content. Hard deletion frees database pages for immediate
 reuse and runs `VACUUM` so the 256 MiB database cap and data-root capacity checks
 recover; storage-media or external-backup erasure is not claimed.
 
@@ -507,7 +469,7 @@ Common error classes:
 | `INSUFFICIENT_WARMUP` | Required historical bars are unavailable |
 | `DATA_GAP` | Required candle/grid continuity is missing |
 | `INPUT_HASH_MISMATCH` | Frozen or supplied content differs from its digest |
-| `BLOCKED_EVIDENCE` | Required eligible Evidence is absent |
+| `BLOCKED_EVIDENCE` | Required operational readiness, adoption approval, capital cap, freshness, or safety-gate precondition is not satisfied |
 | `NETWORK_UNAVAILABLE` | Public Upbit dependency failed |
 | `RATE_LIMITED` / `TEMPORARILY_BLOCKED` | Upstream quota or ban response |
 | `CAPACITY_EXCEEDED` / `RESOURCE_LIMIT` | Bounded admission or size ceiling reached; request limits include a structured report |

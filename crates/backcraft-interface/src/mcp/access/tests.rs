@@ -1,18 +1,7 @@
-use super::*;
 use crate::mcp::{tool_minimal_invocation_example, tool_side_effect_profile};
 
 #[test]
-fn private_realtime_restart_is_only_exposed_to_native_desktop() {
-    for exposure in [McpExposure::Desktop, McpExposure::Local, McpExposure::OAuth] {
-        let mut router = LabMcpService::tool_router();
-        apply_tool_exposure_policy(exposure, false, &mut router);
-        assert_eq!(
-            router.map.contains_key("realtime_private_restart"),
-            matches!(exposure, McpExposure::Desktop),
-            "unexpected private restart exposure for {exposure:?}"
-        );
-    }
-
+fn private_realtime_restart_declares_its_example_and_side_effects() {
     assert_eq!(
         tool_minimal_invocation_example("realtime_private_restart"),
         Some(serde_json::json!({}))

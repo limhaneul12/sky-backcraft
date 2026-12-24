@@ -31,7 +31,7 @@ use backcraft_upbit::upbit::control::{
     ExchangeReadMode, TradingControlAction, TradingControlRequest,
 };
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
-use backcraft_upbit::upbit::risk::{RiskConfig, RiskGuard, RiskGuardController};
+use backcraft_upbit::upbit::risk::{RiskGuard, RiskGuardController};
 use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -40,6 +40,8 @@ use tokio::sync::{Notify, mpsc};
 use tokio_util::sync::CancellationToken;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+mod unresolved_order_tests;
 
 const TEST_ACCOUNT_ID: &str =
     "live:upbit:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
@@ -69,12 +71,20 @@ impl Drop for TempRoot {
 
 #[derive(Default)]
 struct GuardVenueState {
-    base_currency: String,
     quote_free: Decimal,
-    base_free: Decimal,
+    /// Coins by currency.
+    base_free: std::collections::BTreeMap<String, Decimal>,
     submit_count: usize,
     last_submitted_side: Option<AutomationSide>,
     orders: std::collections::BTreeMap<String, VenueOrderDetail>,
+    /// Orders of this market and side are not booked: the venue answers with
+    /// this HTTP status (201 acknowledges the order without naming its
+    /// identifier, and no lookup finds it yet), or (`None`) the request is
+    /// lost on the way.
+    unbooked: Option<(&'static str, AutomationSide, Option<u16>)>,
+    /// An order only its venue UUID finds.
+    known_by_uuid: Option<VenueOrderDetail>,
+    lookups_fail: bool,
 }
 
 #[derive(Clone)]
@@ -90,14 +100,22 @@ impl GuardLiveVenue {
     fn new_for_base(base_currency: &str, quote_free: Decimal, base_free: Decimal) -> Self {
         Self {
             state: Arc::new(Mutex::new(GuardVenueState {
-                base_currency: base_currency.to_owned(),
                 quote_free,
-                base_free,
+                base_free: [(base_currency.to_owned(), base_free)].into(),
                 submit_count: 0,
                 last_submitted_side: None,
                 orders: std::collections::BTreeMap::new(),
+                unbooked: None,
+                known_by_uuid: None,
+                lookups_fail: false,
             })),
         }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GuardVenueState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn submit_count(&self) -> usize {
@@ -105,6 +123,14 @@ impl GuardLiveVenue {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .submit_count
+    }
+
+    /// See [`GuardVenueState::unbooked`], for `TEST_MARKET`.
+    fn leave_unbooked(&self, side: AutomationSide, status: Option<u16>) {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unbooked = Some((TEST_MARKET, side, status));
     }
 
     fn last_submitted_side(&self) -> Option<AutomationSide> {
@@ -251,24 +277,22 @@ impl VenueAdapter for GuardLiveVenue {
             let guard = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Ok(vec![
-                VenueAccountBalance {
-                    currency: "KRW".into(),
-                    balance: guard.quote_free,
-                    locked: Decimal::ZERO,
-                    avg_buy_price: Decimal::ZERO,
-                    avg_buy_price_modified: false,
-                    unit_currency: "KRW".into(),
-                },
-                VenueAccountBalance {
-                    currency: guard.base_currency.clone(),
-                    balance: guard.base_free,
-                    locked: Decimal::ZERO,
-                    avg_buy_price: Decimal::from(100_000),
-                    avg_buy_price_modified: false,
-                    unit_currency: "KRW".into(),
-                },
-            ])
+            let row = |currency: &str, balance, avg_buy_price| VenueAccountBalance {
+                currency: currency.to_owned(),
+                balance,
+                locked: Decimal::ZERO,
+                avg_buy_price,
+                avg_buy_price_modified: false,
+                unit_currency: "KRW".into(),
+            };
+            Ok(std::iter::once(row("KRW", guard.quote_free, Decimal::ZERO))
+                .chain(
+                    guard
+                        .base_free
+                        .iter()
+                        .map(|(base, free)| row(base, *free, Decimal::from(100_000))),
+                )
+                .collect())
         })
     }
 
@@ -313,10 +337,31 @@ impl VenueAdapter for GuardLiveVenue {
             guard.submit_count += 1;
             guard.last_submitted_side = Some(request.side);
             let seq = guard.submit_count;
+            if let Some((market, side, status)) = guard.unbooked
+                && market == request.market.code()
+                && side == request.side
+            {
+                if status == Some(201) {
+                    let (mut acknowledged, ..) =
+                        fill_detail_for_request(&request, decision_mark, seq, UtcTimestamp::now());
+                    acknowledged.identifier = None;
+                    return Ok(acknowledged);
+                }
+                return Err(status.map_or_else(
+                    || VenueClientError::Network("the request never arrived".into()),
+                    |status| VenueClientError::Api {
+                        status,
+                        body: r#"{"error":{"name":"insufficient_funds_bid"}}"#.into(),
+                    },
+                ));
+            }
             let (detail, quote_delta, base_delta) =
                 fill_detail_for_request(&request, decision_mark, seq, UtcTimestamp::now());
             guard.quote_free += quote_delta;
-            guard.base_free += base_delta;
+            *guard
+                .base_free
+                .entry(request.market.base.code().to_owned())
+                .or_default() += base_delta;
             guard.orders.insert(
                 request.client_identifier.as_str().to_owned(),
                 detail.clone(),
@@ -335,8 +380,16 @@ impl VenueAdapter for GuardLiveVenue {
             let guard = state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard.lookups_fail {
+                return Err(VenueClientError::Network("no answer".into()));
+            }
             Ok(guard.orders.get(&id).cloned())
         })
+    }
+
+    fn order_by_uuid<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, Option<VenueOrderDetail>> {
+        let known = self.state().known_by_uuid.clone();
+        Box::pin(async move { Ok(known.filter(|detail| detail.uuid == uuid)) })
     }
 
     fn cancel_order<'a>(&'a self, _uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
@@ -430,15 +483,20 @@ fn build_live_service_with_feed(
             automation_mock_venue: mock_venue,
             risk_guard,
             automation_due_cursor: Mutex::new(None),
+            sleep_inhibitor: Mutex::new(crate::jobs::sleep_guard::SleepInhibitor::new()),
             live_market_rules: Mutex::new(std::collections::BTreeMap::new()),
             market_catalog_cache: Mutex::new(None),
             market_catalog_refresh_gate: tokio::sync::Mutex::new(()),
+            market_ticker_cache: Mutex::new(None),
+            market_ticker_refresh_gate: tokio::sync::Mutex::new(()),
             account_read_claims: Mutex::new(std::collections::BTreeMap::new()),
             instrument_rule_cache: Mutex::new(std::collections::BTreeMap::new()),
             automation_mock_venue_override: None,
             automation_live_venue_override: Some(live_venue),
             seeded_orderbooks: Mutex::new(std::collections::BTreeMap::new()),
+            seeded_trades: Mutex::new(std::collections::BTreeMap::new()),
             seeded_market_catalog: Mutex::new(None),
+            seeded_market_tickers: Mutex::new(None),
             seeded_instrument_rules: Mutex::new(std::collections::BTreeMap::new()),
             root,
             revision: None,
@@ -560,6 +618,9 @@ fn guard_risk_policy(guard: OrderbookLiquidityGuard) -> TestResult<AutomationRis
         max_estimated_slippage_bps: guard.max_estimated_slippage_bps.or(Some(30)),
         max_orderbook_age_seconds: guard.max_orderbook_age_seconds.or(Some(5)),
         block_warning_market_entries: false,
+        trailing_stop_bps: None,
+        breakeven_trigger_bps: None,
+        breakeven_offset_bps: None,
     })
 }
 
@@ -570,6 +631,58 @@ struct LiveMarketSessionSpec<'a> {
     krw_free: Decimal,
     base_free: Decimal,
     base_mark_krw: i64,
+}
+
+async fn start_guard_session(
+    database: &DatabaseHandle,
+    policy: &FrozenPolicyRevision,
+    request_id: &str,
+    market: &MarketId,
+    risk: AutomationRiskPolicy,
+    started_at: UtcTimestamp,
+) -> TestResult<AutomationSessionView> {
+    let mut start = AutomationSessionWrite::Start {
+        request_id: RequestId::new(request_id)?,
+        policy_ref: policy.reference.clone(),
+        market: market.clone(),
+        decision_interval: CandleInterval::M1,
+        mode: AutomationSessionMode::Live,
+        risk,
+        active_from: None,
+        active_until: None,
+        approval_id: None,
+    };
+    let frozen = policy.clone();
+    let session = database
+        .call("test_start_orderbook_guard_session", move |store| {
+            let approval_id =
+                backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                    store,
+                    TEST_ACCOUNT_ID,
+                    &frozen,
+                    &start,
+                    started_at,
+                )?;
+            if let AutomationSessionWrite::Start {
+                approval_id: slot, ..
+            } = &mut start
+            {
+                *slot = Some(approval_id);
+            }
+            store.automation_begin_request(&start, Some(TEST_ACCOUNT_ID), started_at)?;
+            store.automation_write_with_policy(
+                &start,
+                Some(frozen),
+                Some(TEST_ACCOUNT_ID.to_owned()),
+                started_at,
+                LiveExecutionPolicy::OperatorEnabled,
+            )
+        })
+        .await?
+        .session;
+    assert_eq!(session.state, AutomationSessionState::Running);
+    super::tests::seed_active_allocation(database, session.session_id.clone()).await?;
+    Ok(session)
 }
 
 async fn setup_live_session_for_market(
@@ -596,35 +709,15 @@ async fn setup_live_session_for_market(
         .await?
         .snapshot;
 
-    let start = AutomationSessionWrite::Start {
-        request_id: RequestId::new("orderbook-guard-session-start")?,
-        policy_ref: policy.reference.clone(),
-        market: market.clone(),
-        decision_interval: CandleInterval::M1,
-        mode: AutomationSessionMode::Live,
-        risk: spec.risk,
-        active_from: None,
-        active_until: None,
-        approval_id: None,
-    };
-    let start_begin = start.clone();
-    let start_write = start;
-    let frozen = policy.clone();
-    let session = database
-        .call("test_start_orderbook_guard_session", move |store| {
-            store.automation_begin_request(&start_begin, Some(TEST_ACCOUNT_ID), started_at)?;
-            store.automation_write_with_policy(
-                &start_write,
-                Some(frozen),
-                Some(TEST_ACCOUNT_ID.to_owned()),
-                started_at,
-                LiveExecutionPolicy::OperatorEnabled,
-            )
-        })
-        .await?
-        .session;
-    assert_eq!(session.state, AutomationSessionState::Running);
-    super::tests::seed_active_allocation(database, session.session_id.clone()).await?;
+    let session = start_guard_session(
+        database,
+        &policy,
+        "orderbook-guard-session-start",
+        &market,
+        spec.risk,
+        started_at,
+    )
+    .await?;
 
     service
         .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
@@ -637,40 +730,47 @@ async fn setup_live_session_for_market(
             .await?,
     )?;
 
-    let mut assets = vec![AutomationBaselineAssetInput {
-        currency: "KRW".into(),
-        free: AssetQuantity::new(spec.krw_free)?,
-        locked: AssetQuantity::new(Decimal::ZERO)?,
-        valuation_basis: AutomationAssetValuationBasis::QuoteCurrencyParity,
-        mark_price_krw: None,
-    }];
-    if spec.base_free > Decimal::ZERO {
-        assets.push(AutomationBaselineAssetInput {
-            currency: market.base.code().to_owned(),
-            free: AssetQuantity::new(spec.base_free)?,
+    if view
+        .account_risk
+        .as_ref()
+        .and_then(|risk| risk.day_baseline.as_ref())
+        .is_none()
+    {
+        let mut assets = vec![AutomationBaselineAssetInput {
+            currency: "KRW".into(),
+            free: AssetQuantity::new(spec.krw_free)?,
             locked: AssetQuantity::new(Decimal::ZERO)?,
-            valuation_basis: AutomationAssetValuationBasis::OperatorAttestedPrice,
-            mark_price_krw: Some(PriceKrw::new(Decimal::from(spec.base_mark_krw))?),
-        });
-    }
+            valuation_basis: AutomationAssetValuationBasis::QuoteCurrencyParity,
+            mark_price_krw: None,
+        }];
+        if spec.base_free > Decimal::ZERO {
+            assets.push(AutomationBaselineAssetInput {
+                currency: market.base.code().to_owned(),
+                free: AssetQuantity::new(spec.base_free)?,
+                locked: AssetQuantity::new(Decimal::ZERO)?,
+                valuation_basis: AutomationAssetValuationBasis::OperatorAttestedPrice,
+                mark_price_krw: Some(PriceKrw::new(Decimal::from(spec.base_mark_krw))?),
+            });
+        }
 
-    let day = UtcTimestamp::now().0.format("%Y-%m-%d").to_string();
-    let midnight = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
-    service
-        .automation_session_write(AutomationSessionWrite::RecordBaseline {
-            request_id: RequestId::new("orderbook-guard-baseline")?,
-            session_id: session.session_id.clone(),
-            expected_sequence: view.sequence,
-            baseline: AutomationAccountDayBaselineInput {
-                account_identity: TEST_ACCOUNT_ID.into(),
-                day_utc: day,
-                reference_time_utc: midnight,
-                source: AutomationBaselineSource::ExchangeObservedDayStart,
-                assets,
-                operator_note: None,
-            },
-        })
-        .await?;
+        let day = UtcTimestamp::now().0.format("%Y-%m-%d").to_string();
+        let midnight = UtcTimestamp::parse_rfc3339(&format!("{day}T00:00:00Z"))?;
+        service
+            .automation_session_write(AutomationSessionWrite::RecordBaseline {
+                request_id: RequestId::new("orderbook-guard-baseline")?,
+                session_id: session.session_id.clone(),
+                expected_sequence: view.sequence,
+                baseline: AutomationAccountDayBaselineInput {
+                    account_identity: TEST_ACCOUNT_ID.into(),
+                    day_utc: day,
+                    reference_time_utc: midnight,
+                    source: AutomationBaselineSource::ExchangeObservedDayStart,
+                    assets,
+                    operator_note: None,
+                },
+            })
+            .await?;
+    }
 
     Ok((session.session_id, policy, close_time))
 }
@@ -888,7 +988,7 @@ fn pure_orderbook_guard_helper_verifies_exact_vwap_telemetry_and_sell_non_blocki
 }
 
 #[test]
-fn pure_orderbook_guard_helper_maps_all_fail_closed_violation_codes() -> TestResult {
+fn pure_orderbook_guard_helper_rejects_mismatched_crossed_shallow_and_wide_books() -> TestResult {
     let provider_at = UtcTimestamp::parse_rfc3339("2026-12-15T09:00:00Z")?;
     let fresh_at = UtcTimestamp(provider_at.0 + chrono::Duration::seconds(5));
     let book = hand_computed_book(provider_at)?;
@@ -902,18 +1002,6 @@ fn pure_orderbook_guard_helper_maps_all_fail_closed_violation_codes() -> TestRes
         max_estimated_slippage_bps: Some(10),
         max_orderbook_age_seconds: Some(10),
     };
-
-    let missing = evaluate_live_buy_orderbook_guard(&market, None, target, &passing, fresh_at)
-        .err()
-        .ok_or("expected missing book failure")?;
-    assert!(missing.starts_with("ORDERBOOK_UNAVAILABLE:"));
-
-    let stale_at = UtcTimestamp(provider_at.0 + chrono::Duration::seconds(20));
-    let stale =
-        evaluate_live_buy_orderbook_guard(&market, Some(&resolved), target, &passing, stale_at)
-            .err()
-            .ok_or("expected stale book failure")?;
-    assert!(stale.starts_with("ORDERBOOK_STALE:"));
 
     let eth_market = MarketId::parse_upbit("KRW-ETH")?;
     let mismatch =
@@ -964,16 +1052,6 @@ fn pure_orderbook_guard_helper_maps_all_fail_closed_violation_codes() -> TestRes
     .err()
     .ok_or("expected spread failure")?;
     assert!(spread_err.starts_with("ORDERBOOK_SPREAD_EXCEEDED:"));
-
-    let tight_slip = OrderbookLiquidityGuard {
-        max_estimated_slippage_bps: Some(4),
-        ..Default::default()
-    };
-    let slip_err =
-        evaluate_live_buy_orderbook_guard(&market, Some(&resolved), target, &tight_slip, fresh_at)
-            .err()
-            .ok_or("expected slippage failure")?;
-    assert!(slip_err.starts_with("ORDERBOOK_SLIPPAGE_EXCEEDED:"));
     Ok(())
 }
 
@@ -997,7 +1075,7 @@ async fn run_live_market_buy_case(
     let root = TempRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, risk_control) = RiskGuard::new();
     let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
 
     let venue = Arc::new(GuardLiveVenue::new_for_base(
@@ -1057,7 +1135,6 @@ async fn run_live_market_buy_case(
         .automation_session_query(AutomationSessionQuery::Ledger {
             cursor: None,
             session_id: session_id.clone(),
-            after_sequence: None,
             limit: 20,
         })
         .await?;
@@ -1065,7 +1142,6 @@ async fn run_live_market_buy_case(
         .automation_session_query(AutomationSessionQuery::Events {
             cursor: None,
             session_id,
-            after_sequence: None,
             limit: 50,
             tail: false,
         })
@@ -1128,27 +1204,12 @@ fn assert_rejected_intent(
 }
 
 #[tokio::test]
-async fn live_buy_intent_rejected_fail_closed_on_spread_slippage_depth_stale_and_unavailable()
--> TestResult {
+async fn live_buy_intent_rejected_fail_closed_on_slippage_stale_and_unavailable() -> TestResult {
     let fresh_at = UtcTimestamp::now();
     let fresh_book = hand_computed_book(fresh_at)?;
-    let shallow_book = build_snapshot(
-        MarketId::krw_btc(),
-        fresh_at,
-        &[("100050", "99950", "1", "1")],
-    )?;
     let stale_book = hand_computed_book(UtcTimestamp(fresh_at.0 - chrono::Duration::seconds(30)))?;
 
     let cases = [
-        (
-            "ORDERBOOK_SPREAD_EXCEEDED:",
-            OrderbookLiquidityGuard {
-                max_spread_bps: Some(5),
-                max_estimated_slippage_bps: None,
-                max_orderbook_age_seconds: Some(30),
-            },
-            Some(fresh_book.clone()),
-        ),
         (
             "ORDERBOOK_SLIPPAGE_EXCEEDED:",
             OrderbookLiquidityGuard {
@@ -1157,15 +1218,6 @@ async fn live_buy_intent_rejected_fail_closed_on_spread_slippage_depth_stale_and
                 max_orderbook_age_seconds: Some(30),
             },
             Some(fresh_book),
-        ),
-        (
-            "INSUFFICIENT_ORDERBOOK_DEPTH:",
-            OrderbookLiquidityGuard {
-                max_spread_bps: Some(20),
-                max_estimated_slippage_bps: Some(50),
-                max_orderbook_age_seconds: Some(30),
-            },
-            Some(shallow_book),
         ),
         (
             "ORDERBOOK_STALE:",
@@ -1191,32 +1243,6 @@ async fn live_buy_intent_rejected_fail_closed_on_spread_slippage_depth_stale_and
         let (submits, decision, ledger, events) = Box::pin(run_live_buy_case(guard, book)).await?;
         assert_rejected_intent(submits, &decision, &ledger, &events, expected_prefix)?;
     }
-    Ok(())
-}
-
-/// A LIVE session can no longer start unguarded (checked at Start only, so a
-/// session started earlier may still run without the guard); the former
-/// offline (inactive-guard) end-to-end case cannot be set up through Start.
-#[tokio::test]
-async fn live_buy_intent_admitted_with_satisfying_orderbook() -> TestResult {
-    let fresh_book = hand_computed_book(UtcTimestamp::now())?;
-
-    // Active guard satisfied by seeded orderbook (10 bps <= 15, 4.9975 bps <= 10);
-    // the exit of the ~4 BTC bought walks 2 bid levels (2.5 bps <= 10).
-    let (submits, decision, ledger, _) = Box::pin(run_live_buy_case(
-        OrderbookLiquidityGuard {
-            max_spread_bps: Some(15),
-            max_estimated_slippage_bps: Some(10),
-            max_orderbook_age_seconds: Some(20),
-        },
-        Some(fresh_book),
-    ))
-    .await?;
-    assert_eq!(submits, 1);
-    assert_eq!(decision["decision"]["state"], "ORDER_RECONCILED");
-    assert_eq!(ledger["orders"].as_array().map(Vec::len), Some(1));
-    assert_eq!(ledger["orders"][0]["side"], "BID");
-    assert_eq!(ledger["orders"][0]["state"], "FILLED");
     Ok(())
 }
 
@@ -1252,6 +1278,588 @@ async fn live_buy_intent_rejected_when_the_bid_side_could_not_take_the_exit() ->
     )
 }
 
+/// The private stream drops once the entry is priced, after the guard and
+/// before the send claim: the reservation is kept for a later cycle.
+struct ReadinessDropVenue {
+    inner: GuardLiveVenue,
+    fence: Arc<std::sync::OnceLock<backcraft_upbit::upbit::realtime::PrivateReadinessFence>>,
+}
+
+impl VenueAdapter for ReadinessDropVenue {
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn account_identity(&self) -> String {
+        self.inner.account_identity()
+    }
+
+    fn account_balances(&self) -> VenueFuture<'_, Vec<VenueAccountBalance>> {
+        self.inner.account_balances()
+    }
+
+    fn order_chance<'a>(&'a self, market: &'a MarketId) -> VenueFuture<'a, VenueOrderChance> {
+        if let Some(fence) = self.fence.get() {
+            let _ = fence.invalidate_for_recovery(fence.generation());
+        }
+        self.inner.order_chance(market)
+    }
+
+    fn submit_order<'a>(
+        &'a self,
+        request: &'a AutomationOrderRequest,
+        decision_mark: PriceKrw,
+        send_generation: Option<u64>,
+    ) -> VenueFuture<'a, VenueOrderDetail> {
+        self.inner
+            .submit_order(request, decision_mark, send_generation)
+    }
+
+    fn order_by_identifier<'a>(
+        &'a self,
+        identifier: &'a AutomationOrderIdentifier,
+    ) -> VenueFuture<'a, Option<VenueOrderDetail>> {
+        self.inner.order_by_identifier(identifier)
+    }
+
+    fn cancel_order<'a>(&'a self, uuid: &'a str) -> VenueFuture<'a, VenueOrderDetail> {
+        self.inner.cancel_order(uuid)
+    }
+}
+
+/// A LIVE entry reserved against a good book, unsent because the private stream
+/// dropped in the same cycle.
+struct CarriedEntry {
+    root: TempRoot,
+    owner: DatabaseOwner,
+    database: DatabaseHandle,
+    risk_guard: RiskGuard,
+    control: TradingControlService,
+    venue: GuardLiveVenue,
+    session_id: AutomationSessionId,
+}
+
+impl CarriedEntry {
+    /// Decided on the bar that closed `bars_ago` minutes before the newest
+    /// one. The returned service's private readiness is still closed.
+    async fn reserve(
+        risk: AutomationRiskPolicy,
+        catalog: Option<Vec<UpbitKrwMarketEntry>>,
+        upbit: UpbitClient,
+        bars_ago: i64,
+    ) -> TestResult<(Self, JobService, UtcTimestamp)> {
+        let root = TempRoot::new()?;
+        let owner = DatabaseOwner::open(root.0.clone())?;
+        let database = owner.handle();
+        let (risk_guard, risk_control) = RiskGuard::new();
+        let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
+        let venue = GuardLiveVenue::new(Decimal::from(10_000_000), Decimal::ZERO);
+        let fence = Arc::new(std::sync::OnceLock::new());
+        let first = build_live_service_with_feed(
+            database.clone(),
+            root.0.clone(),
+            Arc::new(ReadinessDropVenue {
+                inner: venue.clone(),
+                fence: Arc::clone(&fence),
+            }),
+            risk_guard.clone(),
+            upbit,
+            None,
+        )?;
+        let _ = fence.set(first.inner.automation_live_venue.private_readiness_fence());
+        first.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
+        if let Some(entries) = catalog {
+            first.seed_market_catalog_for_test(entries);
+        }
+        let (session_id, policy, newest_close) = setup_live_session_with_baseline(
+            &database,
+            &first,
+            rules_policy_with_target(0.04004),
+            risk,
+            Decimal::from(10_000_000),
+            Decimal::ZERO,
+        )
+        .await?;
+        let close_time = UtcTimestamp(newest_close.0 - chrono::Duration::minutes(bars_ago));
+        backdate_session_start(&database, &session_id, close_time).await?;
+        seed_causal_decision_for_market(
+            &database,
+            &policy,
+            &session_id,
+            TEST_MARKET,
+            close_time,
+            "BUY",
+        )
+        .await?;
+        first
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+        let carried = Self {
+            root,
+            owner,
+            database,
+            risk_guard,
+            control,
+            venue,
+            session_id,
+        };
+        assert_eq!(carried.order_state(&first).await?, "RESERVED");
+        Ok((carried, first, newest_close))
+    }
+
+    /// The same for an exit: the entry filled one bar earlier. The feed-age
+    /// bound is a day.
+    async fn reserve_exit(
+        upbit: UpbitClient,
+        bars_ago: i64,
+    ) -> TestResult<(Self, JobService, UtcTimestamp)> {
+        let root = TempRoot::new()?;
+        let owner = DatabaseOwner::open(root.0.clone())?;
+        let database = owner.handle();
+        let (risk_guard, risk_control) = RiskGuard::new();
+        let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
+        let venue = GuardLiveVenue::new(Decimal::from(1_000_000), Decimal::ZERO);
+        let fence = Arc::new(std::sync::OnceLock::new());
+        let closed = build_live_service_with_feed(
+            database.clone(),
+            root.0.clone(),
+            Arc::new(ReadinessDropVenue {
+                inner: venue.clone(),
+                fence: Arc::clone(&fence),
+            }),
+            risk_guard.clone(),
+            upbit,
+            None,
+        )?;
+        closed.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
+        let mut risk = carried_entry_risk()?;
+        risk.max_feed_age_seconds = 86_400;
+        let (session_id, policy, newest_close) = setup_live_session_with_baseline(
+            &database,
+            &closed,
+            rules_policy_with_threshold(0.4, 95_000.0),
+            risk,
+            Decimal::from(1_000_000),
+            Decimal::ZERO,
+        )
+        .await?;
+        let sell_close = UtcTimestamp(newest_close.0 - chrono::Duration::minutes(bars_ago));
+        let buy_close = UtcTimestamp(sell_close.0 - chrono::Duration::minutes(1));
+        let checkpoint = Box::pin(seed_filled_buy_episode(
+            &database,
+            &closed,
+            &venue,
+            &policy,
+            &session_id,
+            buy_close,
+        ))
+        .await?;
+        let held = backcraft_engine::strategy::PositionView::basic(
+            AssetQuantity::new(Decimal::from(4))?,
+            Weight::new(Decimal::new(4, 1))?,
+            Some(buy_close),
+            Some(1),
+        );
+        seed_causal_decision_with_checkpoint(
+            &database,
+            checkpoint,
+            &session_id,
+            sell_close,
+            90_000,
+            &held,
+            "SELL",
+        )
+        .await?;
+        // From here the private stream drops while the exit is priced.
+        let _ = fence.set(closed.inner.automation_live_venue.private_readiness_fence());
+        let carried = Self {
+            root,
+            owner,
+            database,
+            risk_guard,
+            control,
+            venue,
+            session_id,
+        };
+        closed
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+        assert_eq!(carried.exit_state(&closed).await?, "RESERVED");
+        assert_eq!(carried.venue.submit_count(), 1, "only the entry was sent");
+        Ok((carried, closed, newest_close))
+    }
+
+    /// Stands in for the clock passing the session's own feed-age bound.
+    async fn set_max_feed_age(&self, seconds: u32) -> TestResult {
+        let session_id = self.session_id.clone();
+        self.database
+            .call("test_feed_age_bound_passed", move |store| {
+                store
+                    .connection
+                    .execute(
+                        "UPDATE automation_sessions SET risk_json=\
+                         json_set(risk_json,'$.max_feed_age_seconds',?1) WHERE session_id=?2",
+                        rusqlite::params![seconds, session_id.as_str()],
+                    )
+                    .map_err(|err| LabError::Internal(err.to_string()))
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// A fresh service on the same database, venue and risk guard, its private
+    /// readiness open. The startup recovery of a restarted process is not run.
+    fn reopened(&self, upbit: UpbitClient) -> TestResult<JobService> {
+        build_live_service_with_feed(
+            self.database.clone(),
+            self.root.0.clone(),
+            Arc::new(self.venue.clone()),
+            self.risk_guard.clone(),
+            upbit,
+            None,
+        )
+    }
+
+    async fn order_state(&self, service: &JobService) -> TestResult<serde_json::Value> {
+        Ok(self.orders(service).await?[0]["state"].clone())
+    }
+
+    async fn exit_state(&self, service: &JobService) -> TestResult<serde_json::Value> {
+        Ok(self
+            .orders(service)
+            .await?
+            .as_array()
+            .and_then(|orders| orders.iter().find(|order| order["side"] == "ASK"))
+            .ok_or("the ledger holds no exit order")?["state"]
+            .clone())
+    }
+
+    async fn orders(&self, service: &JobService) -> TestResult<serde_json::Value> {
+        session_orders(service, &self.session_id).await
+    }
+
+    async fn pre_send_rejection(&self, service: &JobService) -> TestResult<String> {
+        let events = service
+            .automation_session_query(AutomationSessionQuery::Events {
+                cursor: None,
+                session_id: self.session_id.clone(),
+                limit: 50,
+                tail: false,
+            })
+            .await?;
+        Ok(events["items"]
+            .as_array()
+            .ok_or("events missing items array")?
+            .iter()
+            .find(|event| event["kind"] == "INTENT_REJECTED" && event["detail"]["pre_send"] == true)
+            .and_then(|event| event["detail"]["reason"].as_str())
+            .ok_or("expected a pre-send INTENT_REJECTED event")?
+            .to_owned())
+    }
+
+    fn finish(self) -> TestResult {
+        drop(self.control);
+        drop(self.database);
+        self.owner.shutdown()?;
+        Ok(())
+    }
+}
+
+async fn session_orders(
+    service: &JobService,
+    session_id: &AutomationSessionId,
+) -> TestResult<serde_json::Value> {
+    let ledger = service
+        .automation_session_query(AutomationSessionQuery::Ledger {
+            cursor: None,
+            session_id: session_id.clone(),
+            limit: 20,
+        })
+        .await?;
+    Ok(ledger["orders"].clone())
+}
+
+fn offline_upbit() -> Result<UpbitClient, LabError> {
+    UpbitClient::synthetic_local("http://127.0.0.1:1")
+}
+
+fn carried_entry_risk() -> TestResult<AutomationRiskPolicy> {
+    guard_risk_policy(OrderbookLiquidityGuard {
+        max_spread_bps: Some(20),
+        max_estimated_slippage_bps: Some(10),
+        max_orderbook_age_seconds: Some(30),
+    })
+}
+
+/// A LIVE entry reserved against a good book but not sent in that cycle is
+/// guarded again when a later cycle (here with readiness open again) would send
+/// it: the book has widened since, so the reservation is released unsent.
+#[tokio::test]
+async fn a_carried_over_live_entry_is_released_unsent_when_its_book_turned_bad() -> TestResult {
+    let (carried, first, _) =
+        CarriedEntry::reserve(carried_entry_risk()?, None, offline_upbit()?, 0).await?;
+    drop(first);
+
+    let second = carried.reopened(offline_upbit()?)?;
+    second.seed_orderbook_for_test(build_snapshot(
+        MarketId::krw_btc(),
+        UtcTimestamp::now(),
+        &[("102500", "97500", "100", "100")],
+    )?);
+    second
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+
+    assert_eq!(
+        carried.venue.submit_count(),
+        0,
+        "a bad book must keep the entry unsent"
+    );
+    assert_eq!(carried.order_state(&second).await?, "REJECTED");
+    let reason = carried.pre_send_rejection(&second).await?;
+    assert!(
+        reason.starts_with("ORDERBOOK_SPREAD_EXCEEDED:"),
+        "got {reason}"
+    );
+    drop(second);
+    carried.finish()
+}
+
+/// The same carry-over with a book that stays good: the exchange flagged the
+/// market after the reservation, so the entry is released unsent.
+#[tokio::test]
+async fn a_carried_over_live_entry_is_released_unsent_when_its_market_became_flagged() -> TestResult
+{
+    let mut risk = carried_entry_risk()?;
+    risk.block_warning_market_entries = true;
+    let unflagged = vec![catalog_entry(TEST_MARKET, false)?];
+    let (carried, first, _) =
+        CarriedEntry::reserve(risk, Some(unflagged), offline_upbit()?, 0).await?;
+    drop(first);
+
+    let second = carried.reopened(offline_upbit()?)?;
+    second.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
+    second.seed_market_catalog_for_test(vec![catalog_entry(TEST_MARKET, true)?]);
+    second
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+
+    assert_eq!(
+        carried.venue.submit_count(),
+        0,
+        "a flagged market must keep the entry unsent"
+    );
+    assert_eq!(carried.order_state(&second).await?, "REJECTED");
+    let reason = carried.pre_send_rejection(&second).await?;
+    assert!(
+        reason.starts_with("MARKET_INVESTMENT_WARNING_ACTIVE:"),
+        "got {reason}"
+    );
+    drop(second);
+    carried.finish()
+}
+
+/// The same carry-over with nothing wrong: both guards pass again and the
+/// entry is sent, once.
+#[tokio::test]
+async fn a_carried_over_live_entry_is_sent_once_when_its_guards_still_pass() -> TestResult {
+    let mut risk = carried_entry_risk()?;
+    risk.block_warning_market_entries = true;
+    let unflagged = vec![catalog_entry(TEST_MARKET, false)?];
+    let (carried, first, _) =
+        CarriedEntry::reserve(risk, Some(unflagged.clone()), offline_upbit()?, 0).await?;
+    drop(first);
+    assert_eq!(carried.venue.submit_count(), 0);
+
+    let second = carried.reopened(offline_upbit()?)?;
+    second.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
+    second.seed_market_catalog_for_test(unflagged);
+    for _ in 0..2 {
+        second
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+    }
+
+    assert_eq!(carried.venue.submit_count(), 1);
+    assert_eq!(carried.order_state(&second).await?, "FILLED");
+    drop(second);
+    carried.finish()
+}
+
+/// Private readiness stays closed over a carried-over entry. No candle
+/// is saved while it waits, so it is released before the backlog outgrows one
+/// 199-candle page: at the feed age the send claim refuses, or, when that age
+/// is longer than a page, one catch-up batch short of the page. The session
+/// then catches up behind the closed readiness and judges the newest bar once
+/// it reopens.
+#[tokio::test]
+async fn a_reservation_kept_by_closed_readiness_is_released_before_the_cursor_is_lost() -> TestResult
+{
+    use super::position_journey_tests::{flat, page, serve_feed};
+
+    // (bars behind the newest close, the feed-age bound that then applies)
+    for (bars_ago, max_feed_age_seconds) in [(100, 3_600), (180, 86_400)] {
+        let served = Arc::new(Mutex::new(None));
+        let (_stop_feed, feed_stopped) = tokio::sync::oneshot::channel();
+        let feed = serve_feed(Arc::clone(&served), feed_stopped).await?;
+        let upbit = || UpbitClient::synthetic_local(&format!("http://{feed}"));
+        let mut risk = carried_entry_risk()?;
+        risk.max_feed_age_seconds = 86_400;
+        let (carried, closed, newest_close) =
+            CarriedEntry::reserve(risk, None, upbit()?, bars_ago).await?;
+        carried.set_max_feed_age(max_feed_age_seconds).await?;
+        let newest = newest_close.0.timestamp();
+        let bars: Vec<_> = (1..=bars_ago)
+            .map(|age| flat(newest - age * 60, 100_000))
+            .collect();
+        *served
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(page(&bars));
+
+        // One pass releases; each later one saves up to 32 bars.
+        for _ in 0..8 {
+            closed
+                .process_due_automation_sessions(UtcTimestamp::now())
+                .await?;
+        }
+        assert_eq!(carried.order_state(&closed).await?, "REJECTED");
+        let reason = carried.pre_send_rejection(&closed).await?;
+        assert!(
+            reason.ends_with("finalized feed became stale before send"),
+            "got {reason}"
+        );
+        // Only the newest bar still waits for the private account.
+        let view = closed
+            .load_runtime_record(&carried.session_id, UtcTimestamp::now())
+            .await?
+            .view;
+        assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
+        assert_eq!(view.recovery_reason, None);
+        assert_eq!(
+            view.last_finalized_candle_at,
+            Some(UtcTimestamp(newest_close.0 - chrono::Duration::minutes(1)))
+        );
+        drop(closed);
+
+        let reopened = carried.reopened(upbit()?)?;
+        reopened
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+        let view = reopened
+            .load_runtime_record(&carried.session_id, UtcTimestamp::now())
+            .await?
+            .view;
+        assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
+        assert_eq!(view.last_finalized_candle_at, Some(newest_close));
+        assert_eq!(carried.venue.submit_count(), 0);
+        drop(reopened);
+        carried.finish()?;
+    }
+    Ok(())
+}
+
+/// A carried-over exit past the entry's bar bound but within the feed age, the
+/// public feed down with the private account: it waits and is sent once when
+/// the account is back. Released, it could not be decided again.
+#[tokio::test]
+async fn a_carried_over_live_exit_outlasts_the_bar_bound_and_is_sent_once() -> TestResult {
+    let (carried, closed, _) = CarriedEntry::reserve_exit(offline_upbit()?, 180).await?;
+    for _ in 0..3 {
+        closed
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+        assert_eq!(carried.exit_state(&closed).await?, "RESERVED");
+    }
+    assert_eq!(carried.venue.submit_count(), 1, "only the entry was sent");
+    drop(closed);
+
+    let reopened = carried.reopened(offline_upbit()?)?;
+    for _ in 0..2 {
+        reopened
+            .process_due_automation_sessions(UtcTimestamp::now())
+            .await?;
+    }
+    assert_eq!(carried.venue.submit_count(), 2);
+    assert_eq!(
+        carried.venue.last_submitted_side(),
+        Some(AutomationSide::Ask)
+    );
+    assert_eq!(carried.exit_state(&reopened).await?, "FILLED");
+    drop(reopened);
+    carried.finish()
+}
+
+/// Past the feed age with no candle to be had, the send claim refuses an exit
+/// too, so it is released behind the closed readiness; once the feed is back
+/// the session's candle cursor moves again.
+#[tokio::test]
+async fn a_carried_over_live_exit_is_released_once_the_feed_is_older_than_its_bound() -> TestResult
+{
+    use super::position_journey_tests::{flat, page, serve_feed};
+
+    let served = Arc::new(Mutex::new(None));
+    let (_stop_feed, feed_stopped) = tokio::sync::oneshot::channel();
+    let feed = serve_feed(Arc::clone(&served), feed_stopped).await?;
+    let upbit = UpbitClient::synthetic_local(&format!("http://{feed}"))?;
+    let (carried, closed, newest_close) = CarriedEntry::reserve_exit(upbit, 20).await?;
+    carried.set_max_feed_age(600).await?;
+
+    closed
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    assert_eq!(carried.exit_state(&closed).await?, "REJECTED");
+    assert_eq!(
+        carried.pre_send_rejection(&closed).await?,
+        "BLOCKED_EVIDENCE: finalized feed became stale before send"
+    );
+    let newest = newest_close.0.timestamp();
+    let bars: Vec<_> = (1..=20)
+        .map(|age| flat(newest - age * 60, 100_000))
+        .collect();
+    *served
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(page(&bars));
+    closed
+        .process_due_automation_sessions(UtcTimestamp::now())
+        .await?;
+    let view = closed
+        .load_runtime_record(&carried.session_id, UtcTimestamp::now())
+        .await?
+        .view;
+    assert_eq!(view.state, AutomationSessionState::Running, "{view:?}");
+    // Only the newest bar still waits for the private account.
+    assert_eq!(
+        view.last_finalized_candle_at,
+        Some(UtcTimestamp(newest_close.0 - chrono::Duration::minutes(1)))
+    );
+    assert_eq!(carried.venue.submit_count(), 1, "only the entry was sent");
+    drop(closed);
+    carried.finish()
+}
+
+/// Move the session's start to half a minute before `close`.
+async fn backdate_session_start(
+    database: &DatabaseHandle,
+    session_id: &AutomationSessionId,
+    close: UtcTimestamp,
+) -> TestResult {
+    let session_id = session_id.clone();
+    database
+        .call("test_backdate_session_start_for_buy", move |store| {
+            let start = UtcTimestamp(close.0 - chrono::Duration::seconds(30));
+            store
+                .connection
+                .execute(
+                    "UPDATE automation_sessions SET created_at_utc=?1 WHERE session_id=?2",
+                    rusqlite::params![start.to_rfc3339(), session_id.as_str()],
+                )
+                .map_err(|err| LabError::Internal(err.to_string()))?;
+            Ok(())
+        })
+        .await?;
+    Ok(())
+}
+
 struct BuyEpisodeSpec<'a> {
     session_id: &'a AutomationSessionId,
     market_code: &'a str,
@@ -1266,21 +1874,7 @@ async fn seed_filled_buy_episode_for_market(
     policy: &FrozenPolicyRevision,
     spec: BuyEpisodeSpec<'_>,
 ) -> TestResult<AutomationCheckpoint> {
-    let sid_backdate = spec.session_id.clone();
-    let buy_close = spec.buy_close;
-    database
-        .call("test_backdate_session_start_for_buy", move |store| {
-            let start = UtcTimestamp(buy_close.0 - chrono::Duration::seconds(30));
-            store
-                .connection
-                .execute(
-                    "UPDATE automation_sessions SET created_at_utc=?1 WHERE session_id=?2",
-                    rusqlite::params![start.to_rfc3339(), sid_backdate.as_str()],
-                )
-                .map_err(|err| LabError::Internal(err.to_string()))?;
-            Ok(())
-        })
-        .await?;
+    backdate_session_start(database, spec.session_id, spec.buy_close).await?;
 
     let initial_cp = AutomationCheckpoint::compile(
         policy,
@@ -1337,106 +1931,6 @@ async fn seed_filled_buy_episode(
         },
     )
     .await
-}
-
-#[tokio::test]
-async fn live_protective_sell_exit_admitted_even_when_spread_exceeds_guard_limit() -> TestResult {
-    let root = TempRoot::new()?;
-    let owner = DatabaseOwner::open(root.0.clone())?;
-    let database = owner.handle();
-    let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
-    let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
-
-    let venue = Arc::new(GuardLiveVenue::new(Decimal::from(1_000_000), Decimal::ZERO));
-    let venue_adapter: Arc<dyn VenueAdapter> = venue.clone();
-    let service = build_live_service(database.clone(), root.0.clone(), venue_adapter, risk_guard)?;
-
-    // Phase 1: enter a 4.0 BTC strategy-owned position under a fresh passing orderbook.
-    service.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
-    let (session_id, policy, close_time) = setup_live_session_with_baseline(
-        &database,
-        &service,
-        rules_policy_with_threshold(0.4, 95_000.0),
-        guard_risk_policy(OrderbookLiquidityGuard {
-            max_spread_bps: Some(15),
-            max_estimated_slippage_bps: Some(10),
-            max_orderbook_age_seconds: Some(30),
-        })?,
-        Decimal::from(1_000_000),
-        Decimal::ZERO,
-    )
-    .await?;
-
-    let buy_close = UtcTimestamp(close_time.0 - chrono::Duration::minutes(1));
-    let cp_after_buy = Box::pin(seed_filled_buy_episode(
-        &database,
-        &service,
-        &venue,
-        &policy,
-        &session_id,
-        buy_close,
-    ))
-    .await?;
-
-    // Phase 2: install a stressed wide-spread book (1,000 bps >> 15 bps cap, steep slippage >> 10 bps cap)
-    // and trigger a full protective SELL exit on the next closed bar.
-    let stressed_book = build_snapshot(
-        MarketId::krw_btc(),
-        UtcTimestamp::now(),
-        &[("105000", "95000", "2", "2"), ("110000", "90000", "2", "5")],
-    )?;
-    service.seed_orderbook_for_test(stressed_book);
-
-    let position_after_buy = backcraft_engine::strategy::PositionView::basic(
-        AssetQuantity::new(Decimal::from(4))?,
-        Weight::new(Decimal::new(4, 1))?,
-        Some(buy_close),
-        Some(1),
-    );
-    let (sell_intent_id, _) = seed_causal_decision_with_checkpoint(
-        &database,
-        cp_after_buy,
-        &session_id,
-        close_time,
-        90_000,
-        &position_after_buy,
-        "SELL",
-    )
-    .await?;
-
-    service
-        .process_due_automation_sessions(UtcTimestamp::now())
-        .await?;
-
-    let decision = service
-        .automation_session_query(AutomationSessionQuery::Decision {
-            session_id: session_id.clone(),
-            intent_id: sell_intent_id,
-        })
-        .await?;
-    let ledger = service
-        .automation_session_query(AutomationSessionQuery::Ledger {
-            cursor: None,
-            session_id,
-            after_sequence: None,
-            limit: 20,
-        })
-        .await?;
-    assert_eq!(venue.submit_count(), 2);
-    assert_eq!(venue.last_submitted_side(), Some(AutomationSide::Ask));
-    assert_eq!(decision["decision"]["state"], "ORDER_RECONCILED");
-    let orders = ledger["orders"]
-        .as_array()
-        .ok_or("ledger orders array missing")?;
-    assert_eq!(orders.len(), 2);
-    assert_eq!(orders[1]["side"], "ASK");
-    assert_eq!(orders[1]["state"], "FILLED");
-
-    drop(service);
-    drop(control);
-    drop(database);
-    owner.shutdown()?;
-    Ok(())
 }
 
 fn catalog_entry(
@@ -1552,7 +2046,6 @@ async fn assert_second_order_filled_ask(
         .automation_session_query(AutomationSessionQuery::Ledger {
             cursor: None,
             session_id,
-            after_sequence: None,
             limit: 20,
         })
         .await?;
@@ -1574,7 +2067,7 @@ async fn live_protective_sell_exit_succeeds_on_warning_flagged_pepe_market() -> 
     let root = TempRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, risk_control) = RiskGuard::new();
     let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
 
     let venue = Arc::new(GuardLiveVenue::new_for_base(
@@ -1777,7 +2270,7 @@ async fn load_unguarded_runtime_record() -> TestResult<AutomationRuntimeRecord> 
     let root = TempRoot::new()?;
     let owner = DatabaseOwner::open(root.0.clone())?;
     let database = owner.handle();
-    let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, risk_control) = RiskGuard::new();
     let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
     let service = build_live_service(
         database.clone(),
@@ -1966,7 +2459,7 @@ async fn verify_protective_ask_and_connected_feed_no_watch(
         crate::realtime::PublicMarketFeedConfig::loopback_fixture(&probe.ws_endpoint)?,
     )?;
 
-    let (risk_guard, risk_control) = RiskGuard::new(RiskConfig::default());
+    let (risk_guard, risk_control) = RiskGuard::new();
     let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
     let venue = Arc::new(GuardLiveVenue::new(Decimal::from(1_000_000), Decimal::ZERO));
     let venue_adapter: Arc<dyn VenueAdapter> = venue.clone();
@@ -2040,4 +2533,644 @@ async fn unguarded_bid_and_protective_ask_checks_do_not_register_ws_watch_or_cal
 -> TestResult {
     let unguarded_record = load_unguarded_runtime_record().await?;
     verify_protective_ask_and_connected_feed_no_watch(&unguarded_record).await
+}
+
+fn recent_h1_bar_close() -> Result<(UtcTimestamp, UtcTimestamp), Box<dyn std::error::Error>> {
+    let now = UtcTimestamp::now();
+    let hour_bucket = now.0.timestamp().div_euclid(3_600) * 3_600;
+    let bar_close_ts = if now.0.timestamp() - hour_bucket < 10 {
+        hour_bucket - 3_600
+    } else {
+        hour_bucket
+    };
+    let bar_close = UtcTimestamp(
+        chrono::DateTime::from_timestamp(bar_close_ts, 0).ok_or("valid H1 bar close")?,
+    );
+    let started_at = UtcTimestamp(bar_close.0 - chrono::Duration::seconds(30));
+    Ok((bar_close, started_at))
+}
+
+async fn start_live_h1_session(
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
+    prefix: &str,
+    target_weight: f64,
+    risk: crate::contracts::AutomationRiskPolicy,
+    started_at: UtcTimestamp,
+) -> Result<
+    (
+        crate::contracts::AutomationSessionId,
+        crate::contracts::FrozenPolicyRevision,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let write_policy = crate::contracts::PolicyWrite::Create {
+        request_id: RequestId::new(format!("{prefix}-policy-create"))?,
+        definition: rules_policy_with_target(target_weight),
+    };
+    let policy = database
+        .call("test_create_h1_policy", move |store| {
+            store.write_policy(&write_policy, started_at)
+        })
+        .await?
+        .snapshot;
+    let mut start = AutomationSessionWrite::Start {
+        request_id: RequestId::new(format!("{prefix}-session-start"))?,
+        policy_ref: policy.reference.clone(),
+        market: MarketId::krw_btc(),
+        decision_interval: CandleInterval::H1,
+        mode: AutomationSessionMode::Live,
+        risk,
+        active_from: None,
+        active_until: None,
+        approval_id: None,
+    };
+    let frozen = policy.clone();
+    let session_id = database
+        .call("test_start_h1_session", move |store| {
+            let approval_id =
+                backcraft_storage::storage::test_support::register_matching_live_approval_for_test(
+                    store,
+                    TEST_ACCOUNT_ID,
+                    &frozen,
+                    &start,
+                    started_at,
+                )?;
+            if let AutomationSessionWrite::Start {
+                approval_id: slot, ..
+            } = &mut start
+            {
+                *slot = Some(approval_id);
+            }
+            store.automation_begin_request(&start, Some(TEST_ACCOUNT_ID), started_at)?;
+            store.automation_write_with_policy(
+                &start,
+                Some(frozen),
+                Some(TEST_ACCOUNT_ID.to_owned()),
+                started_at,
+                LiveExecutionPolicy::OperatorEnabled,
+            )
+        })
+        .await?
+        .session
+        .session_id;
+    super::tests::seed_active_allocation(database, session_id.clone()).await?;
+    Ok((session_id, policy))
+}
+
+async fn seed_finalized_h1_decision(
+    database: &backcraft_storage::storage::owner::DatabaseHandle,
+    session_id: &crate::contracts::AutomationSessionId,
+    policy: &crate::contracts::FrozenPolicyRevision,
+    bar_close: UtcTimestamp,
+    intent_seed: &str,
+    decision_label: &'static str,
+) -> TestResult {
+    let candle = CandleRecord {
+        market: TEST_MARKET.into(),
+        interval: CandleInterval::H1,
+        open_time_utc: UtcTimestamp(bar_close.0 - chrono::Duration::hours(1)),
+        close_time_utc: bar_close,
+        open: price("100000")?,
+        high: price("100000")?,
+        low: price("100000")?,
+        close: price("100000")?,
+        volume: qty("1")?,
+        quote_turnover: QuoteAmount::new(Decimal::from(100_000))?,
+        completed: true,
+    };
+    let digest = crate::contracts::observation_digest(&candle)?;
+    let obs = CandleObservation {
+        id: ObservationId::from_seed(digest.as_str()),
+        candle,
+        content_digest: digest,
+        raw_object_ids: Vec::new(),
+        constituent_ids: Vec::new(),
+    };
+    let mut cp = AutomationCheckpoint::compile(policy, MarketId::krw_btc(), CandleInterval::H1)?;
+    let cash_pos = backcraft_engine::strategy::PositionView::cash()?;
+    let eval = cp
+        .observe(&obs, cash_pos)?
+        .ok_or("H1 evaluation must fire")?;
+    cp.last_observation = Some(obs.clone());
+    let cp_json = serde_json::to_string(&cp)?;
+    let eval_json = evaluation_to_value(&eval, Some(cash_pos.actual_weight));
+    let intent_id = crate::contracts::AutomationIntentId::from_seed(intent_seed);
+    let sid = session_id.clone();
+    database
+        .call("seed_finalized_h1_decision", move |store| {
+            store.automation_record_decision(
+                &sid,
+                &obs,
+                &cp_json,
+                &intent_id,
+                decision_label,
+                &eval_json,
+                UtcTimestamp::now(),
+            )
+        })
+        .await?;
+    Ok(())
+}
+
+async fn verify_intrabar_rally_and_trailing_stop_exit(
+    service: &JobService,
+    venue: &GuardLiveVenue,
+    session_id: &crate::contracts::AutomationSessionId,
+    bar_close: UtcTimestamp,
+    mut record: AutomationRuntimeRecord,
+) -> TestResult {
+    // Phase 1 (mid-H1 rally): best_bid = 104,000 -> peak ratchets to 104,000, trailing floor = 101,400.
+    let rally_book = build_snapshot(
+        MarketId::krw_btc(),
+        UtcTimestamp::now(),
+        &[
+            ("104050", "104000", "5", "5"),
+            ("104100", "103950", "5", "5"),
+        ],
+    )?;
+    service.seed_orderbook_for_test(rally_book);
+    assert!(
+        !service
+            .evaluate_intrabar_realtime_protection(&mut record)
+            .await?
+    );
+    assert_eq!(venue.submit_count(), 1);
+    let cp_after_rally: AutomationCheckpoint = serde_json::from_str(&record.checkpoint_json)?;
+    assert_eq!(cp_after_rally.episode_peak_price, Some(price("104000")?));
+    assert_eq!(
+        cp_after_rally
+            .last_observation
+            .as_ref()
+            .map(|o| o.candle.close_time_utc),
+        Some(bar_close)
+    );
+
+    // Phase 2 (mid-H1 drop below 101,400): best_bid = 101,000 -> immediate protective SELL before bar close.
+    let drop_book = build_snapshot(
+        MarketId::krw_btc(),
+        UtcTimestamp::now(),
+        &[
+            ("101050", "101000", "5", "5"),
+            ("101100", "100950", "5", "5"),
+        ],
+    )?;
+    service.seed_orderbook_for_test(drop_book);
+    assert!(
+        service
+            .evaluate_intrabar_realtime_protection(&mut record)
+            .await?
+    );
+    record = service
+        .load_runtime_record(session_id, UtcTimestamp::now())
+        .await?;
+    assert!(service.process_pending_intents(&record).await?);
+    assert_eq!(venue.submit_count(), 2);
+    assert_eq!(venue.last_submitted_side(), Some(AutomationSide::Ask));
+
+    // Finalized candle cursor and checkpoint invariants remain preserved; position is now flat.
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+    let final_record = service
+        .load_runtime_record(session_id, UtcTimestamp::now())
+        .await?;
+    assert_eq!(final_record.view.last_finalized_candle_at, Some(bar_close));
+    let final_cp: AutomationCheckpoint = serde_json::from_str(&final_record.checkpoint_json)?;
+    assert_eq!(
+        final_cp
+            .last_observation
+            .as_ref()
+            .map(|o| o.candle.close_time_utc),
+        Some(bar_close)
+    );
+    assert_eq!(final_cp.episode_peak_price, None);
+    assert_eq!(
+        final_record
+            .view
+            .releasable_quantity
+            .map(AssetQuantity::get),
+        Some(Decimal::ZERO)
+    );
+    // Review snapshot & CandleObserved bijection must succeed with synthetic intrabar rows isolated.
+    let _perf = service
+        .automation_session_query(AutomationSessionQuery::Performance {
+            session_id: session_id.clone(),
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn intrabar_realtime_orderbook_stop_exits_before_bar_close_and_preserves_cursor() -> TestResult
+{
+    let root = TempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_control) = RiskGuard::new();
+    let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
+
+    let venue = Arc::new(GuardLiveVenue::new(Decimal::from(1_000_000), Decimal::ZERO));
+    let venue_adapter: Arc<dyn VenueAdapter> = venue.clone();
+    let service = build_live_service(database.clone(), root.0.clone(), venue_adapter, risk_guard)?;
+    let (bar_close, started_at) = recent_h1_bar_close()?;
+
+    let mut risk = guard_risk_policy(OrderbookLiquidityGuard {
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(30),
+    })?;
+    risk.hard_stop_loss_bps = Some(300); // 97,000 floor from 100,000 entry
+    risk.trailing_stop_bps = Some(250); // 2.5% trail below episode peak
+    risk.breakeven_trigger_bps = Some(200); // arms at 102,000
+    risk.breakeven_offset_bps = Some(20); // floor 100,200 once armed
+    risk.max_orders_per_interval = 5;
+    risk.max_feed_age_seconds = 7_200;
+
+    let (session_id, policy) =
+        start_live_h1_session(&database, "intrabar-h1", 0.25, risk, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+    service.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
+    seed_finalized_h1_decision(
+        &database,
+        &session_id,
+        &policy,
+        bar_close,
+        "intrabar-h1-entry",
+        "BUY",
+    )
+    .await?;
+
+    // Admit & execute the entry BUY order on the H1 bar.
+    let mut record = service
+        .load_runtime_record(&session_id, UtcTimestamp::now())
+        .await?;
+    assert!(service.process_pending_intents(&record).await?);
+    assert_eq!(venue.submit_count(), 1);
+    assert_eq!(venue.last_submitted_side(), Some(AutomationSide::Bid));
+
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+    record = service
+        .load_runtime_record(&session_id, UtcTimestamp::now())
+        .await?;
+    assert_eq!(record.view.last_finalized_candle_at, Some(bar_close));
+    assert!(
+        record
+            .view
+            .releasable_quantity
+            .is_some_and(|held| held.get() > Decimal::ZERO)
+    );
+
+    verify_intrabar_rally_and_trailing_stop_exit(&service, &venue, &session_id, bar_close, record)
+        .await?;
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+fn tactical_bid(
+    request_id: &str,
+    session_id: &crate::contracts::AutomationSessionId,
+    expected_sequence: u64,
+    krw: i64,
+    rationale: &str,
+) -> Result<AutomationSessionWrite, Box<dyn std::error::Error>> {
+    Ok(AutomationSessionWrite::TacticalOrder {
+        request_id: RequestId::new(request_id)?,
+        session_id: session_id.clone(),
+        expected_sequence,
+        side: AutomationSide::Bid,
+        quote_amount_krw: Some(QuoteAmount::new(Decimal::from(krw))?),
+        volume: None,
+        sell_fraction: None,
+        rationale: rationale.into(),
+    })
+}
+
+fn tactical_ask(
+    request_id: &str,
+    session_id: &crate::contracts::AutomationSessionId,
+    expected_sequence: u64,
+    volume: Option<AssetQuantity>,
+    sell_fraction: Option<Weight>,
+    rationale: &str,
+) -> Result<AutomationSessionWrite, Box<dyn std::error::Error>> {
+    Ok(AutomationSessionWrite::TacticalOrder {
+        request_id: RequestId::new(request_id)?,
+        session_id: session_id.clone(),
+        expected_sequence,
+        side: AutomationSide::Ask,
+        quote_amount_krw: None,
+        volume,
+        sell_fraction,
+        rationale: rationale.into(),
+    })
+}
+
+async fn verify_tactical_bid_guards_and_cas(
+    service: &JobService,
+    venue: &GuardLiveVenue,
+    session_id: &crate::contracts::AutomationSessionId,
+    seq0: u64,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    // 1. Wide spread (200 bps > 30 bps guard) MUST block tactical BID at liquidity guard.
+    service.seed_orderbook_for_test(build_snapshot(
+        MarketId::krw_btc(),
+        UtcTimestamp::now(),
+        &[("101000", "99000", "5", "5")],
+    )?);
+    let wide_resp = service
+        .automation_session_write(tactical_bid(
+            "tactical-bid-wide-spread",
+            session_id,
+            seq0,
+            100_000,
+            "Attempt entry on wide book",
+        )?)
+        .await?;
+    assert!(wide_resp.order.is_none());
+    assert_eq!(venue.submit_count(), 0);
+    assert!(
+        wide_resp
+            .receipt
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("SPREAD") || r.contains("REJECTED"))
+    );
+    let seq1 = wide_resp.session.sequence;
+    assert_eq!(seq1, seq0 + 1);
+
+    // 2. Tight book (10 bps <= 30 bps) admits & executes tactical BID of 100,000 KRW; replay & stale CAS hold.
+    service.seed_orderbook_for_test(build_snapshot(
+        MarketId::krw_btc(),
+        UtcTimestamp::now(),
+        &[("100000", "99900", "5", "5"), ("100100", "99800", "5", "5")],
+    )?);
+    let bid_write = tactical_bid(
+        "tactical-bid-tight-book",
+        session_id,
+        seq1,
+        100_000,
+        "Breakout confirmation tactical entry",
+    )?;
+    let bid_resp = service.automation_session_write(bid_write.clone()).await?;
+    assert_eq!(
+        bid_resp
+            .order
+            .as_ref()
+            .ok_or("tight-book BID must execute")?
+            .side,
+        AutomationSide::Bid
+    );
+    assert_eq!(venue.submit_count(), 1);
+    let seq2 = bid_resp.session.sequence;
+    assert_eq!(seq2, seq1 + 1);
+
+    let replayed = service.automation_session_write(bid_write).await?;
+    assert_eq!(
+        replayed.receipt.outcome,
+        crate::contracts::AutomationCommandOutcome::Replayed
+    );
+    assert_eq!(venue.submit_count(), 1);
+    assert!(
+        service
+            .automation_session_write(tactical_bid(
+                "tactical-bid-stale-seq",
+                session_id,
+                seq1,
+                50_000,
+                "Stale sequence"
+            )?)
+            .await
+            .is_err()
+    );
+    Ok(seq2)
+}
+
+async fn verify_tactical_ask_session_scope(
+    service: &JobService,
+    venue: &GuardLiveVenue,
+    session_id: &crate::contracts::AutomationSessionId,
+    seq2: u64,
+) -> TestResult {
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+    let after_buy: AutomationSessionView = serde_json::from_value(
+        service
+            .automation_session_query(AutomationSessionQuery::Get {
+                session_id: session_id.clone(),
+            })
+            .await?,
+    )?;
+    let owned_qty = after_buy
+        .releasable_quantity
+        .ok_or("session must own bought BTC")?
+        .get();
+    assert!(owned_qty > Decimal::ZERO && owned_qty < Decimal::from(2));
+
+    // 3. Explicit ASK volume exceeding session's own releasable_quantity MUST fail closed.
+    assert!(
+        service
+            .automation_session_write(tactical_ask(
+                "tactical-ask-oversell",
+                session_id,
+                seq2,
+                Some(AssetQuantity::new(Decimal::from(2))?),
+                None,
+                "Never sell user inventory",
+            )?)
+            .await
+            .is_err()
+    );
+    assert_eq!(venue.submit_count(), 1);
+
+    // 4. Tactical ASK with sell_fraction = 0.5 sells exactly 50% of session-owned BTC.
+    let expected_half = (owned_qty * Decimal::new(5, 1))
+        .round_dp_with_strategy(8, rust_decimal::RoundingStrategy::ToZero);
+    let ask_resp = service
+        .automation_session_write(tactical_ask(
+            "tactical-ask-half",
+            session_id,
+            seq2,
+            None,
+            Some(Weight::new(Decimal::new(5, 1))?),
+            "Scale out half",
+        )?)
+        .await?;
+    let ask_order = ask_resp
+        .order
+        .as_ref()
+        .ok_or("tactical ASK 50% must execute")?;
+    assert_eq!(ask_order.side, AutomationSide::Ask);
+    assert_eq!(ask_order.executed_volume.get(), expected_half);
+    assert_eq!(venue.submit_count(), 2);
+    // Review snapshot & CandleObserved bijection must succeed with synthetic tactical rows isolated.
+    let _perf = service
+        .automation_session_query(AutomationSessionQuery::Performance {
+            session_id: session_id.clone(),
+        })
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tactical_order_bid_and_ask_enforce_liquidity_guard_session_scope_and_cas() -> TestResult {
+    let root = TempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_control) = RiskGuard::new();
+    let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
+
+    // Venue starts with 1,000,000 KRW plus 2.0 BTC of pre-existing user inventory that the session MUST NOT sell.
+    let venue = Arc::new(GuardLiveVenue::new(
+        Decimal::from(1_000_000),
+        Decimal::from(2),
+    ));
+    let venue_adapter: Arc<dyn VenueAdapter> = venue.clone();
+    let service = build_live_service(database.clone(), root.0.clone(), venue_adapter, risk_guard)?;
+
+    let mut risk = guard_risk_policy(OrderbookLiquidityGuard {
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(30),
+    })?;
+    risk.max_orders_per_interval = 5;
+    risk.max_feed_age_seconds = 7_200;
+
+    let (bar_close, started_at) = recent_h1_bar_close()?;
+    let (session_id, policy) =
+        start_live_h1_session(&database, "tactical", 0.0, risk, started_at).await?;
+    seed_finalized_h1_decision(
+        &database,
+        &session_id,
+        &policy,
+        bar_close,
+        "tactical-mark-hold",
+        "HOLD",
+    )
+    .await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+
+    let initial_view: AutomationSessionView = serde_json::from_value(
+        service
+            .automation_session_query(AutomationSessionQuery::Get {
+                session_id: session_id.clone(),
+            })
+            .await?,
+    )?;
+    let seq2 =
+        verify_tactical_bid_guards_and_cas(&service, &venue, &session_id, initial_view.sequence)
+            .await?;
+    verify_tactical_ask_session_scope(&service, &venue, &session_id, seq2).await?;
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn intrabar_realtime_trade_fallback_fires_hard_stop_without_orderbook() -> TestResult {
+    let root = TempRoot::new()?;
+    let owner = DatabaseOwner::open(root.0.clone())?;
+    let database = owner.handle();
+    let (risk_guard, risk_control) = RiskGuard::new();
+    let control = start_trading_control(database.clone(), Arc::new(risk_control)).await?;
+
+    let venue = Arc::new(GuardLiveVenue::new(Decimal::from(1_000_000), Decimal::ZERO));
+    let venue_adapter: Arc<dyn VenueAdapter> = venue.clone();
+    let service = build_live_service(database.clone(), root.0.clone(), venue_adapter, risk_guard)?;
+    let (bar_close, started_at) = recent_h1_bar_close()?;
+
+    let mut risk = guard_risk_policy(OrderbookLiquidityGuard {
+        max_spread_bps: Some(30),
+        max_estimated_slippage_bps: Some(30),
+        max_orderbook_age_seconds: Some(30),
+    })?;
+    risk.hard_stop_loss_bps = Some(300); // 97,000 floor from 100,000 entry
+    risk.max_orders_per_interval = 5;
+    risk.max_feed_age_seconds = 7_200;
+
+    let (session_id, policy) =
+        start_live_h1_session(&database, "intrabar-trade-fallback", 0.25, risk, started_at).await?;
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+    service.seed_orderbook_for_test(hand_computed_book(UtcTimestamp::now())?);
+    seed_finalized_h1_decision(
+        &database,
+        &session_id,
+        &policy,
+        bar_close,
+        "intrabar-trade-entry",
+        "BUY",
+    )
+    .await?;
+
+    let mut record = service
+        .load_runtime_record(&session_id, UtcTimestamp::now())
+        .await?;
+    assert!(service.process_pending_intents(&record).await?);
+    assert_eq!(venue.submit_count(), 1);
+    assert_eq!(venue.last_submitted_side(), Some(AutomationSide::Bid));
+
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    service
+        .refresh_account(AutomationSessionMode::Live, TEST_ACCOUNT_ID)
+        .await?;
+    // Clear cached orderbook so intrabar protection MUST fall back to the WS trade stream.
+    service.clear_seeded_orderbooks_for_test();
+    let now = UtcTimestamp::now();
+    service.seed_trade_for_test(crate::contracts::TradeTick {
+        market: MarketId::krw_btc(),
+        sequential_id: 9_901,
+        trade_at_utc: now,
+        observed_at_utc: now,
+        trade_price: PriceKrw::new(Decimal::from(96_500))?,
+        trade_volume: AssetQuantity::new(Decimal::ONE)?,
+        notional_krw: QuoteAmount::new(Decimal::from(96_500))?,
+        ask_bid: crate::contracts::TradeSide::Ask,
+        change: crate::contracts::TradeChange::Fall,
+        change_price: crate::contracts::SignedAmount::new(Decimal::from(-3_500))?,
+        prev_closing_price: PriceKrw::new(Decimal::from(100_000))?,
+        best_ask_price: None,
+        best_bid_price: None,
+        origin: MarketDataOrigin::ExchangeObserved,
+    });
+    record = service
+        .load_runtime_record(&session_id, UtcTimestamp::now())
+        .await?;
+    assert!(
+        service
+            .evaluate_intrabar_realtime_protection(&mut record)
+            .await?
+    );
+    assert!(service.process_pending_intents(&record).await?);
+    assert_eq!(venue.submit_count(), 2);
+    assert_eq!(venue.last_submitted_side(), Some(AutomationSide::Ask));
+    service.clear_seeded_trades_for_test();
+
+    // Confirmed bar cursor remains untouched after intrabar trade-fallback exit.
+    let after = service
+        .load_runtime_record(&session_id, UtcTimestamp::now())
+        .await?;
+    assert_eq!(after.view.last_finalized_candle_at, Some(bar_close));
+
+    drop(service);
+    drop(control);
+    drop(database);
+    owner.shutdown()?;
+    Ok(())
 }

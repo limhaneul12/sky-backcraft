@@ -2,8 +2,8 @@
 
 use super::{
     AutomationRiskPolicy, CandleInterval, CandleObservation, ContentHash, DatasetId,
-    FrozenPolicyRevision, LabError, MarketId, NamedPolicyValue, ObservationId, PolicyEvidenceTrace,
-    PolicyRevisionRef, PositionState, UtcTimestamp, Weight,
+    FrozenPolicyRevision, LabError, MarketId, NamedPolicyValue, ObservationId, PolicyRevisionRef,
+    PositionState, UtcTimestamp, Weight,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -90,9 +90,6 @@ pub struct RuleSnapshotContext {
     /// only if the evaluated expression path uses `HELD_BARS`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_bars: Option<u64>,
-    /// Required only for policies that reference EvidenceMultiplier/Coverage.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<PolicyEvidenceTrace>,
 }
 
 /// A prior cross sample is evidence input, never the result being audited.

@@ -6,12 +6,11 @@ use super::{
     EPISODE_SAMPLING, EXECUTION_POLICY_VERSION, PASSIVE_LIMIT_POLICY_VERSION,
     PASSIVE_POLICY_VERSION, PROTECTION_POLICY_VERSION, STRATEGY_VERSION,
 };
-use crate::quality::MAINTENANCE_EVIDENCE_VERSION;
 use backcraft_contracts::{ENGINE_VERSION, INDICATOR_VERSION, POLICY_SCHEMA_VERSION};
 
 #[test]
 fn persisted_engine_labels_are_pinned() {
-    assert_eq!(ENGINE_VERSION, "backcraft-engine-v3-policy-state");
+    assert_eq!(ENGINE_VERSION, "backcraft-engine-v4-rules-only");
     assert_eq!(INDICATOR_VERSION, "ema-sma-seed-rsi-wilder-sample-vol-v1");
     assert_eq!(POLICY_SCHEMA_VERSION, "1.0");
     assert_eq!(STRATEGY_VERSION, "spot-lab-strategy-v1");
@@ -32,5 +31,4 @@ fn persisted_engine_labels_are_pinned() {
         EPISODE_SAMPLING,
         "EXECUTION_CLOSE_AND_AFTER_FILL_NET_PNL_V1"
     );
-    assert_eq!(MAINTENANCE_EVIDENCE_VERSION, "upbit-maintenance-2026-v1");
 }

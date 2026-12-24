@@ -30,7 +30,7 @@ pub use tool_profile::{
 };
 pub use tool_result::result_text;
 
-use access::{apply_tool_exposure_policy, declare_oauth_tool_scopes, server_instructions};
+use access::{apply_tool_exposure_policy, server_instructions};
 use backcraft_market::market_data::UpbitClient;
 use backcraft_runtime::control_services::{
     ExchangeControlServices, LiveOrderControlService, TradingControlService,
@@ -68,9 +68,9 @@ const PRIVATE_FEED_TOOL_NAME: &str = "realtime_status";
 /// Every exposure but the native desktop always refuses these, so no other lane
 /// lists them.
 const DESKTOP_ONLY_TOOL_NAMES: &[&str] = &["realtime_private_restart", "upbit_order_reconcile"];
-/// Authoring and maintenance tools the Local and OAuth lanes do not serve; the
+/// Authoring and maintenance tools the Local and Trading lanes do not serve; the
 /// desktop and the CLI endpoint (`backcraft call`) do. The lanes derive from
-/// `access::serves`; tests pin this list against them.
+/// `access::serves`; tests route these calls to a CLI-lane client.
 #[cfg(test)]
 const CLI_ONLY_TOOL_NAMES: &[&str] = &[
     "collection_schedule",
@@ -106,6 +106,7 @@ const DESKTOP_TOOL_NAMES: &[&str] = &[
     "live_status",
     "market_catalog_query",
     "market_microstructure_query",
+    "market_screener_query",
     "paper_review_query",
     "paper_session_query",
     "paper_session_write",
@@ -147,9 +148,8 @@ pub struct LabMcpService {
     database: DatabaseHandle,
     jobs: JobService,
     exposure: McpExposure,
-    remote_trading_enabled: bool,
+    trading_enabled: bool,
     managed_send_gate_bound: bool,
-    oauth_resource_metadata_url: Option<String>,
     operator_approver: operator_approval::OperatorApprover,
 }
 
@@ -217,16 +217,15 @@ impl LabMcpService {
             database,
             jobs,
             exposure,
-            remote_trading_enabled: false,
+            trading_enabled: false,
             managed_send_gate_bound,
-            oauth_resource_metadata_url: None,
             operator_approver: operator_approval::OperatorApprover::default(),
         }
     }
 
     /// Let this adapter issue operator approvals for trading-control commands
     /// through the process's issuer, each after checking the request's desktop
-    /// gate attestation or OAuth `trading:control` grant. Without it, a start
+    /// gate attestation or local `Control` trading role. Without it, a start
     /// or resume carries no operator approval.
     #[must_use]
     pub fn with_operator_approval(
@@ -237,30 +236,19 @@ impl LabMcpService {
         self
     }
 
-    /// Enable remote trading scopes using the OAuth owner's validated metadata URL.
+    /// Enable the local loopback trading tools on `McpExposure::Trading`.
     #[must_use]
-    pub fn with_remote_trading_oauth(mut self, resource_metadata_url: String) -> Self {
-        self.remote_trading_enabled = true;
-        self.oauth_resource_metadata_url = Some(resource_metadata_url);
+    pub fn with_local_trading(mut self) -> Self {
+        self.trading_enabled = true;
         self.tool_router = Self::exposed_tool_router(self.exposure, true);
-        for name in TRADING_READ_TOOL_NAMES {
-            if let Some(route) = self.tool_router.map.get_mut(*name) {
-                declare_oauth_tool_scopes(route, &["mcp", "trading:read"]);
-            }
-        }
-        for name in TRADING_CONTROL_TOOL_NAMES {
-            if let Some(route) = self.tool_router.map.get_mut(*name) {
-                declare_oauth_tool_scopes(route, &["mcp", "trading:read", "trading:control"]);
-            }
-        }
         self
     }
 
-    /// The tools `exposure` serves, with their invocation examples; the OAuth lane
-    /// lists the trading-grant tools only when `remote_trading` is enabled.
-    fn exposed_tool_router(exposure: McpExposure, remote_trading: bool) -> ToolRouter<Self> {
+    /// The tools `exposure` serves, with their invocation examples; the Trading lane
+    /// lists the trading tools only when `trading_enabled` is true.
+    fn exposed_tool_router(exposure: McpExposure, trading_enabled: bool) -> ToolRouter<Self> {
         let mut tool_router = Self::tool_router_with_examples();
-        apply_tool_exposure_policy(exposure, remote_trading, &mut tool_router);
+        apply_tool_exposure_policy(exposure, trading_enabled, &mut tool_router);
         tool_router
     }
 
@@ -300,22 +288,27 @@ impl ServerHandler for LabMcpService {
     fn get_info(&self) -> ServerConfig {
         let instructions = if matches!(self.exposure, McpExposure::Desktop) {
             "Native desktop account/order history, frozen MOCK/LIVE strategy sessions, durable trading admission, and shared live_order_control. Managed order sending starts OFF on every restart; enabling requires explicit confirmation and never starts or resumes a strategy. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
-        } else if matches!(self.exposure, McpExposure::OAuth)
-            && self.remote_trading_enabled
+        } else if matches!(self.exposure, McpExposure::Trading)
+            && self.trading_enabled
             && self.managed_send_gate_bound
         {
-            "Owner-consented private account/order reads, supported strategy lifecycle, trading admission, and shared live_order_control. Managed full-trading OAuth consent turns the shared live-order send gate ON after owner-code approval and PKCE; this does not start or resume a strategy, and an already-running strategy may submit real orders. Every tool call still checks the verified grant, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
-        } else if matches!(self.exposure, McpExposure::OAuth) && self.remote_trading_enabled {
-            "Owner-consented private account/order reads, supported strategy lifecycle and trading admission. The managed OAuth live-order send gate is not configured on this server, so OAuth consent does not turn it ON. Every tool call still checks the verified grant, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
-        } else if matches!(self.exposure, McpExposure::OAuth) {
-            "Private trading lane without remote trading on this server: only realtime_status is listed, and it shows the private feed UNAVAILABLE. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+            "Local loopback private account/order reads, supported strategy lifecycle, trading admission, and live_order_control status/disable. Managed order sending always starts OFF on every restart and can only be turned ON by the owner from the native Desktop app; MCP control may inspect status/receipts or disable sending. Every tool call checks the verified local read or control bearer token, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+        } else if matches!(self.exposure, McpExposure::Trading) && self.trading_enabled {
+            "Local loopback private account/order reads, supported strategy lifecycle and trading admission. The managed live-order send gate is not configured on this server. Every tool call checks the verified local read or control bearer token, and risk and emergency controls remain separate. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
+        } else if matches!(self.exposure, McpExposure::Trading) {
+            "Private trading lane without local trading enabled on this server: only realtime_status is listed, and it shows the private feed UNAVAILABLE. Raw live execute/test/cancel, withdrawals, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
         } else if matches!(self.exposure, McpExposure::Local) {
             "Local MCP lane: only realtime_status is listed, and it shows the private feed UNAVAILABLE. Research runs through the local CLI lane. Private account/order/control tools, live order execution, arbitrary SQL, caller URLs, paths, and code execution are unavailable."
         } else {
             "Upbit public-data research lab. Private account/order/control tools and live order execution are unavailable on this exposure. Quant policies use immutable revisions; durable jobs are polled by ID. Arbitrary SQL, caller URLs, paths, and code execution are disabled."
         };
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::from_build_env())
+            // rmcp's `from_build_env` would report rmcp; the version is the binary's.
+            .with_server_info(Implementation::new(
+                "sky-backcraft",
+                crate::server_build::server_build()
+                    .map_or(env!("CARGO_PKG_VERSION"), |build| build.version),
+            ))
             .with_protocol_version(ProtocolVersion::V_2025_06_18)
             .with_instructions(server_instructions(self.exposure, instructions))
     }

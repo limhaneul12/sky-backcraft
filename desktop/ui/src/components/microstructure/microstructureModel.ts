@@ -15,7 +15,6 @@ import {
   formatPrice,
   formatUtcDetail,
   parseDecimal,
-  UNAVAILABLE_PLACEHOLDER,
 } from '@/lib/decimal';
 
 export const DEFAULT_MARKETS = ['KRW-BTC', 'KRW-ETH', 'KRW-XRP', 'KRW-SOL', 'KRW-DOGE'] as const;
@@ -23,12 +22,6 @@ export const DEFAULT_MAX_ORDERBOOK_AGE_SECONDS = 15;
 export const MAX_TRADE_ROWS = 40;
 export const CATALOG_FETCH_LIMIT = 300;
 export const MAX_VISIBLE_CATALOG_ROWS = 100;
-
-export interface MarketOrderbookRiskGuard {
-  maxSpreadBps?: number | null;
-  maxEstimatedSlippageBps?: number | null;
-  maxOrderbookAgeSeconds?: number | null;
-}
 
 export interface SharePercents {
   firstPct: string;
@@ -62,15 +55,7 @@ export interface PreparedOrderbookLevels {
   maxSize: Decimal | null;
 }
 
-const KST_HMS = new Intl.DateTimeFormat('en-GB', {
-  timeZone: 'Asia/Seoul',
-  hourCycle: 'h23',
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-});
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
+function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -115,14 +100,6 @@ export function isMarketCatalogSnapshot(data: unknown): data is MarketCatalogSna
   return Array.isArray(data.items) && data.items.every(isCatalogItemRecord);
 }
 
-export function parsePositiveNotional(raw: string | null | undefined): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const parsed = parseDecimal(trimmed);
-  return parsed && parsed.gt(0) ? trimmed : undefined;
-}
-
 export function normalizeDirectKrwMarket(raw: string): string | null {
   const trimmed = raw.trim().toUpperCase();
   if (!trimmed) return null;
@@ -156,13 +133,6 @@ export function matchesMarketSearch(entry: UpbitKrwMarketEntryDto, rawQuery: str
     entry.korean_name.toLowerCase().includes(needle) ||
     entry.english_name.toLowerCase().includes(needle)
   );
-}
-
-export function formatKstHms(iso: string | null | undefined): string {
-  if (!iso) return UNAVAILABLE_PLACEHOLDER;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return KST_HMS.format(date);
 }
 
 export function formatExactDecimalNoSymbol(value: string | null | undefined): string {
@@ -295,16 +265,12 @@ export function formatTradeIntensity(raw: string | null | undefined): TradeInten
 export function buildMicrostructureQueryParams(
   market: string,
   levelDepth: 10 | 15,
-  estimateNotionalKrw: string | undefined,
 ): MarketMicrostructureQueryDto {
   return {
     market,
     source: 'realtime_or_rest',
     orderbook_levels: levelDepth,
     trade_limit: MAX_TRADE_ROWS,
-    ...(estimateNotionalKrw
-      ? { estimate_side: 'BID' as const, estimate_notional_krw: estimateNotionalKrw }
-      : {}),
   };
 }
 

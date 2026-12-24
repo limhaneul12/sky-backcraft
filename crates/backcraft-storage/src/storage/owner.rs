@@ -105,7 +105,7 @@ pub struct DatabaseOwner {
 
 /// Name of the thread that owns the SQLite connection, as process listings and
 /// panic messages show it. Fixed here rather than derived from the crate.
-pub(crate) const OWNER_THREAD_NAME: &str = "backcraft-storage";
+const OWNER_THREAD_NAME: &str = "backcraft-storage";
 
 impl DatabaseOwner {
     /// Start the sole connection owner. Call outside an async executor.
@@ -141,7 +141,6 @@ impl DatabaseOwner {
         let startup_time = backcraft_contracts::UtcTimestamp::now();
         let startup_at = startup_time.to_rfc3339();
         let boot_epoch = new_boot_epoch();
-        let builtin_policies = backcraft_contracts::builtin_policy_definitions()?;
         let root_lock = acquire_root_lock(&root)?;
         let queue_state = Arc::new((Mutex::new(CommandQueues::new()), Condvar::new()));
         let owner_queues = Arc::clone(&queue_state);
@@ -162,7 +161,6 @@ impl DatabaseOwner {
                         live_order_control_available,
                         &startup_at,
                     )?;
-                    store.seed_builtin_policies_once(&builtin_policies, startup_time)?;
                     Ok(store)
                 });
                 let mut store = match opened {

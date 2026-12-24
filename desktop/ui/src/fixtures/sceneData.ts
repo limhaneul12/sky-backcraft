@@ -5,7 +5,7 @@ import { NOW, asMarkers, basePrice, kstDate, kstDayStart, kstMinuteNow, fillsAtC
 
 /**
  * Canned read models for screenshots and design review only (`fixtures.html?data=...`), layered on
- * the base fixture client: the routes it does not know (realtime, policies, runs, OAuth, storage,
+ * the base fixture client: the routes it does not know (realtime, policies, runs, storage,
  * datasets, schedules, jobs) are answered here, and the ones it knows get the extra hard rows.
  *
  *  - `hard`    eight live and eight paper sessions, very long strategy names, a multi-market session,
@@ -15,11 +15,13 @@ import { NOW, asMarkers, basePrice, kstDate, kstDayStart, kstMinuteNow, fillsAtC
  *  - `error`   every read fails with a long transport error.
  *  - `empty`   no sessions, no runs, no policies anywhere.
  *  - `nolive`  hard, with the LIVE profit-and-loss book answering "unavailable" and its reason.
+ *  - `readfail` hard, with every live-ops read of a session after its first one failing (the poll comes 15 s later).
+ *  - `readhang` hard, with every live-ops read of a session after its first one, and every control status read after the first 2 s, never answering until it is aborted.
  *
  * The client only reads, so nothing here can write: every handler returns data or throws.
  */
-export type FixtureData = 'default' | 'hard' | 'stale' | 'error' | 'unknown' | 'empty' | 'nolive';
-export const FIXTURE_DATA: readonly FixtureData[] = ['default', 'hard', 'stale', 'error', 'unknown', 'empty', 'nolive'];
+export type FixtureData = 'default' | 'hard' | 'stale' | 'error' | 'unknown' | 'empty' | 'nolive' | 'readfail' | 'readhang';
+export const FIXTURE_DATA: readonly FixtureData[] = ['default', 'hard', 'stale', 'error', 'unknown', 'empty', 'nolive', 'readfail', 'readhang'];
 
 const LONG_NAME = 'S3 RSI 눌림목 변형 — 거래량 확인 후 분할 진입 및 변동성 확대 시 단계 청산 (실험 17안, 파라미터 고원 검증용)';
 const UNKNOWN_CODE = 'AWAITING_OWNER_RECONCILIATION_QUORUM_PENDING_REVIEW_X7';
@@ -215,6 +217,81 @@ function openPositionOf(session: LongSession) {
   return {
     market: session.market, quantity: quantity.toString(), avg_entry_price: average.toFixed(basePrice(session.market) < 1_000 ? 1 : 0),
     ...(session.hardStop ? { hard_stop_price: average.times('0.985').toFixed(basePrice(session.market) < 1_000 ? 1 : 0) } : {}),
+  };
+}
+
+/** The server's stop-readiness answer per held LIVE session; automation-run-sol-13 has none (unknown). */
+const PROTECTION: Record<string, { status: 'READY' | 'BLOCKED'; hard_stop_configured: boolean; blockers: string[] }> = {
+  'automation-run-eth-11': { status: 'READY', hard_stop_configured: true, blockers: [] },
+  'automation-run-xrp-12': { status: 'BLOCKED', hard_stop_configured: false, blockers: ['HARD_STOP_NOT_CONFIGURED', 'INSUFFICIENT_FREE_BALANCE'] },
+};
+
+/**
+ * A LONG LIVE session's open position on the bundle: the account balance in its base asset, the
+ * protection prices (matching the chart's entry and stop lines) and the server's stop readiness.
+ * sol-13's holding does not match the account, so its balance is unread and it has no assessment.
+ */
+function heldPosition(out: any, extra: { id: string; market: string }) {
+  const long = LONG[extra.id];
+  const held = long ? openPositionOf(long) : null;
+  const risk = out.active_session?.account_risk;
+  if (!held || !risk) return;
+  const unverified = Boolean(long!.positionNote);
+  const assessment = PROTECTION[extra.id];
+  // xrp-12's coin sits in an open order, so the sellable quantity falls short.
+  const locked = assessment?.blockers.includes('INSUFFICIENT_FREE_BALANCE') ? held.quantity : '0';
+  out.active_session = {
+    ...out.active_session,
+    // Two m5 bars, as the server's fallback: the fixture clock is floored to the minute.
+    risk: { ...out.active_session.risk, max_feed_age_seconds: 600 },
+    account_risk: {
+      ...risk,
+      balance: {
+        ...risk.balance, base_currency: extra.market.slice(4), base_total: unverified ? null : held.quantity,
+        base_free: unverified ? null : new Decimal(held.quantity).minus(locked).toString(), base_exchange_locked: locked,
+      },
+    },
+    protection: unverified ? null : {
+      average_fill_price: held.avg_entry_price, strategy_reference_price: held.avg_entry_price,
+      stop_loss_trigger_price: held.hard_stop_price ?? null, estimated_liquidation_price: null, protection_active: held.hard_stop_price !== undefined,
+    },
+  };
+  out.position_management = unverified
+    ? {
+        status: 'at-risk',
+        position: 'unknown',
+        reasons: [{ code: 'POSITION_UNKNOWN', severity: 'at-risk', detail: 'balance-total-missing' }],
+        stop_loss: 'unknown',
+        protective_stop: false,
+        max_feed_age_seconds: 600,
+        last_finalized_age_seconds: 0,
+        last_finalized_candle_at: iso(0),
+        recovery_reason: null,
+        session_state: out.active_session.state,
+        can_resume: false,
+        order_control_available: true,
+      }
+    : {
+        status: out.emergency_latched ? 'unmanaged' : 'managed',
+        position: 'held',
+        reasons: out.emergency_latched ? [{ code: 'EMERGENCY_LATCHED', severity: 'unmanaged', detail: null }] : [],
+        stop_loss: held.hard_stop_price !== undefined ? 'armed' : 'none',
+        protective_stop: false,
+        max_feed_age_seconds: 600,
+        last_finalized_age_seconds: 0,
+        last_finalized_candle_at: iso(0),
+        recovery_reason: null,
+        session_state: out.active_session.state,
+        can_resume: false,
+        order_control_available: true,
+      };
+  if (!assessment) return;
+  // Under the emergency latch the server refuses the stop as well.
+  const answer = out.emergency_latched ? { ...assessment, status: 'BLOCKED', blockers: [...assessment.blockers, 'EMERGENCY_STOP'] } : assessment;
+  const observed = new Date().toISOString();
+  out.dashboard = {
+    session: out.active_session, observed_at_utc: observed, feed_observed_at_utc: observed, market_readiness: null,
+    protection_availability: { ...answer, strategy_quantity: held.quantity }, review: null, review_limit_reached: false,
   };
 }
 
@@ -499,17 +576,21 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
     { id: 'automation-long-10', state: 'FAULTED', strategy: 'S4 평균 회귀 (볼린저 20/2.0) + 손절 -0.35% 트레일링', market: 'KRW-ADA', interval: 'm15', startMin: -3500, endMin: -3450 },
   ];
   const extraRoster = extraLive.map((e) => ({
-    session: liveSession(e), strategy_name: e.strategy, sort_rank: e.state === 'RUNNING' ? 0 : 3,
-    status_view: { mode_label: 'LIVE', combined_label: e.state, stop_only: false, has_row_warning: e.state === 'FAULTED', has_error: e.state === 'FAULTED' },
+    session: liveSession(e),
+    strategy_name: e.strategy,
+    sort_rank: e.state === 'RUNNING' ? 0 : 3,
+    status_view: { stop_only: false, has_row_warning: e.state === 'FAULTED', has_error: e.state === 'FAULTED' },
+    holding: 'none' as const,
+    hard_stop_runs: e.state === 'RUNNING' || e.state === 'PAUSED' ? ('runs' as const) : ('unknown' as const),
   }));
 
   /** Eight paper sessions: the five the base knows plus a long name, a recovering one and a paused multi-market one. */
   const paperExtra = () => {
     const src = (paperOverview() as any).sessions[0];
-    const mk = (id: string, name: string, state: string, label: string, tone: string, markets: string[], interval: FixtureInterval) => {
+    const mk = (id: string, name: string, state: string, markets: string[], interval: FixtureInterval) => {
       const s = structuredClone(src);
-      s.session.session_id = id; s.strategy_name = name; s.session.state = state; s.state_label_ko = label; s.state_tone = tone;
-      s.session.decision_interval = interval; s.interval_label_ko = interval === 'm5' ? '5분봉' : '1분봉';
+      s.session.session_id = id; s.strategy_name = name; s.session.state = state;
+      s.session.decision_interval = interval;
       // extraChart carries three fills per market: the counts the overview shows must be the same three.
       const counted = (m: string) => ({ ...structuredClone(src.session.markets[0]), market: m, model_id: `model-${id}-${m}`, fill_count: 3, signal_count: 12, event_count: 27, total_fees: '58.8' });
       s.session.markets = markets.map(counted);
@@ -519,26 +600,27 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
         for (const m of s.session.markets) Object.assign(m, { last_source_event_at: iso(-95), last_finalized_candle_at: iso(-96), last_heartbeat_at: null });
       }
       s.session.event_count = 27 * markets.length;
-      s.market_views = markets.map((m) => ({ ...structuredClone(src.market_views[0]), market: m }));
+      const wsStatus = state === 'PAUSED' ? 'SESSION_PAUSED' : state === 'RECOVERY_REQUIRED' ? 'FEED_DELAYED' : 'REALTIME_OK';
+      s.market_views = markets.map((m) => ({ ...structuredClone(src.market_views[0]), market: m, ws_status: wsStatus }));
       if (state === 'RECOVERY_REQUIRED') { s.session.recovery_cause = 'FEED_GAP'; s.session.recovery_detail = 'KRW-XRP 15:02~15:09 구간 봉 누락, 복구 대기'; }
       return s;
     };
     return [
-      mk('paper-ext-f6', LONG_NAME, unknown ? UNKNOWN_CODE : 'RUNNING', unknown ? UNKNOWN_CODE : '진행 중', unknown ? 'muted' : 'ok', ['KRW-BTC'], 'm1'),
-      mk('paper-ext-g7', 'S4 평균 회귀 (볼린저 20/2.0)', 'RECOVERY_REQUIRED', '복구 필요', 'err', ['KRW-XRP'], 'm1'),
-      mk('paper-ext-h8', 'S1 추세 추종 (EMA 정렬) 멀티마켓', 'PAUSED', '일시 정지', 'warn', ['KRW-BTC', 'KRW-ETH', 'KRW-SOL'], 'm5'),
+      mk('paper-ext-f6', LONG_NAME, unknown ? UNKNOWN_CODE : 'RUNNING', ['KRW-BTC'], 'm1'),
+      mk('paper-ext-g7', 'S4 평균 회귀 (볼린저 20/2.0)', 'RECOVERY_REQUIRED', ['KRW-XRP'], 'm1'),
+      mk('paper-ext-h8', 'S1 추세 추종 (EMA 정렬) 멀티마켓', 'PAUSED', ['KRW-BTC', 'KRW-ETH', 'KRW-SOL'], 'm5'),
     ];
   };
   const paperExtraMarkets = (id: string) => (paperExtra().find((s: any) => s.session.session_id === id) as any)?.session.markets.map((m: any) => m.market) as string[] | undefined;
 
-  const policies: Array<[string, string, string, 'USER' | 'BUILTIN', number, number, number, number, boolean]> = [
-    ['policy-s3-rsi', 'S3 RSI 눌림목', 'S3', 'USER', 6, 4, 1, 1, true],
-    ['policy-eth-longname', LONG_NAME, 'S3', 'USER', 4, 1, 1, 0, true],
-    ['policy-s5', 'S5 변동성 돌파', 'S5', 'BUILTIN', 1, 2, 1, 0, true],
-    ['policy-s1', 'S1 추세 추종 (EMA 정렬)', 'S1', 'BUILTIN', 3, 5, 0, 0, true],
-    ['policy-s2', 'S2 돌파 (채널 20/10)', 'S2', 'BUILTIN', 1, 0, 0, 0, false],
+  const policies: Array<[string, string, string, 'USER', number, number, number, number, boolean]> = [
+    ['policy-s3-rsi', 'S3 RSI 눌림목', 'OTHER', 'USER', 6, 4, 1, 1, true],
+    ['policy-eth-longname', LONG_NAME, 'OTHER', 'USER', 4, 1, 1, 0, true],
+    ['policy-s5', 'S5 변동성 돌파', 'OTHER', 'USER', 1, 2, 1, 0, true],
+    ['policy-s1', 'S1 추세 추종 (EMA 정렬)', 'OTHER', 'USER', 3, 5, 0, 0, true],
+    ['policy-s2', 'S2 돌파 (채널 20/10)', 'OTHER', 'USER', 1, 0, 0, 0, false],
     ['policy-x', '실험 임시 전략 (미참조)', 'OTHER', 'USER', 2, 0, 0, 0, false],
-    ['policy-bh', '단순 보유 (대조군)', 'BUY_AND_HOLD', 'BUILTIN', 1, 3, 0, 0, true],
+    ['policy-bh', '단순 보유 (대조군)', 'OTHER', 'USER', 1, 3, 0, 0, true],
   ];
   const runs: Array<[string, string]> = [
     ['run-2026-12-17-btc-s3-walkforward-a1b2c3', 'COMPLETED'],
@@ -561,14 +643,6 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
     storageMaintenanceGrowth: () => ({
       sample: { observed_at_utc: iso(0), database_scope_digest: HASH, usage: { sqlite_allocated_bytes: 1, sqlite_live_bytes: 1, sqlite_reusable_bytes: 0, sqlite_wal_bytes: 0, sqlite_effective_bytes: 1, raw_bytes: 1, sealed_ledger_bytes: 1, exports_bytes: 1, managed_backup_bytes: 1, total_managed_bytes: 1 } },
       comparison: null,
-    }),
-    fetchOAuthGrants: () => ({
-      oauth_enabled: true, issuer: 'https://backcraft.example.test', total_active_access_tokens: 3, total_active_refresh_tokens: 2, total_persisted_refresh_grants: 2,
-      clients: empty ? [] : [
-        { client_id: 'codex-cli', client_name: 'Codex CLI', active_scopes: ['mcp', 'trading:read', 'trading:control'], active_access_tokens: 2, active_refresh_tokens: 1, persisted_refresh_grants: 1, has_active_grant: true, latest_refresh_expires_at_utc: iso(60 * 24 * 20), pinned: true },
-        { client_id: 'dyn-7f3a9c0e5b2d41f88a7c6e1d90b3a5c2', client_name: null, active_scopes: ['mcp', 'trading:read', 'trading:control', 'research:read', 'policy:write'], active_access_tokens: 1, active_refresh_tokens: 1, persisted_refresh_grants: 1, has_active_grant: true, latest_refresh_expires_at_utc: iso(60 * 24 * 3) },
-        { client_id: 'probe', client_name: 'Probe (만료됨)', active_scopes: [], has_active_grant: false },
-      ],
     }),
     fetchDatasetsCatalog: () => ({
       total_count: empty ? 0 : 7, unreferenced_count: empty ? 0 : 3,
@@ -602,12 +676,9 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
     }),
     policyQueryList: () => ({ items: [], total_count: 0, returned_count: 0 }),
     fetchRunChartBundle: (p: any) => runBundle(p.run_id, p.model_id),
-    resultQuerySummary: (id: string) => runBundle(id).summary,
     resultQueryLedger: (p: { run_id: string; model_id?: string | null; section: LedgerSectionName }) => (empty
       ? { section: p.section, page: { items: [], total_count: 0, returned_count: 0, next_cursor: null, truncated_reason: null } }
       : ledgerPage(p.section, p.run_id, p.model_id ?? 'model-btc')),
-    upbitAccountBalances: () => ({ items: [], observed_at_utc: iso(0) }),
-    upbitOrdersOpen: () => ({ items: [], page: 1, limit: 50 }),
   };
 
   const after: Record<string, (r: any, args: any[]) => any> = {
@@ -618,24 +689,40 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
     },
     fetchLiveOpsBundle: (r, args) => {
       if (empty) {
-        return { ...r, roster: [], active_session: null, fills: [], decisions: [], live_status: { ...r.live_status, state: 'NO_SESSION', session_id: null, market: null, headline_ko: '실행 중인 실거래 세션이 없습니다', cause_ko: '새 세션을 만들면 이곳에 표시됩니다' } };
+        return {
+          ...r,
+          roster: [],
+          active_session: null,
+          fills: [],
+          decisions: [],
+          rejected_adoption_requests: { items: [], returned_count: 0, total_count: 0, next_cursor: null },
+          live_status: { ...r.live_status, state: 'NO_SESSION', session_id: null, market: null, headline_ko: '실행 중인 실거래 세션이 없습니다', cause_ko: '새 세션을 만들면 이곳에 표시됩니다' },
+        };
       }
       const out = { ...r, roster: [...r.roster, ...extraRoster] };
       const extra = extraLive.find((e) => e.id === args[0]?.selected_session_id);
       if (extra) {
         const chart = liveChartOf(extra, {});
-        out.active_session = { ...liveSession(extra), risk: r.active_session?.risk, account_risk: r.active_session?.account_risk };
+        const risk = r.active_session?.account_risk;
+        out.active_session = {
+          ...liveSession(extra), risk: r.active_session?.risk,
+          account_risk: risk && { ...risk, capabilities: { ...risk.capabilities, can_pause: extra.state === 'RUNNING', can_resume: extra.state === 'PAUSED', can_stop: true } },
+        };
         out.active_strategy_name = extra.strategy;
         out.fills = chart.markers.map((m, n) => ({
           trade_uuid: `${extra.id}-fill-${n}`, client_identifier: `${extra.id}-order-${n}`, market: extra.market, side: m.side, price_krw: m.price, volume: m.quantity,
           funds_krw: notionalKrw(m.price, m.quantity), observed_at_utc: m.time_utc,
         }));
+        heldPosition(out, extra);
         const faulted = extra.state === 'FAULTED';
         out.live_status = extra.state === 'RUNNING' ? { ...r.live_status, session_id: extra.id, market: extra.market, holdings: null } : {
           ...r.live_status, state: unknown ? 'UNKNOWN' : faulted ? 'FAULTED' : 'PAUSED', session_id: extra.id, market: extra.market, alert: faulted,
           headline_ko: unknown ? UNKNOWN_CODE : faulted ? '이 세션에 장애가 있습니다' : '일시 정지 중입니다',
           cause_ko: unknown ? '서버가 알려 준 상태 코드를 해석하지 못했습니다' : faulted ? '미해결 주문 2건을 대조하기 전에는 새 주문을 내지 않습니다' : '사람이 멈춘 세션입니다',
           detail_codes: unknown ? [UNKNOWN_CODE] : faulted ? ['ORDER_STATE_UNKNOWN_AFTER_TIMEOUT'] : [],
+          ...(extra.state === 'PAUSED'
+            ? { next_action: { id: 'RESUME', label_ko: '세션 재개…', enabled: true, disabled_reason_ko: null, who: 'AI_OR_OWNER', tool_hint: null, target_session_id: extra.id } }
+            : {}),
         };
       } else if (unknown && out.active_session) {
         out.live_status = {
@@ -660,6 +747,7 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
         };
       }
       out.roster = out.roster.map((row: any) => (row.session.session_id === RELEASABLE_ID ? { ...row, session: { ...row.session, releasable_quantity: RELEASABLE_QTY } } : row));
+      if (!extra && out.active_session) out.active_session = { ...out.active_session, unresolved_order_count: OPEN_ORDERS.length };
       out.orders = extra ? [] : OPEN_ORDERS.map((o) => ({ ...o, created_at_utc: iso(o.ageMin), updated_at_utc: iso(o.ageMin + 1) }));
       if (stale && out.active_session?.account_risk) {
         const risk = out.active_session.account_risk;
@@ -681,7 +769,7 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
       : stale ? { ...r, partial: true, roster_truncated: true, notes: ['세션 2개의 평가를 읽지 못해 나머지 합계만 보입니다'] } : r),
     fetchPaperOverview: (r) => {
       if (empty) {
-        return { active_count: 0, stopped_count: 0, recent_reconnects: [], sessions: [], ws_banner: { tone: 'muted', pulse: false, headline_ko: '진행 중인 모의 세션이 없습니다', events_last_60s: 0, last_received_at_utc: null, recovery_pages_scanned: null, recovery_page_limit: null } };
+        return { active_count: 0, stopped_count: 0, recent_reconnects: [], sessions: [], ws_banner: { state: 'IDLE', is_recovering: false, events_last_60s: 0, last_received_at_utc: null, recovery_pages_scanned: null, recovery_page_limit: null } };
       }
       const sessions = [...r.sessions, ...paperExtra()].map((s: any) => (s.session.session_id === 'paper-m1-btc-a1'
         ? { ...s, session: { ...s.session, created_at: iso(LONG['paper-m1-btc-a1']!.firstOpenMin), started_at: iso(LONG['paper-m1-btc-a1']!.firstOpenMin), event_count: 108, markets: s.session.markets.map((m: any, i: number) => (i === 0 ? { ...m, fill_count: 12, signal_count: 48, event_count: 108, total_fees: '235.2' } : m)) } }
@@ -695,9 +783,10 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
             ...x.session, last_evaluated_at: x.session.last_evaluated_at ? iso(-72) : null,
             markets: x.session.markets.map((m: any) => ({ ...m, last_source_event_at: iso(-71), last_finalized_candle_at: m.last_finalized_candle_at ? iso(-72) : null, last_heartbeat_at: iso(-71), freshness: 'STALE' })),
           },
+          market_views: x.market_views.map((mv: any) => ({ ...mv, ws_status: 'FEED_DELAYED' })),
         }));
       }
-      if (stale) out.ws_banner = { tone: 'err', pulse: false, headline_ko: '업비트 WebSocket 수신이 끊겼습니다 · 마지막 시세 71분 전', events_last_60s: 0, last_received_at_utc: iso(-71), recovery_pages_scanned: 14, recovery_page_limit: 40 };
+      if (stale) out.ws_banner = { state: 'STALE', is_recovering: false, events_last_60s: 0, last_received_at_utc: iso(-71), recovery_pages_scanned: 14, recovery_page_limit: 40 };
       return out;
     },
     // `book: 'LIVE'` asks for the realized-only live curve; any other request is the paper book.
@@ -708,7 +797,24 @@ export function withSceneData(baseClient: McpDesktopClient, data: Exclude<Fixtur
     tradingControl: (r) => (stale ? { ...r, observed_at_utc: iso(-60 * 52) } : r),
   };
 
+  const bundleReads = new Set<string>();
+  const controlSince: Record<string, number> = {};
   const call = async (name: string, args: any[]) => {
+    // Control status reads answer for the first 2 s (StrictMode's remount included), then hang like the bundle.
+    if (data === 'readhang' && (name === 'tradingControl' || name === 'liveOrderControl') && args[0]?.action === 'status') {
+      const since = (controlSince[name] ??= Date.now());
+      const signal = args[1] as AbortSignal | undefined;
+      if (Date.now() - since > 2_000) return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
+    }
+    if ((data === 'readfail' || data === 'readhang') && name === 'fetchLiveOpsBundle') {
+      const id = String(args[0]?.selected_session_id ?? '');
+      if (bundleReads.has(id) && data === 'readhang') {
+        const signal = args[1] as AbortSignal | undefined;
+        return new Promise((_, reject) => signal?.addEventListener('abort', () => reject(signal.reason)));
+      }
+      if (bundleReads.has(id)) throw new Error('Desktop API /desktop/ui/fetchLiveOpsBundle failed (503): {"error":"STORAGE_BUSY_WAL_CHECKPOINT_IN_PROGRESS"}');
+      bundleReads.add(id);
+    }
     if (data === 'error') {
       throw new Error(`Desktop API /desktop/ui/${name} failed (503): {"error":"STORAGE_BUSY_WAL_CHECKPOINT_IN_PROGRESS","detail":"read replica lagging by 48s"}`);
     }

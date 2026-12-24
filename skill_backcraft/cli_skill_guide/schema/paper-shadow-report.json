@@ -427,8 +427,6 @@
             "TREND_INVALIDATED",
             "RSI_RECOVERY",
             "HOLDING_TIMEOUT",
-            "EVIDENCE_UNAVAILABLE",
-            "EVIDENCE_OVERLAY",
             "REBALANCE_BAND",
             "NO_ACTION",
             "CAPITAL_BLOCKED",
@@ -477,7 +475,6 @@
         "NO_ACTION",
         "CAPITAL_BLOCKED",
         "RULE_BLOCKED",
-        "EVIDENCE_UNAVAILABLE",
         "ORDER_UNFILLED",
         "SIGNAL_EXPIRED"
       ]

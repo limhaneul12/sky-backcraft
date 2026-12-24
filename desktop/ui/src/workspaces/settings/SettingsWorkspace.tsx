@@ -10,7 +10,6 @@ import { ErrorBanner, StatusBadge } from '@/components/ui/Primitives';
 import { deriveQueryStatus } from '@/components/ui/QueryState';
 import { SYSTEM_PANEL_ANCHORS, TRANSPORT_LABEL_KO } from '../system/systemWorkspaceModel';
 import { RuntimeAndLoopbackSection } from '../system/RuntimeAndLoopbackSection';
-import { OAuthClientsSection } from '../system/OAuthClientsSection';
 import { StorageAndBackupSection } from '../system/StorageAndBackupSection';
 import { DatasetsAndSchedulesSection } from '../system/DatasetsAndSchedulesSection';
 
@@ -117,7 +116,6 @@ export function SettingsWorkspace() {
         <SettingCard id="set-data-root" title="데이터 루트" icon={<HardDrive className="w-4 h-4 text-[var(--primary)]" />}>
           <DataRootControl hostBusy={hostBusy} setHostBusy={setHostBusy} />
         </SettingCard>
-        <OAuthClientsSection dataRoot={dataRoot} onError={setErrorMsg} />
         <RuntimeAndLoopbackSection hostBusy={hostBusy} setHostBusy={setHostBusy} onError={setErrorMsg} />
         <StorageAndBackupSection
           dataRoot={dataRoot}

@@ -4,7 +4,6 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { McpDesktopClient } from '@/lib/api';
 import type { PolicyConditionRole, PolicyRevision, PolicyRevisionRef } from '@/lib/contracts';
 import { QueryState } from '@/components/ui/QueryState';
-import { STRATEGY_LABEL_KO } from '../strategy/strategyWorkspaceModel';
 import { describeIndicator, describeRule, describeTarget, indicatorLabels } from './policyRuleText';
 
 const ROLE_KO: Record<PolicyConditionRole, string> = {
@@ -75,16 +74,8 @@ export function PaperPolicyRules({
 }
 
 function RevisionRules({ revision }: { revision: PolicyRevision }) {
-  const { definition, family, revision_number: number } = revision.snapshot;
-  const program = definition.program;
-  if (program.kind !== 'RULES') {
-    return (
-      <p className="text-[var(--muted-foreground)]">
-        내장 전략 · {STRATEGY_LABEL_KO[family] ?? family} · 리비전 r{number}
-      </p>
-    );
-  }
-  const rules = program.program;
+  const { definition, revision_number: number } = revision.snapshot;
+  const rules = definition.program.program;
   const labels = indicatorLabels(rules.indicators);
   const roleOf = (ruleId: string) => {
     const found = rules.condition_roles?.find((decl) => decl.ast_path.startsWith(`rule:${ruleId}:`) && decl.role !== 'UNSPECIFIED');

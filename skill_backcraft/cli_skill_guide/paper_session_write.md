@@ -10,7 +10,7 @@ Side effect: write. Creates no orders and touches no account.
 
 | action | Required | Purpose |
 |---|---|---|
-| `start` | `request_id`, `policy_ref`, `decision_interval`, `execution_resolution`, `latency_ms`, `execution`, `markets` | create and start a session |
+| `start` | `request_id`, `policy_ref`, `decision_interval`, `execution_resolution`, `latency_ms`, `execution`, `markets` (+ optional `orderbook_execution`) | create and start a session |
 | `pause`, `resume`, `stop` | `request_id`, `session_id`, `expected_sequence` | change state; `stop` is irreversible |
 
 - `policy_ref` is an exact `{policy_id, revision_id, definition_digest}` from `policy_write` or
@@ -18,6 +18,12 @@ Side effect: write. Creates no orders and touches no account.
 - `markets[]`: 1..20 entries `{market, initial_cash, costs, market_rules}`; `market_rules` accepts only
   `{"kind":"SIMULATED_SCENARIO", assumption_label, min_notional, quantity_step, ticks}`.
 - `execution`: `NEXT_BAR_OPEN` (`participation_cap`), `PASSIVE_BUY`, `PASSIVE_LIMIT`.
+- `orderbook_execution` (optional): `{"max_orderbook_age_seconds": 1..=120 (default 15), "max_spread_bps"?: "<decimal>", "max_estimated_slippage_bps"?: "<decimal>"}`.
+  When set, genuinely live finalized candles execute immediately at `candle.close_time_utc` against a fresh
+  Upbit `OrderbookSnapshot` VWAP (no synthetic slippage double-counting), while historical catch-up candles
+  automatically fall back to causal `NEXT_BAR_OPEN` so live books never leak into past bars. `paper_session_query`
+  `start_options` also exposes the `"upbit-krw-spot-realistic"` preset (`1,000,000 KRW`, `5 bps` fees,
+  `5,000 KRW` minimum order, 11 Upbit KRW tick bands, and live orderbook VWAP defaults).
 - `expected_sequence` must equal the session's current `sequence` (from the last `get` or receipt).
 - There is no `mode` field: this tool cannot start real trading. Do not use it in place of the LIVE
   strategy tools.
@@ -68,6 +74,47 @@ Side effect: write. Creates no orders and touches no account.
 Then `{"action":"pause","request_id":"paper-pause-001","session_id":"paper-session-514d…","expected_sequence":0}`
 gives `sequence` 1 and `PAUSED`; `resume` with `expected_sequence:1` gives 2 and `RUNNING`; `stop` with 2
 gives 3 and `STOPPED`.
+
+Real-time orderbook VWAP execution example:
+
+```json
+{
+  "action": "start",
+  "request_id": "paper-start-vwap-001",
+  "policy_ref": {
+    "policy_id": "policy-4de00c1b7c2d908950acb5bd017aec41f4f064045962a01c2f917d9973b265b9",
+    "revision_id": "policy-revision-ea55192a516662ef2aecf34ceb14ee0d4f395d1f9666f69ec14d6394264fcc17",
+    "definition_digest": "ab88deaf26baf2916d18aadaa2ab4e513faa2f54f1fe8c13aabf6a22a6aeee59"
+  },
+  "decision_interval": "m5",
+  "execution_resolution": "m5",
+  "latency_ms": 0,
+  "execution": {"kind": "NEXT_BAR_OPEN", "participation_cap": "0.01"},
+  "orderbook_execution": {
+    "max_orderbook_age_seconds": 15,
+    "max_spread_bps": "30",
+    "max_estimated_slippage_bps": "30"
+  },
+  "markets": [
+    {
+      "market": "KRW-BTC",
+      "initial_cash": "1000000",
+      "costs": {
+        "buy_fee_bps": "5", "sell_fee_bps": "5", "maker_fee_bps": "5",
+        "half_spread_bps": "0", "slippage_bps": "0", "impact_bps": "0",
+        "assumption_label": "Upbit KRW spot 5bp fee with live orderbook VWAP"
+      },
+      "market_rules": {
+        "kind": "SIMULATED_SCENARIO",
+        "assumption_label": "Upbit KRW spot realistic 5000 KRW min order, 1000 KRW tick",
+        "min_notional": "5000",
+        "quantity_step": "0.00000001",
+        "ticks": [{"lower_bound": "0", "tick": "1000"}]
+      }
+    }
+  ]
+}
+```
 
 ## Notes
 

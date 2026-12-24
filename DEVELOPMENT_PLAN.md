@@ -36,7 +36,7 @@
 
 **현상**  시세 구독이 0개이면 연결을 만들지 않는다. 기존 화면에서는 허용 IP, 키와 권한 오류가 모두 같은 인증 실패로 보인다. 계좌 재시작 요청이 접수된 시점과 실제 준비 시점도 다르다.
 
-- [저장소](crates/backcraft-storage/src/storage/realtime_store.rs)에서 봉 처리 의무가 있는 일시정지 LIVE도 구독과 누락 복구 대상에 포함한다. 종료 세션은 제외하고 일봉은 REST로 유지한다.
+- [저장소](crates/backcraft-storage/src/storage/market/realtime_store.rs)에서 봉 처리 의무가 있는 일시정지 LIVE도 구독과 누락 복구 대상에 포함한다. 종료 세션은 제외하고 일봉은 REST로 유지한다.
 - [비공개 연결](crates/backcraft-upbit/src/upbit/realtime.rs)과 [실시간 상태](crates/backcraft-runtime/src/jobs/realtime_runtime.rs)에서 연결·구독·잔고 및 미체결 주문 대조를 구분한다. 업비트가 보낸 고정 오류 이름만 해석하고 원문·키·JWT·잔액은 노출하지 않는다. 원인이 불명확하면 추정하지 않는다.
 - [연결 화면](desktop/ui/src/components/TelemetryFooterAndWsDrawer.tsx)에서 구독 없음, 연결 중, 복구 중, 인증 거절, 준비 완료를 구분한다. 즉시 갱신은 조회만 한다. 계좌 재시작은 한 번 요청하고 새 상태를 조회한다. 시간 초과는 미확인으로 남긴다.
 - **인수**  임시 DB에서 KRW-BTC 1분 봉 1개 구독, 수신·Pong·REST 대조·준비·정상 종료를 확인한다. 비공개는 실제 앱에서 계좌 연결 1개와 두 구독(`myOrder`, `myAsset`), 초기 REST 대조, 준비 상태를 확인한다. 거래가 없는 동안 이벤트 수 0은 허용한다. 장애·권한 거절·키 교체는 격리된 테스트로 보완한다.
@@ -53,7 +53,7 @@
 
 ### 03 · 체결 순서와 수수료의 일관성
 
-같은 초에 매수·매도가 발생하면 [계좌 원장](crates/backcraft-storage/src/storage/automation_store.rs)은 기록 순서를 사용하지만 [복기](crates/backcraft-reporting/src/reporting/automation_review.rs)는 거래 UUID로 순서를 정할 수 있다.
+같은 초에 매수·매도가 발생하면 [계좌 원장](crates/backcraft-storage/src/storage/live/automation_store.rs)은 기록 순서를 사용하지만 [복기](crates/backcraft-reporting/src/reporting/automation_review.rs)는 거래 UUID로 순서를 정할 수 있다.
 
 - 거래소의 검증된 시간·순서와 로컬 수신 순서를 구분한다. 같은 시간이면 모든 조회 경로가 동일한 영속 순번으로 정렬한다. UUID는 중복 제거에 사용한다. 과거 순서를 확정할 수 없는 건에 표시를 남긴다.
 - 세션 성과, 일일 결산, 매매별 손익, CSV의 정렬 규칙을 공유한다. 주문 수수료는 체결대금 비례 배분 후 마지막 체결에 반올림 잔차를 반영한다.
@@ -63,14 +63,14 @@
 
 기존 전체 복기는 5만 건 또는 32MiB를 넘으면 제한된다. 한도 초과가 무거래일로 기록되지 않게 한다.
 
-- [복기 조회](crates/backcraft-storage/src/storage/automation_review.rs)를 기간과 고정된 원장 버전으로 조회한다. 기초 수량·원가·누적 수수료를 앞선 검증 지점에서 이어받는다. 기존 전체 내보내기와 호환한다.
+- [복기 조회](crates/backcraft-storage/src/storage/live/automation_review.rs)를 기간과 고정된 원장 버전으로 조회한다. 기초 수량·원가·누적 수수료를 앞선 검증 지점에서 이어받는다. 기존 전체 내보내기와 호환한다.
 - 판단은 판단 시각, 체결은 거래소 체결 시각, 지연 수신은 로컬 기록 시각으로 구분한다. 조회 중 지연 체결이 도착하면 기존 버전을 유지하고 정정 버전을 발행한다.
 - **인수**  5만 건 및 32MiB 각각을 넘긴 장기 자료에서 특정 KST 하루를 제한된 메모리로 읽는다. 페이지 이동 중 중복·누락이 없고, 날짜별 합계가 독립적으로 계산한 원장과 일치한다. 자료 부족·조회 실패·실제 0건을 구분한다.
 
 ### 05 · 계좌 공통 한도와 전략별 배정 자본
 
 - 헤테라키가 승인한 자본 배정과 회수에 전략·세션·승인 ID, 금액, 유효 기간과 버전을 기록한다. 계좌 전체 한도와 전략별 주문액·노출·손실·손절 설정을 분리한다. 계좌 한도가 상한이다.
-- [주문 승인 경로](crates/backcraft-storage/src/storage/automation_store.rs)에서 가용 현금과 수수료를 포함한 예약을 한 트랜잭션에서 처리한다. 수동 보유분, 외부 입출금, 미확정 주문, 보류 자금은 따로 관리한다.
+- [주문 승인 경로](crates/backcraft-storage/src/storage/live/automation_store.rs)에서 가용 현금과 수수료를 포함한 예약을 한 트랜잭션에서 처리한다. 수동 보유분, 외부 입출금, 미확정 주문, 보류 자금은 따로 관리한다.
 - **인수**  두 전략이 동시에 동일 현금을 요청해도 이중 예약되지 않는다. 부분 체결·주문 취소·재시작 뒤 배정액과 잔액이 일치한다. 손실 한도에 도달하면 신규 위험을 차단하고 위험 축소 주문은 기존 안전 조건을 적용한다. 과거 자본 귀속을 추정해 채우지 않는다.
 
 ### 06 · 개별 매매일지와 전략 성과
@@ -167,4 +167,4 @@
 | 단계 C (`06`·`07`) | `06` `automation_session_query(action="trade_episodes")` `0→양수→0` 매매 에피소드·인과 MFE/MAE 해상도 미확인 규약(`UNKNOWN_INTRABAR_RESOLUTION` 등)·`performance.episode_summary` 및 단일 권위 가중평균 원가 보존(`remove_pro_rata_cost`); `07` `automation_session_query(action="daily_settlement")` KST 4축 자산 분해·세션별 `source_digest` 보존·마이그레이션 `0031` 전후 `DebriefSourceDigestVersion`(`ALEXANDRIA_RECEIPT_PRE_V31_DIGEST_BOUNDARY`) 버전 경계·서버 소유자 경유 CLI-only `daily_debrief_receipt` 도구(`.cli-endpoint.json` 자동 라우팅)·복기 화면 다중 세션 확인서 바인딩; 3개 스킬 트리(`cli-daily_debrief_receipt.md` 추가)·운영 문서·`package-plugin.py`·`plugin-marketplace/README.md`·`test_skill_contract_sync.py` 동기화; `docs/schema/*.json` 113개(`sha256=d2f7db8d8fe7`)·UI `schemaManifest.ts`·`MCP_SURFACE_DIGEST` 재고정 | 로컬 게이트 통과(Rust 소스 해시 `d84b55c52d0a`): `cargo xtask rules`·`fmt --check`, `make check`(Rust 1,183 통과·9 제외, Python 31 통과, `make verify-helper` `migration_schema_version=31` 재시작 보존), `make native-check`(스키마 113개 `sha256=d2f7db8d8fe7`, `tsc`, UI Vitest 833 통과, `vite build`, 데스크톱 Rust 33 통과·1 제외, `SkyBackcraft --self-test` 통과). 단계 A 잔여 경계 `#7`(v31 `debrief_source_digest`) 비파괴적 해결 확인 |
 | 단계 D (`08`·`05`) | `08` 마이그레이션 `0032_strategy_adoption_approvals.sql`(불변 승인 원장·계좌별 정책·세션 바인딩·추가 전용 감사)·`automation_adoption_write`·`approval_check`/`approval_get`/`approvals`/`adoption_policy`/`adoption_audit`, 결과 전 합격 기준 인과 검증(`criteria_frozen_at_utc <= evaluation_completed_at_utc`), 단일 필드 변조 차단, 레거시 관찰 우선 후 별도 바인딩, 운영 중 승인 만료 시 신규 매수 차단(`APPROVAL_EXPIRED_NEW_ENTRY_BLOCKED`) 및 보류 정책('즉시 청산 후 일시정지'·'묶인 상태 손절 매도 단독 통과') 비강제; `05` 마이그레이션 `0033_strategy_capital_allocations.sql`(계좌 공통 상한·승인 연동 전략 자본 배정/회수 CAS 원장·추가 전용 이벤트)·`automation_capital_write`·`account_capital_cap`/`session_capital`/`capital_allocations`/`capital_events`, `Immediate` 단일 트랜잭션 현금·수수료 예약 및 5버킷 분리(`UserHeld`·외부 입출금·미확정 주문·보류 자금·전략 가용 현금), 과거 자본 미추정(`unattributed_legacy_session`), checked 원가 제거(`remove_pro_rata_basis`) 및 `#[expect]` 정리; 3개 스킬 트리·운영 문서·`package-plugin.py`·`plugin-marketplace/README.md`·`test_skill_contract_sync.py` 동기화; `docs/schema/*.json` 119개(`sha256=b44d126b1d3d`)·UI `schemaManifest.ts`·`MCP_SURFACE_DIGEST` 재고정 | 로컬 게이트 통과(Rust 소스 해시 `359a119c3840`): `cargo xtask rules`·`fmt --check`, `make check`(Rust 1,201 통과·9 제외, Python 31 통과, `make verify-helper` `migration_count=33`·`migration_schema_version=33` 재시작 보존), `make native-check`(스키마 119개 `sha256=b44d126b1d3d`, `tsc`, UI Vitest 833 통과, `vite build`, 데스크톱 Rust 33 통과·1 제외, `SkyBackcraft --self-test` 통과), CodeGraph(`497` 파일·`17,803` 노드·`103,271` 엣지·파싱 오류 `0`) 및 `/codebase-refactor-guardian` 감사 통과 |
 | 최종 비파괴 마감 검증 (`2026-12-13~14 KST`, 소스 해시 `359a119c3840` 무변경) | **Lane 1** Linux 컨테이너 `make ci`(`rust:1.98.0-bookworm`), **Lane 2** macOS `make package`(앱 번들·플러그인 ZIP), **Lane 3** 운영 DB 읽기 전용 `.backup()` 복사본 `v30→v33` 마이그레이션 리허설, **Lane 4** 옵트인 `#[ignore]` 스모크 및 실행 중 설치 앱 읽기 전용 상태 확인, **Lane 5** 릴리즈 바이너리 격리 환경 헤테라키 다중 역할(CLI·OAuth `mcp`/`trading:read`/`trading:control`·승인·자본·일일 결산·확인서 저장) E2E 리허설 | **전 5개 레인 통과**: Lane 1 `make ci` 통과(Rust 1,201 통과·9 제외, 스크립트 28 통과·gitignored 3 제외, Linux `verify-helper` `migration_schema_version=33`·`helper_sha256=2fccd3271a8a`); Lane 2 `make package` 통과(`helper_sha256=218fffd702ab`, 플러그인 ZIP `sha256=f67ecaca2cb3` 70파일·5스킬, `/tmp` 스테이징·복원 번들 `codesign --verify --deep --strict`·`--self-test`·`verify_helper` `v33` 통과; `~/Documents` 아래 `dist/` 경로는 macOS FileProvider 확장속성으로 스테이징·복원본 기준 검증); Lane 3 운영 `lab.sqlite` 격리 복사본 `v30→v33` 업그레이드(`integrity_check=ok`, `foreign_key_check=0`, 7테이블 행 수 100% 보존, 원본 DB 무변경); Lane 4 Keychain·격리 작업·업비트 실공개 WS/REST(`realtime_public_smoke` `connections=1·received=true·pong=true·per_key_ready=true`) 통과 및 실행 중 `2026-12-12` 설치 앱(`58ec73284f9b`, `SIMULATED_ONLY`, `live_trading_enabled=false`, `IDLE`) 무변경 확인; Lane 5 격리 헤테라키 E2E 통과(CLI 연구·OAuth `trading:read` 갱신 후 전송 OFF 및 제어 5종 거부·승인 미승인/변조 차단·자본 상한 초과 거부·결산 확인서 CLI 저장/멱등/변조 차단, 실거래소 호출·비밀 누출 0건) |
-| 운영자 승인 필요 및 미실행 범위 | 실행 중 설치 앱(`~/Applications/Sky Backcraft.app`) 교체 및 `make verify-install`, 실키 기반 업비트 비공개 연결 재검증(`actual_provider_private_stream_smoke_is_read_only`), `§4 6단계` 제한 실주문·취소·체결·수익성·장기 무인 운용, 머신 전용 과거 픽스처 테스트(`p1_public_paper_recovery`·`v3_saved_copy_review`) | 미실행(운영자 승인·외부 픽스처/비밀키 게이트로 격리 유지; 비공개 스모크와 픽스처 테스트는 fail-closed 거절 동작만 확인) |
+| 운영자 승인 필요 및 미실행 범위 | 실행 중 설치 앱(`~/Applications/Sky Backcraft.app`) 교체 및 `make verify-install`, 실키 기반 업비트 비공개 연결 재검증(`actual_provider_private_stream_smoke_is_read_only`), `§4 6단계` 제한 실주문·취소·체결·수익성·장기 무인 운용, 머신 전용 과거 픽스처 테스트(`p1_public_paper_recovery`, `v3_saved_copy_review`)는 대상 세션·스냅숏이 더 이상 존재하지 않아 2026-12-22 폐기 | 미실행(운영자 승인·비밀키 게이트로 격리 유지; 비공개 스모크는 fail-closed 거절 동작만 확인) |

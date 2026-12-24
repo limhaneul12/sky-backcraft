@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest';
 import type { GateModelDto } from '@/lib/contracts';
 import { ReadinessGate } from '@/workspaces/liveops/ReadinessGate';
 import type { AutomationExternalAccountFlowProjection } from '@/lib/contracts';
-import { causeRemedyOf, deriveCauseLadder, describeAccountFlowFacts } from './causes';
+import { deriveCauseLadder, describeAccountFlowFacts } from './causes';
 import { renderRemedy } from './remedy';
 import { adaptGateModel } from './readiness';
 
 const FLOW_TEXT = '계좌 잔고가 장부와 다릅니다';
-const FLOW_ACTION = renderRemedy(causeRemedyOf('LIVE_ACCOUNT_FLOW_UNRECONCILED')) ?? '';
+const FLOW_ACTION = renderRemedy(deriveCauseLadder(['LIVE_ACCOUNT_FLOW_UNRECONCILED'])!.root.remedy) ?? '';
 
 describe('deriveCauseLadder', () => {
   it('ranks emergency stop, send switch and control, then account flow, readback, reconciliation, feed, limits, session state', () => {
@@ -164,7 +164,6 @@ function gateDto(overrides: Partial<GateModelDto['headline']>): GateModelDto {
     headline: {
       glyph: 'error',
       text: '신규 진입 차단 · 사유 3건 — 세션 미실행, 실주문 전송 꺼짐, 기타 사유',
-      text_with_glyph: '◆ 신규 진입 차단 · 사유 3건',
       reason_count: 3,
       reasons: ['세션 미실행', '실주문 전송 꺼짐', '기타 사유'],
       raw_reasons: [],

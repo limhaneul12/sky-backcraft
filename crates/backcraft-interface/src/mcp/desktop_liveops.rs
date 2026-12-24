@@ -1,11 +1,11 @@
 //! Desktop UI `LiveOps` single-round-trip bundle (`POST /desktop/ui/live-ops-bundle`).
 //!
 //! Consolidates the `LiveOps` domain logic and read waterfall into Rust:
-//! - `condition_format`: Rules Policy AST expression compiler, builtin 12-path formula
-//!   synthesizer, and Korean condition outcome/evidence formatters
+//! - `condition_format`: Rules Policy AST expression compiler
+//!   (UI formats outcome labels, tones, and screen-reader strings)
 //! - `gate_roster`: anomaly-first `LIVE`-only roster ranker and 6-cell readiness gate evaluator
 //! - `desktop_liveops`: HTTP handler, bundle DTOs, concurrent typed read orchestration,
-//!   and bounded session decision projection
+//!   authoritative position management, trading-control permits, and session decision projection
 
 #[path = "desktop_liveops/condition_format.rs"]
 mod condition_format;
@@ -15,32 +15,33 @@ mod gate_roster;
 pub(in crate::mcp) mod live_status_builder;
 
 use crate::contracts::{
-    AutomationAccountDayBaselineStatus, AutomationFillView, AutomationOperationalDashboard,
-    AutomationOrderView, AutomationSessionMode, AutomationSessionView,
+    AutomationAccountCapitalSummaryView, AutomationAccountDayBaselineStatus, AutomationFillView,
+    AutomationOperationalDashboard, AutomationOrderView, AutomationRejectedAdoptionRequestPage,
+    AutomationSessionMode, AutomationSessionState, AutomationSessionView,
     DecisionAnalysisDecisionDetail, DecisionAnalysisDecisionId, DecisionAnalysisDecisionRow,
     DecisionAnalysisPeriod, DecisionAnalysisPopulation, DecisionAnalysisQuery,
     DecisionAnalysisResponse, DecisionAnalysisSource, DecisionAnalysisTotals, EntryBlockCategory,
-    LabError, LiveStatusProjection, PolicyConditionReason, PolicyConditionRole,
-    PolicyConditionTrace, PolicyRevision, TradableReadinessBreakdown, UtcTimestamp,
+    LabError, LiveStatusProjection, PolicyConditionRole, PolicyConditionTrace, PolicyRevision,
+    TradableReadinessBreakdown, UtcTimestamp,
 };
 use axum::{body::Bytes, extract::State, http::StatusCode, response::Response};
 use backcraft_reporting::reporting::metrics::{kst_day_utc_bounds, utc_to_kst_date_string};
 use backcraft_runtime::jobs::JobService;
 use backcraft_storage::storage::Store;
 use backcraft_upbit::upbit::control::{
-    TradingControlAction, TradingControlRequest, TradingControlStatus,
+    ControlDecisionContext, PersistedControlSnapshot, TradingControlAction,
+    TradingControlDeniedCode, TradingControlRequest, TradingControlState, TradingControlStatus,
+    decide_transition,
 };
 use backcraft_upbit::upbit::execution::LiveExecutionPolicy;
 use backcraft_upbit::upbit::live_order_control::{
     LiveOrderControlAction, LiveOrderControlRequest, LiveOrderControlResponse,
 };
-use condition_format::{InequalityNotationMode, resolve_condition_rows};
-#[cfg(test)]
-use condition_format::{format_evidence, normalize_outcome, resolve_builtin_condition};
+use condition_format::resolve_condition_rows;
 #[cfg(test)]
 use gate_roster::{build_control_cell, session_status_view};
 use gate_roster::{build_gate_model, build_live_roster, is_emergency_latched};
-use live_status_builder::{LiveStatusFacts, project_live_status};
+use live_status_builder::{LiveStatusFacts, project_live_status_with_management};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -63,7 +64,7 @@ pub struct LiveOpsBundleRequest {
     pub selected_intent_id: Option<String>,
 }
 
-/// Shared 7-shape operational vocabulary across `LiveOps` roster and readiness gate.
+/// Shared 7-shape operational vocabulary across `LiveOps` readiness gate (UI renders symbols).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LiveOpsGlyphDto {
@@ -76,18 +77,111 @@ pub enum LiveOpsGlyphDto {
     Unknown,
 }
 
-impl LiveOpsGlyphDto {
-    const fn symbol(self) -> char {
-        match self {
-            Self::Ok => '●',
-            Self::Off => '○',
-            Self::Warn => '▲',
-            Self::Error => '◆',
-            Self::Estop => '■',
-            Self::Live => '▶',
-            Self::Unknown => '?',
-        }
-    }
+/// Authoritative position management status evaluated by Rust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PositionManagementStatusDto {
+    Managed,
+    Unmanaged,
+    AtRisk,
+    Flat,
+}
+
+/// Whether the account holds the session's base asset (`unknown` is its own answer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PositionHoldingDto {
+    Held,
+    None,
+    Unknown,
+}
+
+/// Severity of one position-management reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PositionReasonSeverityDto {
+    Unmanaged,
+    AtRisk,
+}
+
+/// Hard stop-loss arming state evaluated by Rust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopLossStateDto {
+    Armed,
+    None,
+    Inactive,
+    Unknown,
+}
+
+/// Whether the server's protective hard stop still runs outside `RUNNING`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HardStopRunsDto {
+    Runs,
+    DoesNotRun,
+    Unknown,
+}
+
+/// One structured reason why a held position is unmanaged or at risk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionManagementReasonDto {
+    pub code: String,
+    pub severity: PositionReasonSeverityDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Authoritative position-management assessment computed in Rust (`live_status_builder::management`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionManagementDto {
+    pub status: PositionManagementStatusDto,
+    pub position: PositionHoldingDto,
+    pub reasons: Vec<PositionManagementReasonDto>,
+    pub stop_loss: StopLossStateDto,
+    pub protective_stop: bool,
+    pub max_feed_age_seconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_finalized_age_seconds: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_finalized_candle_at: Option<UtcTimestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_reason: Option<String>,
+    pub session_state: AutomationSessionState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_resume: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_control_available: Option<bool>,
+}
+
+/// Server-decided denial reason for a trading-control transition (`decide_transition`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TradingControlPermitDeniedDto {
+    EmergencyLatched,
+    PolicyOff,
+    SendOff,
+    StateRefused,
+}
+
+/// Server permit for one global trading-control action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradingControlActionPermitDto {
+    pub allowed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied_code: Option<TradingControlPermitDeniedDto>,
+}
+
+/// Authoritative per-action trading-control transition permits from `upbit::control::decide_transition`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TradingControlPermitsDto {
+    pub start: TradingControlActionPermitDto,
+    pub resume: TradingControlActionPermitDto,
+    pub pause: TradingControlActionPermitDto,
 }
 
 /// Whether live orders are being sent, as the control services report it.
@@ -192,15 +286,10 @@ fn resolve_live_send(
     }
 }
 
-/// 6-state x mode presentation view for one `LiveOps` roster row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Operational severity flags for one `LiveOps` roster row (UI renders state/mode labels and icons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveRosterStatusViewDto {
-    pub glyph: Option<LiveOpsGlyphDto>,
-    pub state_label: String,
-    pub mode_glyph: Option<LiveOpsGlyphDto>,
-    pub mode_label: String,
-    pub combined_label: String,
     pub stop_only: bool,
     pub has_row_warning: bool,
     pub has_error: bool,
@@ -214,6 +303,8 @@ pub struct LiveRosterRowDto {
     pub strategy_name: String,
     pub sort_rank: u8,
     pub status_view: LiveRosterStatusViewDto,
+    pub holding: PositionHoldingDto,
+    pub hard_stop_runs: HardStopRunsDto,
 }
 
 /// Stable identifier for each of the 6 readiness gate cells.
@@ -236,13 +327,12 @@ pub enum GateRawReasonDto {
     Code(String),
 }
 
-/// Headline summary for the 6-cell readiness gate.
+/// Headline summary for the 6-cell readiness gate (UI owns glyph-prefix rendering).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateHeadlineDto {
     pub glyph: LiveOpsGlyphDto,
     pub text: String,
-    pub text_with_glyph: String,
     pub reason_count: usize,
     pub reasons: Vec<String>,
     pub raw_reasons: Vec<GateRawReasonDto>,
@@ -271,62 +361,23 @@ pub struct GateModelDto {
     pub headline: GateHeadlineDto,
     pub cells: Vec<GateCellDto>,
     pub raw_reasons: Vec<GateRawReasonDto>,
+    /// Entry-only refusals storage enforces at admission (e.g., missing exit guarantee or unbound allocation).
+    pub buy_refusals: Vec<String>,
 }
 
-/// Presentation tone for a normalized policy condition outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConditionOutcomeToneDto {
-    Ok,
-    Err,
-    Muted,
-    Warn,
-}
-
-/// Normalized status discriminant for a policy condition outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum ConditionOutcomeStatusDto {
-    True,
-    False,
-    Unknown,
-    NotEvaluated,
-    NotCaptured,
-}
-
-/// Korean-formatted outcome for one evaluated or skipped policy condition.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResolvedConditionOutcomeDto {
-    pub status: ConditionOutcomeStatusDto,
-    pub reason: Option<PolicyConditionReason>,
-    pub label: String,
-    pub detail_label: String,
-    pub tone: ConditionOutcomeToneDto,
-    pub is_short_circuited: bool,
-}
-
-/// Korean-formatted comparison/state evidence without currency units.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResolvedConditionEvidenceDto {
-    pub text: String,
-    pub sr_text: String,
-    pub kind_label: String,
-}
-
-/// Tier 1 (formula-resolved) or Tier 2 (role-ordinal fallback) condition trace row.
+/// Tier 1 (AST/builtin formula-resolved) or Tier 2 (role-ordinal fallback) condition trace row.
+/// UI owns Korean role/outcome/evidence labels, tones, and screen-reader strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedConditionRowDto {
     pub ast_path: String,
     pub tier: u8,
     pub role: PolicyConditionRole,
-    pub role_label: String,
-    pub display_name: String,
+    pub role_ordinal: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub builtin_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expression: Option<String>,
-    pub outcome: ResolvedConditionOutcomeDto,
-    pub evidence: ResolvedConditionEvidenceDto,
     pub raw_trace: PolicyConditionTrace,
 }
 
@@ -352,6 +403,9 @@ pub struct LiveOpsBundleResponse {
     pub live_send_state: LiveSendStatusDto,
     pub emergency_latched: bool,
     pub trading_control: Option<TradingControlStatus>,
+    /// Server-evaluated transition permits from `upbit::control::decide_transition`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trading_control_permits: Option<TradingControlPermitsDto>,
     pub live_order_control: Option<LiveOrderControlResponse>,
     pub roster: Vec<LiveRosterRowDto>,
     /// True when more LIVE sessions exist than the roster bound
@@ -372,6 +426,19 @@ pub struct LiveOpsBundleResponse {
     /// always set by this server, null from an older one.
     #[serde(default)]
     pub live_status: Option<LiveStatusProjection>,
+    /// Authoritative position-management assessment for `active_session` computed by Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position_management: Option<PositionManagementDto>,
+    /// Configured LIVE Upbit account identity (even when zero LIVE sessions exist).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_account_identity: Option<String>,
+    /// Account-wide LIVE capital cap and segregation summary for `live_account_identity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_capital_summary: Option<AutomationAccountCapitalSummaryView>,
+    /// Pending rejected `register_approval` requests (`DESKTOP_APPROVAL_REQUIRED`) awaiting
+    /// owner confirmation in the native desktop app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejected_adoption_requests: Option<AutomationRejectedAdoptionRequestPage>,
 }
 
 struct SessionDetailBundle {
@@ -541,6 +608,70 @@ fn parse_live_ops_request(body: &Bytes) -> Result<LiveOpsBundleRequest, Box<Resp
     })
 }
 
+fn evaluate_trading_control_permits(
+    trading_control: Option<&TradingControlStatus>,
+    live_order_control: Option<&LiveOrderControlResponse>,
+) -> Option<TradingControlPermitsDto> {
+    let tc = trading_control?;
+    let order_control_available =
+        live_order_control.is_some_and(|control| control.live_order_control_available);
+    let current = PersistedControlSnapshot {
+        state: tc.state,
+        sequence: tc.sequence,
+        observed_at_utc: tc.observed_at_utc.clone(),
+        order_admission_blocked: tc.order_admission_blocked,
+        emergency_latched: tc.emergency_latched,
+    };
+    let context = ControlDecisionContext {
+        live_trading_enabled: tc.live_trading_enabled,
+        approval_valid: true,
+    };
+    let permit = |action: TradingControlAction| -> TradingControlActionPermitDto {
+        if tc.emergency_latched || tc.state == TradingControlState::EmergencyStopActive {
+            return TradingControlActionPermitDto {
+                allowed: false,
+                denied_code: Some(TradingControlPermitDeniedDto::EmergencyLatched),
+            };
+        }
+        if tc.state == TradingControlState::DisabledByConfig {
+            return TradingControlActionPermitDto {
+                allowed: false,
+                denied_code: Some(if order_control_available {
+                    TradingControlPermitDeniedDto::SendOff
+                } else {
+                    TradingControlPermitDeniedDto::PolicyOff
+                }),
+            };
+        }
+        let decision = decide_transition(action, &current, context);
+        match decision.denied_code() {
+            None => TradingControlActionPermitDto {
+                allowed: true,
+                denied_code: None,
+            },
+            Some(TradingControlDeniedCode::LiveTradingDisabled) => TradingControlActionPermitDto {
+                allowed: false,
+                denied_code: Some(if order_control_available {
+                    TradingControlPermitDeniedDto::SendOff
+                } else {
+                    TradingControlPermitDeniedDto::PolicyOff
+                }),
+            },
+            Some(
+                TradingControlDeniedCode::InvalidState | TradingControlDeniedCode::ApprovalRequired,
+            ) => TradingControlActionPermitDto {
+                allowed: false,
+                denied_code: Some(TradingControlPermitDeniedDto::StateRefused),
+            },
+        }
+    };
+    Some(TradingControlPermitsDto {
+        start: permit(TradingControlAction::Start),
+        resume: permit(TradingControlAction::Resume),
+        pause: permit(TradingControlAction::Pause),
+    })
+}
+
 struct BundleAssemblyContext<'a> {
     now: UtcTimestamp,
     server_kst_date: String,
@@ -549,12 +680,13 @@ struct BundleAssemblyContext<'a> {
     trading_control: Option<TradingControlStatus>,
     live_order_control: Option<LiveOrderControlResponse>,
     realtime_status: Option<&'a crate::contracts::RealtimeStatus>,
-    sessions: &'a [AutomationSessionView],
     roster_truncated: bool,
-    policy_names: &'a HashMap<String, String>,
     roster: Vec<LiveRosterRowDto>,
     active_strategy_name: Option<String>,
     selected_payload: SelectedSessionPayload,
+    live_account_identity: Option<String>,
+    account_capital_summary: Option<AutomationAccountCapitalSummaryView>,
+    rejected_adoption_requests: Option<AutomationRejectedAdoptionRequestPage>,
 }
 
 fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleResponse {
@@ -566,14 +698,14 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         trading_control,
         live_order_control,
         realtime_status,
-        sessions,
         roster_truncated,
-        policy_names,
-        mut roster,
+        roster,
         active_strategy_name,
         selected_payload,
+        live_account_identity,
+        account_capital_summary,
+        rejected_adoption_requests,
     } = ctx;
-    let control_state = control_live_send.state;
     let live_send_state = resolve_live_send(
         control_live_send,
         selected_payload.active_session.as_ref(),
@@ -583,9 +715,6 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
             .and_then(|dash| dash.entry_readiness.as_ref()),
     );
     let live_send_enabled = live_send_state.state == LiveSendStateDto::On;
-    if live_send_state.state != control_state {
-        roster = build_live_roster(sessions, policy_names, live_send_state.state);
-    }
 
     let emergency_latched = is_emergency_latched(
         selected_payload.active_session.as_ref(),
@@ -593,6 +722,8 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         trading_control.as_ref(),
         live_order_control.as_ref(),
     );
+    let trading_control_permits =
+        evaluate_trading_control_permits(trading_control.as_ref(), live_order_control.as_ref());
 
     let gate_model = build_gate_model(
         selected_payload.active_session.as_ref(),
@@ -602,18 +733,19 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         realtime_status,
     );
     // The same builder as the `live_status` tool, over the reads this bundle already made.
-    let live_status = project_live_status(&LiveStatusFacts {
-        now,
-        roster: &roster,
-        roster_truncated,
-        session: selected_payload.active_session.as_ref(),
-        gate: &gate_model,
-        emergency_latched,
-        live_send: live_send_state.state,
-        trading_control: trading_control.as_ref(),
-        live_order_control: live_order_control.as_ref(),
-        realtime: realtime_status,
-    });
+    let (live_status, position_management) =
+        project_live_status_with_management(&LiveStatusFacts {
+            now,
+            roster: &roster,
+            roster_truncated,
+            session: selected_payload.active_session.as_ref(),
+            gate: &gate_model,
+            emergency_latched,
+            live_send: live_send_state.state,
+            trading_control: trading_control.as_ref(),
+            live_order_control: live_order_control.as_ref(),
+            realtime: realtime_status,
+        });
 
     LiveOpsBundleResponse {
         server_kst_date,
@@ -622,6 +754,7 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         live_send_state,
         emergency_latched,
         trading_control,
+        trading_control_permits,
         live_order_control,
         roster,
         roster_truncated,
@@ -636,6 +769,10 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         decisions: selected_payload.decisions,
         selected_decision: selected_payload.selected_decision,
         live_status: Some(live_status),
+        position_management,
+        live_account_identity,
+        account_capital_summary,
+        rejected_adoption_requests,
     }
 }
 
@@ -677,7 +814,7 @@ pub(super) async fn live_ops_bundle(
         Err(error) => return super::lab_error_response(&error),
     };
 
-    let roster = build_live_roster(&sessions, &policy_names, control_live_send.state);
+    let roster = build_live_roster(&sessions, &policy_names);
     let selected_row = select_active_roster_row(&roster, request.selected_session_id.as_deref());
     let active_strategy_name = selected_row.map(|row| row.strategy_name.clone());
 
@@ -699,6 +836,20 @@ pub(super) async fn live_ops_bundle(
         SelectedSessionPayload::empty()
     };
 
+    let live_account_identity = state
+        .exchange
+        .as_ref()
+        .filter(|ex| ex.client().is_live())
+        .map(|ex| backcraft_engine::automation::VenueAdapter::account_identity(ex.client()))
+        .or_else(|| {
+            sessions
+                .iter()
+                .find(|s| s.mode == AutomationSessionMode::Live)
+                .map(|s| s.account_identity.clone())
+        });
+    let (account_capital_summary, rejected_adoption_requests) =
+        load_account_governance_bundle(&state, live_account_identity.as_deref(), now).await;
+
     let response = assemble_live_ops_response(BundleAssemblyContext {
         now,
         server_kst_date,
@@ -707,15 +858,53 @@ pub(super) async fn live_ops_bundle(
         trading_control,
         live_order_control,
         realtime_status: realtime_status.as_ref(),
-        sessions: &sessions,
         roster_truncated,
-        policy_names: &policy_names,
         roster,
         active_strategy_name,
         selected_payload,
+        live_account_identity,
+        account_capital_summary,
+        rejected_adoption_requests,
     });
 
     super::json_response(StatusCode::OK, &response)
+}
+
+async fn load_account_governance_bundle(
+    state: &super::DesktopApiState,
+    live_account_identity: Option<&str>,
+    now: UtcTimestamp,
+) -> (
+    Option<AutomationAccountCapitalSummaryView>,
+    Option<AutomationRejectedAdoptionRequestPage>,
+) {
+    let account_id = live_account_identity.map(ToOwned::to_owned);
+    match state
+        .database
+        .call("desktop_ui_live_ops_governance", move |store| {
+            let cap = match account_id.as_deref() {
+                Some(id) => store
+                    .automation_account_capital_summary(id, AutomationSessionMode::Live, now)
+                    .ok(),
+                None => None,
+            };
+            let rejected = store
+                .automation_list_rejected_adoption_requests(account_id.as_deref(), 0, 50)
+                .ok();
+            Ok((cap, rejected))
+        })
+        .await
+    {
+        Ok(pair) => pair,
+        Err(error) => {
+            tracing::warn!(
+                target: "backcraft::mcp::desktop_liveops",
+                event = "desktop_liveops_governance_unavailable",
+                %error,
+            );
+            (None, None)
+        }
+    }
 }
 
 /// The roster's LIVE sessions, newest first, at most
@@ -959,7 +1148,6 @@ fn project_session_decisions(
         let resolved_conditions = resolve_condition_rows(
             &detail.explanation.condition_trace,
             policy_revision.as_ref(),
-            InequalityNotationMode::NegatedSymbol,
         );
         SelectedDecisionBundleDto {
             row: detail.row.clone(),

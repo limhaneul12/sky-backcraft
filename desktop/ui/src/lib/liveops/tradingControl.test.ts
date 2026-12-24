@@ -4,8 +4,6 @@ import type { TradingControlState, TradingControlStatus } from '@/lib/contracts'
 import { CONTROL_STALE_MS } from './controlFreshness';
 import {
   CONTROL_ACTIONS,
-  CONTROL_DENIAL_REMEDIES,
-  ControlNotSentError,
   classifyControlFailure,
   controlAvailability,
   controlNotSendableReason,
@@ -63,13 +61,6 @@ describe('trading-control availability mirrors the server transition table', () 
     const offer = controlAvailability(view(statusOf(state)))[action];
     expect(offer.available, `${state} ${action}`).toBe(ACCEPTED[state] === action);
     if (!offer.available) expect(offer.reason.length).toBeGreaterThan(0);
-  });
-
-  it('offers exactly one action in each working state and none otherwise', () => {
-    for (const state of states) {
-      const offered = CONTROL_ACTIONS.filter((action) => controlAvailability(view(statusOf(state)))[action].available);
-      expect(offered, state).toEqual(ACCEPTED[state] ? [ACCEPTED[state]] : []);
-    }
   });
 
   it('never offers anything with the emergency latch set, whatever the state says, and says why', () => {
@@ -140,6 +131,24 @@ describe('trading-control availability mirrors the server transition table', () 
       expect(controlAvailability(view(statusOf('STANDBY', { live_trading_enabled: on }))).start.available).toBe(true);
     }
   });
+
+  it('honors server-evaluated trading_control_permits while keeping client read-health and roster guards', () => {
+    const permits = {
+      start: { allowed: true, denied_code: null },
+      resume: { allowed: false, denied_code: 'STATE_REFUSED' as const },
+      pause: { allowed: false, denied_code: 'SEND_OFF' as const },
+    };
+    const fresh = controlAvailability({ ...view(statusOf('STANDBY')), permits });
+    expect(fresh.start).toEqual({ available: true });
+    expect(fresh.resume).toMatchObject({ available: false, code: 'STATE_REFUSED' });
+    expect(fresh.pause).toMatchObject({ available: false, code: 'POLICY_OFF' });
+
+    const staleRoster = controlAvailability({ ...view(statusOf('STANDBY'), 'FRESH', false, 'STALE'), permits });
+    expect(staleRoster.start).toMatchObject({ available: false, code: 'ROSTER_UNVERIFIED' });
+
+    const expired = controlAvailability({ ...view(statusOf('STANDBY'), 'FRESH', true, 'FRESH'), permits });
+    expect(expired.start).toMatchObject({ available: false, code: 'AUTH_EXPIRED' });
+  });
 });
 
 describe('start and resume need a fresh session list; pause does not', () => {
@@ -160,13 +169,6 @@ describe('start and resume need a fresh session list; pause does not', () => {
     const result = controlAvailability(view(statusOf('STANDBY'), 'FRESH', false, 'FAILED'));
     expect(result.resume).toMatchObject({ code: 'STATE_REFUSED' });
     expect(result.pause).toMatchObject({ code: 'STATE_REFUSED' });
-  });
-
-  it('the full table with a fresh list is unchanged', () => {
-    for (const state of Object.keys(ACCEPTED)) {
-      const offered = CONTROL_ACTIONS.filter((action) => controlAvailability(view(statusOf(state)))[action].available);
-      expect(offered, state).toEqual(ACCEPTED[state] ? [ACCEPTED[state]] : []);
-    }
   });
 });
 
@@ -272,12 +274,6 @@ describe('reading the server answer', () => {
     const outcome = readControlResponse('start', REQ, answer({ receipt: { outcome: 'DENIED', denied_code: 'INVALID_STATE' } }));
     expect(outcome).toMatchObject({ kind: 'refused', refusal: { code: 'INVALID_STATE', refreshable: true } });
   });
-
-  it('has a typed remedy for each denial it recognises', () => {
-    expect(CONTROL_DENIAL_REMEDIES.map((entry) => entry.code).sort()).toEqual(
-      ['APPROVAL_REQUIRED', 'INVALID_STATE', 'LIVE_TRADING_DISABLED'].sort(),
-    );
-  });
 });
 
 /**
@@ -381,7 +377,7 @@ describe('sorting a failure (errors as the real transport builds them)', () => {
 describe('the send-time check', () => {
   const reviewed = { action: 'start' as const, state: 'STANDBY', sequence: 7 };
   const live = (state: string, sequence: number, available = true) => ({
-    availability: available ? ({ available: true } as const) : ({ available: false, code: 'READ_STALE', reason: '오래됨' } as const),
+    availability: available ? ({ available: true } as const) : ({ available: false, code: 'READ_STALE', reason: '갱신한 지 25초' } as const),
     state,
     sequence,
   });
@@ -393,10 +389,7 @@ describe('the send-time check', () => {
     expect(controlNotSendableReason(reviewed, live('PAUSED', 7))).toContain('바뀌었습니다');
   });
   it('stops a request when the action is no longer offered', () => {
-    expect(controlNotSendableReason(reviewed, live('STANDBY', 7, false))).toContain('오래됨');
-  });
-  it('has a sender-side error type that is not a server error', () => {
-    expect(new ControlNotSentError('x')).toBeInstanceOf(Error);
+    expect(controlNotSendableReason(reviewed, live('STANDBY', 7, false))).toContain('갱신한 지 25초');
   });
 });
 

@@ -2,13 +2,11 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { describe, expect, it, vi } from 'vitest';
 import { McpToolError } from '@/lib/api';
 import type { AutomationExternalAccountFlowProjection, LiveRosterRowDto } from '@/lib/contracts';
-import { deriveAckOffer, describeAckRefusal } from '@/lib/liveops/accountFlowAck';
-import { hardStopRuns } from '@/lib/liveops/positionManagement';
-import { heldSession } from '@/lib/liveops/positionManagement.fixture';
+import { classifyAckFailure } from '@/lib/liveops/accountFlowAck';
+import { heldSession } from '@/test/positionManagement.fixture';
 import { AccountFlowAckDialog } from './AccountFlowAcknowledge';
-import { ackBandStep } from './liveWorkspaceHelpers';
+import { deriveSessionsOnAccount } from './liveWorkspaceHelpers';
 
-const NOW = Date.parse('2026-12-10T03:00:00Z');
 const flow: AutomationExternalAccountFlowProjection = {
   acknowledged_flow_krw: '0',
   acknowledged_deposits_krw: '0',
@@ -24,47 +22,40 @@ const flow: AutomationExternalAccountFlowProjection = {
     blocked_reasons: [],
   },
 };
-const readyOffer = deriveAckOffer({ flow, receivedAtMs: NOW - 5_000, readFailed: false, nowMs: NOW, maxBalanceAgeSeconds: 120 });
-const row = (over: Parameters<typeof heldSession>[0]): LiveRosterRowDto =>
-  ({ session: heldSession(over), strategy_name: 's', sort_rank: 0, status_view: {} }) as unknown as LiveRosterRowDto;
 
-describe('hard stop while the session is not running', () => {
-  it.each([
-    ['PAUSED', null, 'runs'],
-    ['PAUSED', 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION', 'runs'],
-    ['NEEDS_RECONCILIATION', 'LIVE_ACCOUNT_FLOW_REQUIRES_RECONCILIATION', 'runs'],
-    ['PAUSED', 'ORDER_READBACK_REQUIRED', 'does-not-run'],
-    ['NEEDS_RECONCILIATION', 'ORDER_READBACK_REQUIRED:x', 'does-not-run'],
-    ['PAUSED', 'PROCESS_RESTART_REQUIRES_ACCOUNT_AND_ORDER_READBACK', 'does-not-run'],
-    ['NEEDS_RECONCILIATION', null, 'unknown'],
-    ['PAUSED', 'MISSING_FINALIZED_CANDLE_GAP', 'unknown'],
-    ['STOPPED', null, 'unknown'],
-  ])('%s with %s -> %s', (state, reason, expected) => {
-    expect(hardStopRuns(state, reason)).toBe(expected);
+describe('deriveSessionsOnAccount forwards server hard_stop_runs', () => {
+  it('maps hard_stop_runs from LiveRosterRowDto onto AckSessionRow without client re-derivation', () => {
+    const active = heldSession({ session_id: 'sess-1', state: 'RUNNING' });
+    const paused = heldSession({ session_id: 'sess-2', state: 'PAUSED' });
+    const roster: LiveRosterRowDto[] = [
+      {
+        session: active,
+        strategy_name: 'S1',
+        sort_rank: 2,
+        status_view: { stop_only: false, has_row_warning: false, has_error: false },
+        holding: 'held',
+        hard_stop_runs: 'unknown',
+      },
+      {
+        session: paused,
+        strategy_name: 'S2',
+        sort_rank: 3,
+        status_view: { stop_only: false, has_row_warning: false, has_error: false },
+        holding: 'held',
+        hard_stop_runs: 'runs',
+      },
+    ];
+    expect(deriveSessionsOnAccount(roster, active)).toEqual([
+      { sessionId: 'sess-1', market: 'KRW-BTC', state: 'RUNNING', recoveryReason: null, hardStopRuns: 'unknown' },
+      { sessionId: 'sess-2', market: 'KRW-BTC', state: 'PAUSED', recoveryReason: null, hardStopRuns: 'runs' },
+    ]);
   });
 });
 
 describe('acknowledging through a STOPPED session', () => {
-  it('opens the dialog from the active STOPPED session and carries its state', () => {
-    const stopped = heldSession({ state: 'STOPPED' });
-    const step = ackBandStep({ targetId: null, activeSession: stopped, roster: [], flow, offer: readyOffer });
-    expect(step).toMatchObject({ kind: 'open', target: { sessionId: stopped.session_id, sessionState: 'STOPPED' } });
-  });
-
-  it('selects another roster session first, never builds a request for a session it has not read', () => {
-    const active = heldSession({ session_id: 'a', state: 'RUNNING' });
-    const roster = [row({ session_id: 'a' }), row({ session_id: 'b', state: 'STOPPED' })];
-    expect(ackBandStep({ targetId: 'b', activeSession: active, roster, flow, offer: readyOffer })).toEqual({ kind: 'select', sessionId: 'b' });
-    expect(ackBandStep({ targetId: 'zzz', activeSession: active, roster, flow, offer: readyOffer })).toBeNull();
-  });
-
-  it('offers nothing while the read is not ready, even for a STOPPED session', () => {
-    const stale = deriveAckOffer({ flow, receivedAtMs: NOW - 120_000, readFailed: false, nowMs: NOW, maxBalanceAgeSeconds: 120 });
-    expect(ackBandStep({ targetId: null, activeSession: heldSession({ state: 'STOPPED' }), roster: [], flow, offer: stale })).toBeNull();
-  });
-
   it('words the refusal for a state the server will not accept without calling every stopped session ineligible', () => {
-    const refusal = describeAckRefusal(new McpToolError('cannot acknowledge an account flow from STOPPED', { code: 'TOOL_ERROR', payload: {} }));
+    const failure = classifyAckFailure(new McpToolError('cannot acknowledge an account flow from STOPPED', { code: 'TOOL_ERROR', payload: {} }));
+    const refusal = failure.kind === 'refused' ? failure.refusal : null;
     expect(refusal?.code).toBe('SESSION_STATE_NOT_ELIGIBLE');
     expect(refusal?.text).toContain('종료된 세션');
     expect(refusal?.text).not.toContain('상태만 가능');
@@ -85,6 +76,7 @@ function renderDialog(over: Partial<React.ComponentProps<typeof AccountFlowAckDi
     onResume: vi.fn(async () => null),
     onRefresh: vi.fn(),
     onClose: vi.fn(),
+    pushToast: vi.fn(),
     ...over,
   };
   return { props, ...render(<AccountFlowAckDialog {...props} />) };
@@ -131,10 +123,10 @@ describe('acknowledge dialog for a STOPPED session', () => {
 
 describe('acknowledge receipt for a paused holder', () => {
   const paused = [{ session_id: 'sess-1', previous_state: 'RUNNING', state: 'PAUSED', holds_position: true }];
-  it('says the stop keeps running only for a session the list shows without a read-back reason', async () => {
+  it('says the stop keeps running only when the server roster row reports hardStopRuns=runs', async () => {
     renderDialog({
       sessionState: 'RUNNING',
-      sessionsOnAccount: [{ sessionId: 'sess-1', market: 'KRW-BTC', state: 'RUNNING' }],
+      sessionsOnAccount: [{ sessionId: 'sess-1', market: 'KRW-BTC', state: 'RUNNING', hardStopRuns: 'runs' }],
       onSubmit: vi.fn(async () => receipt(paused)),
     });
     await submit();
@@ -142,7 +134,7 @@ describe('acknowledge receipt for a paused holder', () => {
   });
 
   it.each([
-    ['a read-back reason', [{ sessionId: 'sess-1', market: 'KRW-BTC', state: 'PAUSED', recoveryReason: 'ORDER_READBACK_REQUIRED' }]],
+    ['a read-back reason (hardStopRuns=does-not-run)', [{ sessionId: 'sess-1', market: 'KRW-BTC', state: 'PAUSED', recoveryReason: 'ORDER_READBACK_REQUIRED', hardStopRuns: 'does-not-run' as const }]],
     ['a session the list did not show', []],
   ])('does not promise a stop for %s', async (_name, sessionsOnAccount) => {
     renderDialog({ sessionState: 'RUNNING', sessionsOnAccount, onSubmit: vi.fn(async () => receipt(paused)) });

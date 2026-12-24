@@ -23,7 +23,6 @@ pub fn materialize_storage_fixture_inputs(store: &Store, bundle: &mut RunBundle)
     struct Input<'a> {
         config_digest: &'a ContentHash,
         dataset_digests: &'a [(DatasetId, ContentHash)],
-        evidence_digest: &'a Option<ContentHash>,
     }
     for dataset in &mut bundle.datasets {
         let mut raw_ids = std::collections::BTreeMap::new();
@@ -77,10 +76,82 @@ pub fn materialize_storage_fixture_inputs(store: &Store, bundle: &mut RunBundle)
     bundle.plan.input_digest = ContentHash::of_value(&Input {
         config_digest: &bundle.plan.config_digest,
         dataset_digests: &bundle.plan.dataset_digests,
-        evidence_digest: &bundle.plan.evidence_digest,
     })
     .expect("materialized input digest");
     bundle.plan.id = PlanId::from_seed(bundle.plan.input_digest.as_str());
+    seed_fixture_policy_revisions(store, &bundle.plan.policy_revisions);
+}
+
+/// Insert synthetic frozen policy revisions directly into `policies` and
+/// `policy_revisions` so plans referencing them pass foreign-key and revision
+/// checks without depending on seeded built-in policies.
+pub fn seed_fixture_policy_revisions(
+    store: &Store,
+    revisions: &[backcraft_contracts::FrozenPolicyRevision],
+) {
+    for revision in revisions {
+        let family = serde_json::to_string(&revision.family)
+            .expect("serialize fixture policy family")
+            .trim_matches('"')
+            .to_owned();
+        let origin = serde_json::to_string(&revision.origin)
+            .expect("serialize fixture policy origin")
+            .trim_matches('"')
+            .to_owned();
+        let definition_json = serde_json::to_string(&revision.definition)
+            .expect("serialize fixture policy definition");
+        let request_id = format!(
+            "fixture-policy-req-{}",
+            ContentHash::of_bytes(
+                format!(
+                    "{}:{}",
+                    revision.reference.policy_id.as_str(),
+                    revision.reference.revision_id.as_str()
+                )
+                .as_bytes()
+            )
+            .as_str()
+        );
+        store
+            .connection
+            .execute(
+                "INSERT OR IGNORE INTO policies(\
+                 policy_id,family,origin,created_at_ms,head_revision_id,revision_count,name\
+                 ) VALUES (?1,?2,?3,0,?4,?5,?6)",
+                rusqlite::params![
+                    revision.reference.policy_id.as_str(),
+                    family,
+                    origin,
+                    revision.reference.revision_id.as_str(),
+                    i64::from(revision.revision_number),
+                    revision.definition.name.as_str(),
+                ],
+            )
+            .expect("insert fixture policy header");
+        store
+            .connection
+            .execute(
+                "INSERT OR IGNORE INTO policy_revisions(\
+                 policy_id,revision_id,revision_number,parent_revision_id,request_id,\
+                 request_digest,definition_digest,created_at_ms,name,definition_json\
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,0,?8,?9)",
+                rusqlite::params![
+                    revision.reference.policy_id.as_str(),
+                    revision.reference.revision_id.as_str(),
+                    i64::from(revision.revision_number),
+                    revision
+                        .parent_revision_id
+                        .as_ref()
+                        .map(backcraft_contracts::PolicyRevisionId::as_str),
+                    request_id,
+                    revision.reference.definition_digest.as_str(),
+                    revision.reference.definition_digest.as_str(),
+                    revision.definition.name.as_str(),
+                    definition_json,
+                ],
+            )
+            .expect("insert fixture policy revision");
+    }
 }
 
 /// Register a materialized fixture dataset's collection and persist its rows
@@ -93,8 +164,105 @@ pub fn seed_fixture_dataset(store: &mut Store, dataset: &DatasetSnapshot) {
         digests: dataset_digests(dataset).expect("fixture dataset digests"),
     };
     let transaction = store.connection.transaction().expect("dataset transaction");
-    insert_dataset_rows(&transaction, dataset, &prepared, None).expect("persist fixture dataset");
+    insert_dataset_rows(&transaction, dataset, &prepared).expect("persist fixture dataset");
     transaction.commit().expect("commit fixture dataset");
+}
+
+/// Register a matching LIVE strategy adoption approval for a `Start` write in tests
+/// so default-closed `ENFORCE_LIVE_APPROVAL` starts succeed without boilerplate.
+///
+/// # Errors
+/// Reports malformed test inputs or storage failures.
+pub fn register_matching_live_approval_for_test(
+    store: &mut Store,
+    account_identity: &str,
+    policy: &backcraft_contracts::FrozenPolicyRevision,
+    start: &backcraft_contracts::AutomationSessionWrite,
+    now: backcraft_contracts::UtcTimestamp,
+) -> Result<backcraft_contracts::AutomationApprovalId, backcraft_contracts::LabError> {
+    let backcraft_contracts::AutomationSessionWrite::Start {
+        request_id,
+        market,
+        decision_interval,
+        risk,
+        ..
+    } = start
+    else {
+        return Err(backcraft_contracts::LabError::InvalidConfig(
+            "register_matching_live_approval_for_test requires a Start write".into(),
+        ));
+    };
+    let whole_now = backcraft_contracts::UtcTimestamp(
+        chrono::DateTime::from_timestamp(now.0.timestamp(), 0).ok_or_else(|| {
+            backcraft_contracts::LabError::Internal("whole-second test timestamp".into())
+        })?,
+    );
+    let warmup_usize = policy
+        .definition
+        .decision_warmup_bars_for_market(market, *decision_interval)?;
+    let warmup_bars = u32::try_from(warmup_usize)
+        .map_err(|_| backcraft_contracts::LabError::ResourceLimit("warmup_bars overflow".into()))?;
+    let seed = format!(
+        "test-live-approval:{}:{}:{}",
+        account_identity,
+        market.code(),
+        request_id.as_str()
+    );
+    let approval_id = backcraft_contracts::AutomationApprovalId::from_seed(&seed);
+    if store.automation_get_approval(&approval_id)?.is_some() {
+        return Ok(approval_id);
+    }
+    let req_hash = ContentHash::of_bytes(seed.as_bytes());
+    let approval = backcraft_contracts::AutomationAdoptionApprovalInput {
+        approval_id: approval_id.clone(),
+        account_identity: account_identity.to_owned(),
+        mode: backcraft_contracts::AutomationSessionMode::Live,
+        policy_ref: policy.reference.clone(),
+        dataset_id: DatasetId::from_seed("test-live-approval-dataset"),
+        dataset_semantic_digest: ContentHash::of_bytes(b"test-live-approval-dataset"),
+        market: market.clone(),
+        decision_interval: *decision_interval,
+        cost_assumptions_digest: ContentHash::of_bytes(b"test-live-approval-costs"),
+        fee_bps: 5,
+        slippage_bps: 5,
+        approved_capital_krw: backcraft_contracts::QuoteAmount::new(rust_decimal::Decimal::from(
+            100_000,
+        ))?,
+        warmup_bars,
+        approved_active_from: None,
+        approved_active_until: None,
+        hard_stop_loss_bps: risk.hard_stop_loss_bps,
+        reentry_cooldown_bars: risk.reentry_cooldown_bars,
+        approved_risk: risk.clone(),
+        acceptance_criteria_digest: ContentHash::of_bytes(b"test-live-approval-criteria"),
+        criteria_frozen_at_utc: backcraft_contracts::UtcTimestamp(
+            whole_now.0 - chrono::Duration::days(2),
+        ),
+        evaluation_completed_at_utc: backcraft_contracts::UtcTimestamp(
+            whole_now.0 - chrono::Duration::days(1),
+        ),
+        in_sample_run_id: backcraft_contracts::RunId::from_seed("test-live-approval-is-run"),
+        out_of_sample_run_id: None,
+        research_suite_id: None,
+        paper_session_id: None,
+        valid_from_utc: backcraft_contracts::UtcTimestamp(whole_now.0 - chrono::Duration::days(1)),
+        valid_until_utc: backcraft_contracts::UtcTimestamp(
+            whole_now.0 + chrono::Duration::days(30),
+        ),
+        review_note: Some("test fixture live approval".into()),
+    };
+    store.automation_adoption_write(
+        &backcraft_contracts::AutomationAdoptionWrite::RegisterApproval {
+            request_id: backcraft_contracts::RequestId::new(format!(
+                "test-reg-appr-{}",
+                &req_hash.as_str()[..16]
+            ))?,
+            approval: Box::new(approval),
+            require_local_evidence: false,
+        },
+        whole_now,
+    )?;
+    Ok(approval_id)
 }
 
 #[cfg(test)]
@@ -140,4 +308,23 @@ impl Drop for TempRoot {
 #[cfg(test)]
 pub(crate) fn time(text: &str) -> backcraft_contracts::UtcTimestamp {
     backcraft_contracts::UtcTimestamp::parse_rfc3339(text).expect("valid fixture time")
+}
+
+/// Create and persist a canonical always-long `RULES` policy in `store` for tests.
+///
+/// # Errors
+/// Reports policy validation or SQLite persistence failures.
+pub fn create_always_long_policy_in_store(
+    store: &mut Store,
+    seed: &str,
+    now: backcraft_contracts::UtcTimestamp,
+) -> Result<backcraft_contracts::PolicyRevision, backcraft_contracts::LabError> {
+    let frozen = backcraft_engine::engine::test_support::always_long_policy(seed);
+    store.write_policy(
+        &backcraft_contracts::PolicyWrite::Create {
+            request_id: backcraft_contracts::RequestId::from_seed(&format!("create:{seed}")),
+            definition: frozen.definition,
+        },
+        now,
+    )
 }

@@ -7,16 +7,15 @@ use super::decision::{
 };
 use crate::contracts::{
     AssetQuantity, AutomationOrderKind, AutomationSide, CandleInterval, CandleObservation,
-    CandleRecord, ContentHash, FrozenPolicyRevision, LabError, MarketId, ObservationId,
-    PolicyDefinition, PolicyId, PolicyOrigin, PolicyProgram, PolicyRevisionId, PolicyRevisionRef,
-    PositionState, PriceKrw, ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef,
-    ProviderAbsenceSpan, QuoteAmount, RawObjectId, StrategyKind, StrategySpec, UtcTimestamp,
-    VerifiedProviderCoverage, Weight, observation_digest,
-};
-use backcraft_engine::automation::protection::{
-    compute_position_protection, evaluate_protection_breached,
+    CandleRecord, ContentHash, FrozenPolicyRevision, LabError, MarketId, ObservationId, PolicyId,
+    PolicyOrigin, PolicyRevisionId, PolicyRevisionRef, PositionState, PriceKrw,
+    ProviderAbsenceAnchor, ProviderAbsenceSnapshotRef, ProviderAbsenceSpan, QuoteAmount,
+    RawObjectId, StrategyKind, UtcTimestamp, VerifiedProviderCoverage, Weight, observation_digest,
 };
 use backcraft_engine::automation::{AutomationAccountPosition, AutomationCheckpoint};
+use backcraft_engine::engine::protection::{
+    compute_position_protection, evaluate_protection_breached,
+};
 use rust_decimal::Decimal;
 
 fn time(value: &str) -> UtcTimestamp {
@@ -89,14 +88,9 @@ fn confirmed_absence(start: &str, end: &str) -> VerifiedProviderCoverage {
 }
 
 fn buy_and_hold_checkpoint() -> Result<AutomationCheckpoint, LabError> {
-    let definition = PolicyDefinition {
-        schema_version: "1.0".into(),
-        name: "gap-protection".into(),
-        description: "SYNTHETIC_TEST_ONLY".into(),
-        program: PolicyProgram::Builtin {
-            strategy: StrategySpec::BuyAndHold,
-        },
-    };
+    let mut definition =
+        backcraft_engine::engine::test_support::always_long_policy("gap-policy").definition;
+    definition.name = "gap-protection".into();
     let frozen = FrozenPolicyRevision {
         reference: PolicyRevisionRef {
             policy_id: PolicyId::new("gap-policy")?,
@@ -105,7 +99,7 @@ fn buy_and_hold_checkpoint() -> Result<AutomationCheckpoint, LabError> {
         },
         revision_number: 1,
         parent_revision_id: None,
-        family: StrategyKind::BuyAndHold,
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
         definition,
     };
@@ -121,7 +115,7 @@ fn holding(protection_bps: u32, observed_at: UtcTimestamp) -> AutomationAccountP
     AutomationAccountPosition {
         actual_qty: AssetQuantity::new(Decimal::ONE).expect("qty"),
         actual_weight: Weight::new(Decimal::ONE).expect("weight"),
-        equity_krw: QuoteAmount::new(Decimal::from(100_000)).expect("equity"),
+        equity_krw: Some(QuoteAmount::new(Decimal::from(100_000)).expect("equity")),
         unreserved_krw: QuoteAmount::new(Decimal::ZERO).expect("cash"),
         episode_opened_at: Some(time("2026-01-01T00:00:30Z")),
         account_observed_at: observed_at,
@@ -255,7 +249,7 @@ fn cash_account(krw: i64) -> AutomationAccountPosition {
     AutomationAccountPosition {
         actual_qty: AssetQuantity::new(Decimal::ZERO).expect("qty"),
         actual_weight: Weight::new(Decimal::ZERO).expect("weight"),
-        equity_krw: QuoteAmount::new(Decimal::from(krw)).expect("equity"),
+        equity_krw: Some(QuoteAmount::new(Decimal::from(krw)).expect("equity")),
         unreserved_krw: QuoteAmount::new(Decimal::from(krw)).expect("cash"),
         episode_opened_at: None,
         account_observed_at: time("2026-01-01T00:00:00Z"),
@@ -312,7 +306,7 @@ fn buys_that_already_fit_and_sells_are_unchanged() -> Result<(), LabError> {
     let mut long = cash_account(0);
     long.actual_qty = AssetQuantity::new(Decimal::new(1, 1))?;
     long.actual_weight = Weight::new(Decimal::ONE)?;
-    long.equity_krw = QuoteAmount::new(Decimal::from(10_000_000))?;
+    long.equity_krw = Some(QuoteAmount::new(Decimal::from(10_000_000))?);
     let sell =
         plan_order(Weight::new(Decimal::ZERO)?, &long, price(100_000_000))?.expect("sell plan");
     let reserve = sell.asset_reserve;
@@ -574,6 +568,9 @@ mod journey {
                     max_estimated_slippage_bps: None,
                     max_orderbook_age_seconds: None,
                     block_warning_market_entries: false,
+                    trailing_stop_bps: None,
+                    breakeven_trigger_bps: None,
+                    breakeven_offset_bps: None,
                 },
                 active_from: None,
                 active_until: None,
@@ -680,21 +677,19 @@ mod journey {
         Ok(())
     }
 
+    /// One minute, then 240 slots (past the 199-candle bound that used to fail
+    /// the fetch outright: the bounded page is read and verified absence
+    /// connects its first new bar to the cursor), then the same long absence
+    /// with the stale gate on the first bar after it.
     #[test]
-    fn service_waits_for_then_steps_a_confirmed_absent_minute() -> TestResult {
-        run_journey(1, 3_600)
-    }
-
-    #[test]
-    fn service_steps_a_multi_hour_absence_beyond_the_bounded_page() -> TestResult {
-        // 240 elapsed slots exceed the 199-candle bound that used to fail the
-        // fetch outright; the bounded page is read and verified absence
-        // connects its first new bar to the cursor.
-        run_journey(240, 3_600)
-    }
-
-    #[test]
-    fn stale_gate_still_applies_to_the_first_bar_after_a_long_absence() -> TestResult {
-        run_journey(240, 30)
+    fn service_waits_for_then_steps_a_confirmed_absence() -> TestResult {
+        for (gap_slots, max_feed_age_seconds) in [(1, 3_600), (240, 3_600), (240, 30)] {
+            run_journey(gap_slots, max_feed_age_seconds).map_err(|error| {
+                format!(
+                    "gap_slots={gap_slots} max_feed_age_seconds={max_feed_age_seconds}: {error}"
+                )
+            })?;
+        }
+        Ok(())
     }
 }

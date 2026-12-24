@@ -21,7 +21,7 @@ Side effect: read.
 
 ## Notes
 
-- `limit` defaults to 50. Send `next_cursor` back as `cursor`; `offset` is its older name.
+- `limit` defaults to 50. Send `next_cursor` back as `cursor`.
 - A dataset is `READY` or `BLOCKED_DATA`. Interior no-trade holes stay `READY` with `ZERO_VOLUME` /
   `WARNING` issues. A recorded hole inside a backtest's execution window blocks that model at plan time,
   so check the issues before choosing a range.

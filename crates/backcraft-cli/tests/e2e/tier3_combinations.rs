@@ -1,26 +1,4 @@
 #[test]
-fn t3_02_preflight_and_execution_pipeline() -> Result<(), Box<dyn std::error::Error>> {
-    let (plan, dataset, run_id) = super::harness::segmented_replay_fixture()?;
-    let preflight = backcraft_research::planning::preflight_experiment_spec(&plan.spec)?;
-    assert!(preflight.within_limits);
-    assert_eq!(
-        preflight.request_size.run_events,
-        Some(plan.estimated_events)
-    );
-    let ledger = backcraft_engine::engine::run_model(
-        &plan,
-        &[dataset],
-        None,
-        &run_id,
-        &plan.admissions[0],
-        0,
-        &|| false,
-    )?;
-    assert!(!ledger.fills.is_empty());
-    Ok(())
-}
-
-#[test]
 fn cli_preflight_never_creates_a_data_root() -> Result<(), Box<dyn std::error::Error>> {
     use super::harness::{TestEnvironment, replay_spec, ts};
     use backcraft_cli::contracts::{BacktestPreflightResponse, UtcRange};

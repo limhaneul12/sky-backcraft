@@ -4,6 +4,8 @@ import { expect, it, vi } from 'vitest';
 
 const created = { view: { from: 0, to: 10 }, markers: [] as unknown[][], charts: 0, priceLine: { applyOptions: vi.fn() }, createPriceLine: vi.fn(), removePriceLine: vi.fn() };
 
+// The real library throws "Value is null" when a visible time range is set on a chart that
+// holds no points; this stand-in keeps that rule so the component cannot regress on it.
 vi.mock('lightweight-charts', () => ({
   AreaSeries: 'AreaSeries',
   CandlestickSeries: 'CandlestickSeries',
@@ -12,9 +14,12 @@ vi.mock('lightweight-charts', () => ({
   CrosshairMode: { Normal: 0 },
   createChart: () => {
     created.charts += 1;
+    let points = 0;
     return {
       addSeries: () => ({
-        setData: () => {},
+        setData: (data: unknown[]) => {
+          points += data.length;
+        },
         createPriceLine: (options: unknown) => {
           created.createPriceLine(options);
           return created.priceLine;
@@ -30,7 +35,9 @@ vi.mock('lightweight-charts', () => ({
           created.view = { ...range };
         },
         subscribeVisibleTimeRangeChange: () => {},
-        setVisibleRange: () => {},
+        setVisibleRange: () => {
+          if (points === 0) throw new Error('Value is null');
+        },
       }),
       subscribeCrosshairMove: () => {},
       applyOptions: () => {},
@@ -44,7 +51,8 @@ vi.mock('lightweight-charts', () => ({
 
 import { WorkbenchProvider } from '@/state/workbench';
 import type { CandleRecord } from '@/lib/contracts';
-import { ResearchMultiPaneChart, barMarkers, barsOfCandles, placeFills } from './ResearchMultiPaneChart';
+import { ResearchMultiPaneChart, barsOfCandles, placeFills } from './ResearchMultiPaneChart';
+import { barMarkers } from './researchChart/chartFormat';
 
 const candle = (close: string): CandleRecord => ({
   market: 'KRW-BTC', interval: 'm1', open_time_utc: new Date(Date.parse(close) - 60_000).toISOString(), close_time_utc: close,
@@ -64,6 +72,11 @@ function chart(props: Partial<React.ComponentProps<typeof ResearchMultiPaneChart
     </QueryClientProvider>
   );
 }
+
+it('draws candles when the equity and drawdown panes have no points', () => {
+  render(chart({ priceOnly: false }));
+  expect(screen.getByTestId('research-chart')).toBeInTheDocument();
+});
 
 it('draws only fills inside the bars and says how many were left out', () => {
   created.markers.length = 0;

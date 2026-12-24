@@ -25,10 +25,9 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
 -> Result<(), Box<dyn std::error::Error>> {
     use backcraft_contracts::{
         BasisPoints, CausalExecutionPolicy, CollectRequest, CostPolicy, DatasetId, DatasetManifest,
-        DatasetStatus, EvidenceUnavailablePolicy, ExecutionPolicy, ExperimentSpec,
-        MarketDataOrigin, MarketRuleSnapshot, PitPolicy, PolicyId, PolicyOrigin, PolicyRevisionId,
-        PolicyRevisionRef, ReportClock, RequestId, RuleProvenance, RuleSnapshotId, RunId,
-        StrategyKind, TerminalPolicy, TickBand, UtcRange,
+        DatasetStatus, ExecutionPolicy, ExperimentSpec, MarketDataOrigin, MarketRuleSnapshot,
+        PolicyId, PolicyOrigin, PolicyRevisionId, PolicyRevisionRef, ReportClock, RequestId,
+        RuleProvenance, RuleSnapshotId, RunId, StrategyKind, TerminalPolicy, TickBand, UtcRange,
     };
 
     let btc = MarketId::parse_upbit("KRW-BTC")?;
@@ -46,7 +45,10 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
             },
             PolicyIndicator {
                 id: "btc_h1_sma2".into(),
-                indicator: PolicyIndicatorKind::Sma { window: 2 },
+                indicator: PolicyIndicatorKind::Sma {
+                    window: 2,
+                    series: backcraft_contracts::PolicySeries::Close,
+                },
                 source_interval: Some(CandleInterval::H1),
                 source_market: Some(btc.clone()),
             },
@@ -249,7 +251,6 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
             dataset_ids,
             markets: vec![xrp.clone()],
             range: eval_range,
-            strategies: Vec::new(),
             policy_selections: vec![frozen.reference.clone()],
             causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
             capital_mode: None,
@@ -290,9 +291,6 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
             },
             market_rules_history: Vec::new(),
             terminal_policy: TerminalPolicy::LiquidateScenario,
-            evidence_snapshot_id: None,
-            pit_policy: PitPolicy::StrictPit,
-            evidence_unavailable: EvidenceUnavailablePolicy::CashWithMatchedControl,
             report_clock: ReportClock {
                 timezone: "UTC".into(),
                 min_annualization_days: 1,
@@ -307,7 +305,6 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     let missing_plan = crate::planning::resolve_with_policies(
         &missing_spec,
         std::slice::from_ref(&xrp_ds),
-        None,
         std::slice::from_ref(&frozen),
     )?;
     assert_eq!(missing_plan.admissions.len(), 1);
@@ -335,17 +332,14 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     let base_plan = crate::planning::resolve_with_policies(
         &base_spec,
         &base_datasets,
-        None,
         std::slice::from_ref(&frozen),
     )?;
     assert_eq!(base_plan.admissions[0].status, AdmissionStatus::Eligible);
-    let base_causal_digest =
-        crate::research::causal_input_digest(&base_plan, &base_datasets, None)?;
+    let base_causal_digest = crate::research::causal_input_digest(&base_plan, &base_datasets)?;
     let base_cache = PreparedBarCache::prewarm_for_plan(&base_plan, &base_datasets, &|| false);
     let ledger = backcraft_engine::engine::run_model_with_cache(
         &base_plan,
         &base_datasets,
-        None,
         &RunId::new("cross-market-base-run")?,
         &base_plan.admissions[0],
         0,
@@ -415,11 +409,10 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     let future_plan = crate::planning::resolve_with_policies(
         &future_spec,
         &future_datasets,
-        None,
         std::slice::from_ref(&frozen),
     )?;
     let future_causal_digest =
-        crate::research::causal_input_digest(&future_plan, &future_datasets, None)?;
+        crate::research::causal_input_digest(&future_plan, &future_datasets)?;
     assert_eq!(
         base_causal_digest, future_causal_digest,
         "future KRW-BTC H1 suffix bars must not alter causal_input_digest"
@@ -429,7 +422,6 @@ fn cross_market_backtest_enforces_strict_causality_pit_invariance_and_fail_close
     let future_ledger = backcraft_engine::engine::run_model_with_cache(
         &future_plan,
         &future_datasets,
-        None,
         &RunId::new("cross-market-future-run")?,
         &future_plan.admissions[0],
         0,

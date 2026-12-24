@@ -67,11 +67,8 @@ export const StrategyWorkspaceHeader = memo(function StrategyWorkspaceHeader({
             </h1>
             {selectedPolicy ? (
               <>
-                <StatusBadge
-                  tone={selectedPolicy.origin === 'USER' ? 'info' : 'muted'}
-                  mono={false}
-                >
-                  {selectedPolicy.origin === 'USER' ? 'AI/사용자' : '기본 내장'}
+                <StatusBadge tone="info" mono={false}>
+                  AI/사용자
                 </StatusBadge>
                 <StatusBadge tone={selectedPolicy.referenced ? 'ok' : 'muted'} mono={false}>
                   {selectedPolicy.referenced ? '사용 중' : '미참조'}

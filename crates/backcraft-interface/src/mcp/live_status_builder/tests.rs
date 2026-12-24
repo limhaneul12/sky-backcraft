@@ -158,6 +158,8 @@ fn management(patch: impl FnOnce(&mut PositionManagement)) -> PositionManagement
         reasons: Vec::new(),
         stop_loss: StopLoss::Armed,
         max_feed_age_seconds: 120,
+        last_finalized_age_seconds: Some(60),
+        last_finalized_candle_at: Some(ts(CANDLE)),
         recovery_reason: None,
         session_state: AutomationSessionState::Running,
         can_resume: Some(true),
@@ -181,7 +183,6 @@ fn gate(can_enter: bool, raw: &[&str], cells: &[(&str, LiveOpsGlyphDto)]) -> Gat
                 LiveOpsGlyphDto::Warn
             },
             text: "서버 문장".to_owned(),
-            text_with_glyph: "서버 문장".to_owned(),
             reason_count: raw.len(),
             reasons: Vec::new(),
             raw_reasons: raw_reasons.clone(),
@@ -202,6 +203,7 @@ fn gate(can_enter: bool, raw: &[&str], cells: &[(&str, LiveOpsGlyphDto)]) -> Gat
             })
             .collect(),
         raw_reasons,
+        buy_refusals: Vec::new(),
     }
 }
 
@@ -387,7 +389,7 @@ fn rows() -> Vec<(&'static str, Case, Expect)> {
             ),
         ),
         (
-            "대조 필요: 입금 인정은 OAuth AI도 할 수 있다",
+            "대조 필요: 입금 인정은 로컬 MCP 거래 제어 AI도 할 수 있다",
             case(|c| {
                 c.session = Some(session(json!({ "state": "NEEDS_RECONCILIATION" })));
                 c.ack = ready_ack("10000");
@@ -659,12 +661,12 @@ fn rows() -> Vec<(&'static str, Case, Expect)> {
             expect(S::EntryBlocked, None, Nobody, Some("확정 시세 지연")),
         ),
         (
-            "전송 꺼짐은 OAuth 거래 제어도 켤 수 있다",
+            "전송 꺼짐은 데스크톱에서만 켤 수 있다",
             case(|c| c.gate = gate(false, &["TRANSMISSION_BLOCKED"], &[])),
             expect(
                 S::EntryBlocked,
                 None,
-                AiOrOwner,
+                OwnerDesktop,
                 Some("실주문 전송이 꺼져 있습니다"),
             ),
         ),
@@ -830,7 +832,6 @@ fn an_unrecognised_admission_code_is_never_calm_and_stays_in_detail_codes() {
     let roster = super::super::gate_roster::build_live_roster(
         std::slice::from_ref(&held),
         &std::collections::HashMap::new(),
-        super::super::LiveSendStateDto::On,
     );
     let projection = super::project_live_status(&super::LiveStatusFacts {
         now: ts(NOW),
@@ -968,11 +969,8 @@ fn project_lane(
         private: feed(RealtimeConnectionState::Ready),
     };
     realtime.private.ready_for_decisions = true;
-    let roster = super::super::gate_roster::build_live_roster(
-        sessions,
-        &std::collections::HashMap::new(),
-        super::super::LiveSendStateDto::On,
-    );
+    let roster =
+        super::super::gate_roster::build_live_roster(sessions, &std::collections::HashMap::new());
     super::project_with_amounts(
         &super::LiveStatusFacts {
             now: ts(NOW),
@@ -988,6 +986,7 @@ fn project_lane(
         },
         disclose_amounts,
     )
+    .0
 }
 
 #[test]
@@ -1752,6 +1751,47 @@ fn capital_and_strategy_loss_blocks_stop_entries_but_not_a_held_position_s_exits
             projection.cause_ko
         );
     }
+}
+
+/// Both the open-order count and the interval order limit refuse new buys only;
+/// neither holds a risk-reducing exit.
+#[test]
+fn an_open_order_at_its_limit_leaves_a_held_position_managed() {
+    let status = |open_orders: u32, in_interval: u32| {
+        let mut held = session(json!({ "releasable_quantity": "0.004" }));
+        let account = held.account_risk.as_mut().expect("account risk");
+        account.risk.open_order_limit = 1;
+        account.risk.open_order_count = open_orders;
+        account.risk.orders_in_interval = Some(in_interval);
+        let codes = ["OPEN_ORDER_LIMIT_REACHED"];
+        let projection = project_lane(
+            &held,
+            std::slice::from_ref(&held),
+            &gate(false, &codes, &[]),
+            false,
+        );
+        let derived = derive_position_management(&ManagementInputs {
+            session: &held,
+            now: ts(NOW),
+            live_send_enabled: Some(true),
+            order_admission_blocked: Some(false),
+            emergency_latched: false,
+            order_control_available: Some(true),
+        });
+        (derived, projection)
+    };
+    let (managed, projection) = status(1, 0);
+    assert_eq!(managed.status, ManagementStatus::Managed, "{managed:?}");
+    assert_eq!(projection.state, LiveStatusState::EntryBlocked);
+    assert!(!projection.alert, "{projection:?}");
+    assert_eq!(
+        projection.cause_ko,
+        "미체결 건수 한도 도달 · 보유 포지션의 청산과 강제 손절은 계속 승인됩니다"
+    );
+
+    let (limited, _) = status(1, 1);
+    assert_eq!(limited.status, ManagementStatus::Managed, "{limited:?}");
+    assert!(limited.reasons.is_empty(), "{limited:?}");
 }
 
 #[test]

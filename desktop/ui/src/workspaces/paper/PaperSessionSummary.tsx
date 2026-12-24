@@ -1,14 +1,16 @@
-import type { ReactNode } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useState, type ReactNode } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { PaperSessionOverviewDto, PolicyRevision } from '@/lib/contracts';
 import type { McpDesktopClient } from '@/lib/api';
 import { formatClock } from '@/lib/decimal';
+import { paperSessionCommandView, type SessionAction } from '@/lib/liveops/sessionCommands';
+import { SessionControlButtons, SessionControlDialog } from '@/components/SessionControls';
 import { CopyableChip, StatusBadge } from '@/components/ui/Primitives';
 import { RelativeTime } from '@/components/ui/RelativeTime';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 import { useWorkbench } from '@/state/workbench';
 import { stateGlyph } from '../activity/SessionPicker';
-import { intervalLabel } from '../liveops/SessionHeader';
+import { intervalLabel } from '@/lib/liveops/labels';
 import { paperStateBadge, recoveryHint } from './paperModel';
 import { PaperPolicyRules, policyDetailKey } from './PaperPolicyRules';
 import { shortId } from './policyRuleText';
@@ -19,6 +21,8 @@ interface PaperSessionSummaryProps {
   /** The overview read failed after an earlier success: the fields are last known values. */
   stale: boolean;
   dataUpdatedAt: number;
+  /** One fresh overview read; `null` when it failed. */
+  onReread: () => Promise<readonly PaperSessionOverviewDto[] | null>;
 }
 
 function Field({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
@@ -32,13 +36,16 @@ function Field({ label, title, children }: { label: string; title?: string; chil
 
 /**
  * Session identity and state. The policy reads name, revision and short hash, in that order, and
- * the header says when the session runs a revision other than the policy's newest. Read only:
- * the AI starts, pauses, resumes and stops sessions.
+ * the header says when the session runs a revision other than the policy's newest. The AI starts
+ * sessions; pause, resume and stop are also here, each behind its confirmation.
  */
-export function PaperSessionSummary({ client, entry, stale, dataUpdatedAt }: PaperSessionSummaryProps) {
-  const { inspectEvidence } = useWorkbench();
+export function PaperSessionSummary({ client, entry, stale, dataUpdatedAt, onReread }: PaperSessionSummaryProps) {
+  const { inspectEvidence, pushToast, authExpired } = useWorkbench();
+  const queryClient = useQueryClient();
+  const [action, setAction] = useState<SessionAction | null>(null);
   const session = entry.session;
   const ref = session.policy_ref;
+  const command = paperSessionCommandView(session);
   const badge = paperStateBadge(session.state);
   // The revision the session runs (same key as the rules below, so one read) and the policy's head.
   const running = useQuery<PolicyRevision>({
@@ -107,9 +114,9 @@ export function PaperSessionSummary({ client, entry, stale, dataUpdatedAt }: Pap
         </Field>
         <Field label="시작">{formatClock(session.started_at)}</Field>
         <Field label="마지막 판단">{session.last_evaluated_at ? formatClock(session.last_evaluated_at) : '기록 없음'}</Field>
-        <Field label="수신">
+        <Field label="갱신">
           {dataUpdatedAt > 0 ? <RelativeTime atMs={dataUpdatedAt} warnAfterMs={60_000} /> : '—'}
-          {stale ? ' · 새로 읽지 못해 마지막 값' : ''}
+          {stale ? ' · 새로 읽지 못했습니다' : ''}
         </Field>
       </dl>
       {notHead ? (
@@ -137,6 +144,29 @@ export function PaperSessionSummary({ client, entry, stale, dataUpdatedAt }: Pap
             </div>
           </details>
         </div>
+      ) : null}
+      <SessionControlButtons view={command} blocked={authExpired ? '백엔드 인증이 만료되어 제어가 잠겨 있습니다' : null} onOpen={setAction} />
+      {action ? (
+        <SessionControlDialog
+          desk="PAPER"
+          action={action}
+          view={command}
+          name={entry.strategy_name}
+          market={session.markets.map((m) => m.market).join(', ') || '—'}
+          reread={async () => {
+            const fresh = (await onReread())?.find((row) => row.session.session_id === session.session_id);
+            return fresh ? paperSessionCommandView(fresh.session) : null;
+          }}
+          send={async (write) => {
+            try {
+              return await client.paperSessionWrite(write);
+            } finally {
+              void queryClient.invalidateQueries({ queryKey: ['paper-sessions'] });
+            }
+          }}
+          onDone={(message) => pushToast(message, 'ok')}
+          onClose={() => setAction(null)}
+        />
       ) : null}
       <PaperPolicyRules client={client} policyRef={ref} rulesSummary={entry.rules_summary} />
     </div>

@@ -1,5 +1,3 @@
-import type { AutomationSessionView } from '@/lib/contracts';
-
 export type ManagementStatus = 'managed' | 'unmanaged' | 'at-risk' | 'flat';
 
 /** Whether the account holds the session's base asset. `unknown` is its own answer. */
@@ -23,7 +21,6 @@ export type ManagementReasonCode =
   | 'LIVE_GRANT_INACTIVE'
   | 'EXIT_ORDERS_BLOCKED'
   | 'UNRESOLVED_ORDER'
-  | 'OPEN_ORDER_LIMIT'
   | 'INTERVAL_ORDER_LIMIT'
   | 'BALANCE_NOT_FRESH'
   | 'FEED_NOT_FRESH'
@@ -85,18 +82,4 @@ export interface PositionManagement {
    * `protective_stop_active` in `live_status_builder/management.rs`; fail closed).
    */
   protectiveStop: boolean;
-}
-
-export interface ManagementInputs {
-  session: AutomationSessionView;
-  nowMs: number;
-  /** The shared send switch. null = the control projection did not say. */
-  liveSendEnabled: boolean | null;
-  /** Account-wide order admission paused. null = the control projection did not say. */
-  orderAdmissionBlocked: boolean | null;
-  emergencyLatched?: boolean;
-  /** `live_order_control_available`; null = the control projection did not say. */
-  orderControlAvailable?: boolean | null;
-  /** The screen's own snapshot is old or failed to refresh, so state may have moved on. */
-  viewStale?: boolean;
 }

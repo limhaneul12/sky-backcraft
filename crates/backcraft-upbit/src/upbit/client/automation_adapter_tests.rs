@@ -300,6 +300,7 @@ async fn identifier_lookup_rejects_wrong_identity_and_distinguishes_true_not_fou
         (200, response("wrong-id", "done")),
         (404, br#"{"error":{"name":"order_not_found"}}"#.to_vec()),
         (404, br#"{"error":{"name":"route_not_found"}}"#.to_vec()),
+        (200, response("automation-wire-1", "done")),
     ])
     .await;
     let id = AutomationOrderIdentifier::try_from("automation-wire-1".to_owned()).unwrap();
@@ -318,7 +319,13 @@ async fn identifier_lookup_rejects_wrong_identity_and_distinguishes_true_not_fou
         client.automation_order_by_identifier(&id).await,
         Err(ClientError::Api { status: 404, .. })
     ));
-    assert_eq!(server.await.unwrap().len(), 3);
+    let by_uuid = backcraft_engine::automation::VenueAdapter::order_by_uuid(&client, "order-1");
+    assert!(by_uuid.await.unwrap().is_some());
+    let captured = server.await.unwrap();
+    assert_eq!(captured.len(), 4);
+    assert!(
+        String::from_utf8_lossy(&captured[3]).starts_with("GET /v1/order?uuid=order-1 HTTP/1.1")
+    );
 }
 
 #[tokio::test]

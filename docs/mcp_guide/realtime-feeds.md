@@ -32,8 +32,9 @@ Upbit 전체 원화(`KRW-*`) 현물 상장 목록(한글·영문명, 투자유�
 (`ORDERBOOK_UNAVAILABLE`/`ORDERBOOK_STALE`/`ORDERBOOK_INVALID_OR_CROSSED`/`INSUFFICIENT_ORDERBOOK_DEPTH`/`ORDERBOOK_SPREAD_EXCEEDED`/`ORDERBOOK_SLIPPAGE_EXCEEDED`,
 `MARKET_INVESTMENT_WARNING_ACTIVE`/`MARKET_CATALOG_UNVERIFIED`/`MARKET_NOT_LISTED_IN_KRW_CATALOG`).
 같은 호가로 진입 후 보유량 전체를 매도할 수 있는지도 같은 한도로 확인하며, 매수 호가가 받아 주지 못하면
-`EXIT_ESTIMATE_*` 사유로 진입을 거부합니다. 보호성·위험 축소 `SELL` 청산과 강제 손절의 시장가 매도는
-스프레드·슬리피지·투자유의 한도로 차단하거나 지연하지 않습니다.
+`EXIT_ESTIMATE_*` 사유로 진입을 거부합니다. 예약된 `LIVE` `BUY`를 이후 주기에 전송할 때는 호가 유동성 가드와
+(설정한 경우) 투자유의종목 가드를 현재 상태로 다시 평가하며, 통과하지 못하면 예약을 해제하고 주문을 전송하지 않습니다.
+보호성·위험 축소 `SELL` 청산과 강제 손절의 시장가 매도는 스프레드·슬리피지·투자유의 한도로 차단하거나 지연하지 않습니다.
 `upbit_order_preview`도 `check_orderbook: true` 또는 위 가드 필드, 그리고 선택적
 `check_instrument_rules: true` / `allow_investment_warning`을 지정하면 공식 호가단위(`tick_size_krw`),
 투자유의종목 여부, 실시간/REST 호가 기반 VWAP·슬리피지·최소주문금액 검증을 함께 수행합니다.
@@ -82,8 +83,8 @@ private 연결을 다시 시작해야 합니다. 데스크톱 전용 `realtime_p
 누적 다운타임(`total_downtime_ms`), 최근 재연결 샘플 최대 8건(`recent_reconnects`),
 자동 재연결 대기 중의 `retry`를 반환합니다. private 상태는 기존 거래 읽기 권한이 있는 호출자에게만
 제공합니다. 권한이 없는 호출자에게는 private을 `UNAVAILABLE`과 0인 카운터로 보여 줍니다.
-`realtime_status`는 `trading:read` MCP 전용이며 로컬 CLI(`backcraft call`)는 이 도구를 제공하지 않습니다.
-권한 없는 `UNAVAILABLE`은 연결 끊김이 아닙니다. private 연결 상태는 데스크톱이나 `trading:read` OAuth 연결에서 확인합니다.
+`realtime_status`는 MCP 전용이며 로컬 CLI(`backcraft call`)는 이 도구를 제공하지 않습니다.
+권한 없는 `UNAVAILABLE`은 연결 끊김이 아닙니다. private 연결 상태는 데스크톱이나 로컬 루프백 Trading MCP(`backcraft mcp-stdio --role read` 또는 `--role control`) 연결에서 확인합니다.
 가격·계좌 식별자·잔고·인증 정보는 이 상태 응답에 들어가지 않습니다. `Pong`은 연결
 생존 확인이며 데이터 신선도 증거와 다릅니다.
 
@@ -100,10 +101,8 @@ private 연결을 다시 시작해야 합니다. 데스크톱 전용 `realtime_p
 결과는 기존 영속 조회 도구로 확인합니다.
 
 네이티브 화면은 대조 완료 시각이 바뀌면 기존 typed 조회를 갱신합니다. 진행 중인
-조회·쓰기가 있으면 한 번의 후속 갱신으로 합칩니다. 원시 시세 메시지마다 화면 조회나
-GPT 호출을 만들지 않습니다. 일반 MCP 명령 응답과 장기 작업 결과 조회는 기존 JSON·
-job ID 방식을 유지합니다. Quick Tunnel처럼 SSE를 지원하지 않는 경로에서는 typed
-상태 조회를 사용하고, 지속 스트림이 필요하면 SSE를 지원하는 경로를 구성해야 합니다.
+조회·쓰기가 있으면 한 번의 후속 갱신으로 합칩니다. 원시 시세 메시지마다 화면 조회나 에이전트 호출을 만들지 않습니다. 일반 MCP 명령 응답과 장기 작업 결과 조회는
+기존 JSON·job ID 방식을 유지합니다. 모든 리스너는 `127.0.0.1` 루프백 전용으로 동작합니다.
 
 ## 확인과 복구
 

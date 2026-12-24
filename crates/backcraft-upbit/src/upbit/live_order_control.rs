@@ -27,7 +27,7 @@ struct LiveOrderSendGateState {
 
 /// The only handle that opens, closes and drains one [`LiveOrderSendGate`].
 ///
-/// [`LiveOrderSendGate::new_disabled`] returns it once, next to the shared
+/// `LiveOrderSendGate::new_disabled` returns it once, next to the shared
 /// gate. It is not `Clone`; process start-up hands it to the live-order
 /// control service, and no other path produces one for an existing gate.
 pub struct LiveOrderSendController {

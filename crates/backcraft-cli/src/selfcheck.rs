@@ -5,7 +5,7 @@ use backcraft_cli::contracts::LabError;
 use backcraft_interface::mcp;
 
 /// The one tool a tokenless client can call. Selfcheck sends no token, so it only passes
-/// against a Local server's `/mcp`; an OAuth `/mcp` answers 401.
+/// against a Local server's `/mcp`; a `--trading-mcp` `/mcp` answers 401.
 const SELFCHECK_TOOL: &str = "realtime_status";
 
 /// Real MCP client round trip (initialize -> tools/list -> tools/call) using

@@ -3,11 +3,10 @@ import type {
   AutomationBaselineVerificationState,
   AutomationDailyDebrief,
   AutomationOrderState,
-  AutomationSessionMode,
   AutomationSessionState,
   AutomationSide,
+  CandleInterval,
   EntryBlockCategory,
-  PolicyConditionRole,
   TradingControlState,
 } from '@/lib/contracts';
 
@@ -19,7 +18,7 @@ import type {
  * - error: ◆ 오류 (대조 필요·장애·끊김·인증 만료)
  * - estop: ■ 긴급 정지
  * - live: ▶ 실주문 전송 켜짐
- * - unknown: ? 확인 불가·미갱신
+ * - unknown: ? 확인 불가·갱신한 지 오래 지난 값
  */
 export type LiveOpsGlyph = 'ok' | 'off' | 'warn' | 'error' | 'estop' | 'live' | 'unknown';
 export type StatusGlyphKind = LiveOpsGlyph;
@@ -42,27 +41,6 @@ export function labelOfSessionState(state: AutomationSessionState | string): str
     default:
       return '상태 미상';
   }
-}
-
-/**
- * Product invariant: LIVE must never appear alone — always paired with send gate state.
- * `null`/`undefined` means the switch has no current read and is worded as unknown, never as OFF.
- */
-export function labelOfSessionMode(
-  mode: AutomationSessionMode,
-  liveSendEnabled?: boolean | null,
-): string {
-  if (mode === 'MOCK') {
-    return 'MOCK';
-  }
-  if (liveSendEnabled === true) {
-    return 'LIVE · 전송 ON';
-  }
-  if (liveSendEnabled === false) {
-    return 'LIVE · 전송 OFF';
-  }
-  // No current read: the switch is unknown, which is not the same as off.
-  return 'LIVE · 전송 미확인';
 }
 
 export function labelOfOrderState(state: AutomationOrderState | string, executedVolume?: string | null): string {
@@ -106,24 +84,6 @@ export function labelOfOrderSide(side: AutomationSide | string): string {
       return '매도';
     default:
       return '방향 미상';
-  }
-}
-
-export function labelOfRole(role: PolicyConditionRole | string): string {
-  switch (role) {
-    case 'ENTRY':
-      return '진입';
-    case 'ENTRY_QUOTA':
-      return '진입 한도';
-    case 'FILTER':
-      return '필터';
-    case 'EXIT':
-      return '청산';
-    case 'CLASSIFICATION':
-      return '분류';
-    case 'UNSPECIFIED':
-    default:
-      return '조건';
   }
 }
 
@@ -382,19 +342,6 @@ export function labelOfTradingControlState(state: TradingControlState | string |
   }
 }
 
-export function labelOfUpbitReadMode(mode: string | null | undefined): string {
-  switch (mode) {
-    case 'LIVE_HTTP_READ':
-    case 'LIVE_READ':
-      return '실계좌 조회';
-    case 'HERMETIC_MOCK':
-    case 'MOCK':
-      return '모의 계좌 조회';
-    default:
-      return '조회 모드 미상';
-  }
-}
-
 export function labelOfAlexandriaFlag(key: string): string {
   switch (key) {
     case 'source_readable':
@@ -418,4 +365,18 @@ export function labelOfAlexandriaFlag(key: string): string {
     default:
       return '기타 검증';
   }
+}
+
+const INTERVAL_LABELS: Record<CandleInterval, string> = {
+  m1: '1분봉',
+  m5: '5분봉',
+  m15: '15분봉',
+  h1: '1시간봉',
+  h4: '4시간봉',
+  d1: '일봉',
+};
+
+/** The one interval notation of every session list, header and chart: "15분봉". */
+export function intervalLabel(interval: CandleInterval | string | null | undefined): string {
+  return (interval && INTERVAL_LABELS[interval as CandleInterval]) || '주기 미상';
 }

@@ -3,7 +3,6 @@ import { Layers, Search, Sparkles } from 'lucide-react';
 import type { PolicyOverviewEntry } from '@/lib/contracts';
 import { StatusBadge } from '@/components/ui/Primitives';
 import { QueryState, type QueryStateStatus } from '@/components/ui/QueryState';
-import type { OriginFilter } from './strategyWorkspaceModel';
 
 interface PolicyCatalogRailProps {
   policies: PolicyOverviewEntry[];
@@ -33,22 +32,10 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
   onSelectPolicy,
 }: PolicyCatalogRailProps) {
   const [searchQuery, setSearchQuery] = useState('');
-  const [originFilter, setOriginFilter] = useState<OriginFilter>('all');
-
-  const userPolicyCount = useMemo(
-    () => policies.filter((p) => p.origin === 'USER').length,
-    [policies],
-  );
-  const builtinPolicyCount = useMemo(
-    () => policies.filter((p) => p.origin === 'BUILTIN').length,
-    [policies],
-  );
 
   const filteredPolicies = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return policies.filter((p) => {
-      if (originFilter === 'user' && p.origin !== 'USER') return false;
-      if (originFilter === 'builtin' && p.origin !== 'BUILTIN') return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
@@ -57,13 +44,7 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
         p.indicators_summary.some((ind) => ind.toLowerCase().includes(q))
       );
     });
-  }, [originFilter, policies, searchQuery]);
-
-  const filterOptions: Array<[OriginFilter, string]> = [
-    ['all', `전체 ${policiesLoaded ? policies.length : '—'}`],
-    ['user', `내 전략 ${policiesLoaded ? userPolicyCount : '—'}`],
-    ['builtin', `기본 내장 ${policiesLoaded ? builtinPolicyCount : '—'}`],
-  ];
+  }, [policies, searchQuery]);
 
   return (
     <aside
@@ -89,24 +70,6 @@ export const PolicyCatalogRail = memo(function PolicyCatalogRail({
             aria-label="전략 검색"
             className="control-field w-full h-7 pl-7 pr-2 text-body"
           />
-        </div>
-
-        <div className="flex items-center gap-1 text-caption" role="group" aria-label="전략 출처 필터">
-          {filterOptions.map(([filterKey, label]) => (
-            <button
-              key={filterKey}
-              type="button"
-              aria-pressed={originFilter === filterKey}
-              onClick={() => setOriginFilter(filterKey)}
-              className={`flex-1 h-6 px-1 rounded border truncate transition-colors ${
-                originFilter === filterKey
-                  ? 'border-[var(--primary)] bg-[var(--primary)]/14 text-[var(--foreground)] font-semibold'
-                  : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
         </div>
       </div>
 
@@ -201,8 +164,8 @@ function PolicyCatalogCard({
       </div>
 
       <div className="flex flex-wrap items-center gap-1">
-        <StatusBadge tone={policy.origin === 'USER' ? 'info' : 'muted'} mono={false}>
-          {policy.origin === 'USER' ? 'AI/사용자' : '기본 내장'}
+        <StatusBadge tone="info" mono={false}>
+          AI/사용자
         </StatusBadge>
         <StatusBadge tone={policy.referenced ? 'ok' : 'muted'} mono={false}>
           {policy.referenced ? '사용 중' : '미참조'}

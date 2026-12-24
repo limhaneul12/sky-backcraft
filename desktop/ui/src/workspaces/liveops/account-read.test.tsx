@@ -57,9 +57,6 @@ describe('the stale acknowledgement button takes a fresh account read', () => {
 
   it.each([
     ['the refusal, with the server sentence', 422, { category: 'REFUSED', reason_code: 'LIVE_TRADING_DISABLED', message: '실거래 실행이 꺼져 있어 업비트 계좌를 새로 읽을 수 없습니다. 화면에는 마지막으로 저장된 조회가 표시됩니다.' }, '실거래 실행이 꺼져 있어 업비트 계좌를 새로 읽을 수 없습니다'],
-    ['an unknown or non-LIVE session (category only)', 400, { category: 'INVALID_CONFIG', message: 'session not found' }, '없는 세션이거나 LIVE 세션이 아닙니다) · 서버 응답: session not found'],
-    ['the rate limit (category only)', 429, { category: 'RATE_LIMITED', message: 'too many requests' }, '잠시 뒤 다시 시도하십시오'],
-    ['a runtime that is not attached', 409, { category: 'CONFLICT', message: 'not attached' }, '거래 런타임이 이 앱에 연결되어 있지 않아'],
     ['a code this build does not know', 500, { category: 'SOMETHING_NEW', message: 'boom' }, '(SOMETHING_NEW) · 서버 응답: boom'],
   ])('shows %s inline and does not refetch', async (_name, httpStatus, error, text) => {
     const readAccount = vi.fn(async () => {

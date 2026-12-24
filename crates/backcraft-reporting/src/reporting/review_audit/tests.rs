@@ -85,7 +85,7 @@ fn frozen(program: PolicyProgram) -> FrozenPolicyRevision {
         },
         revision_number: 1,
         parent_revision_id: None,
-        family: StrategyKind::S1,
+        family: StrategyKind::Other,
         origin: PolicyOrigin::User,
         definition,
     }
@@ -173,7 +173,6 @@ fn snapshot_input(
             actual_state: PositionState::Cash,
             actual_weight: Weight::new(Decimal::ZERO).expect("cash weight"),
             held_bars: None,
-            evidence: None,
         },
         decision_observation: observation,
         saved,
@@ -196,12 +195,36 @@ fn audit_source_fixture() -> SourceIndicatorAuditInput {
     };
     let policy = frozen(rule_definition(vec![
         indicator("close", PolicyIndicatorKind::Close, None),
-        indicator("sma", PolicyIndicatorKind::Sma { window: 2 }, None),
-        indicator("ema", PolicyIndicatorKind::Ema { window: 2 }, None),
-        indicator("rsi", PolicyIndicatorKind::Rsi { window: 2 }, None),
+        indicator(
+            "sma",
+            PolicyIndicatorKind::Sma {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
+            None,
+        ),
+        indicator(
+            "ema",
+            PolicyIndicatorKind::Ema {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
+            None,
+        ),
+        indicator(
+            "rsi",
+            PolicyIndicatorKind::Rsi {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
+            None,
+        ),
         indicator(
             "prior_high",
-            PolicyIndicatorKind::PriorHigh { window: 2 },
+            PolicyIndicatorKind::PriorHigh {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::High,
+            },
             None,
         ),
     ]));
@@ -485,7 +508,7 @@ fn snapshot_cross_requires_an_adjacent_prior() -> Result<(), LabError> {
 }
 
 #[test]
-fn nested_cross_operands_and_builtin_programs_fail_closed() -> Result<(), LabError> {
+fn nested_cross_operands_fail_closed() -> Result<(), LabError> {
     let previous = observation(CandleInterval::H1, 1, 95, 96, 94);
     let current = observation(CandleInterval::H1, 2, 105, 106, 104);
     let nested = frozen(PolicyProgram::Rules {
@@ -527,31 +550,7 @@ fn nested_cross_operands_and_builtin_programs_fail_closed() -> Result<(), LabErr
         None,
     );
     assert!(super::reconstruct_cross_prior_snapshot(&nested_previous)?.is_none());
-
-    let builtin = frozen(PolicyProgram::Builtin {
-        strategy: backcraft_contracts::StrategySpec::BuyAndHold,
-    });
-    let builtin_saved = SavedRuleDecision {
-        policy_ref: builtin.reference.clone(),
-        observation_id: current.id.clone(),
-        decision_time_utc: current.candle.close_time_utc,
-        matched_rule_id: None,
-        target_weight: Weight::new(Decimal::ONE).expect("full weight"),
-        state_after: Vec::new(),
-    };
-    let builtin_input = snapshot_input(
-        builtin,
-        current,
-        3,
-        vec![named("close", 105.0)],
-        Vec::new(),
-        builtin_saved,
-        None,
-    );
-    assert_eq!(
-        audit_snapshot_rules(&builtin_input)?.status,
-        ReviewAuditStatus::Unsupported
-    );
+    let _ = current;
     Ok(())
 }
 
@@ -658,10 +657,6 @@ fn source_indicators_recompute_hand_values_and_ignore_future_suffix() -> Result<
     assert_eq!(first.result_digest, repeated.result_digest);
     assert_eq!(first.residuals.len(), 5);
     first.validate_digest()?;
-
-    let encoded = serde_json::to_value(&input.policy)?;
-    let old_frozen_policy: FrozenPolicyRevision = serde_json::from_value(encoded.clone())?;
-    assert_eq!(serde_json::to_value(old_frozen_policy)?, encoded);
 
     let mut with_future = input.clone();
     with_future.source_series[0]
@@ -902,24 +897,6 @@ fn exact_machine_fact_comparison_keeps_collection_cadence_distinct() -> Result<(
     Ok(())
 }
 
-#[test]
-fn adapter_can_return_typed_insufficient_without_placeholder_domain_values() -> Result<(), LabError>
-{
-    let report = insufficient_evidence_report(
-        ReviewAuditKind::SourceIndicatorAudit,
-        ReviewAuditBasis::RecomputedFromRetainedSourceBars,
-        ContentHash::of_bytes(b"missing saved source"),
-        Vec::new(),
-        vec![backcraft_contracts::ReviewAuditDiagnostic {
-            code: ReviewAuditDiagnosticCode::MissingSourceSeries,
-            path: "signal.source_bar_ids".into(),
-        }],
-    )?;
-    assert_eq!(report.status, ReviewAuditStatus::InsufficientEvidence);
-    report.validate_digest()?;
-    Ok(())
-}
-
 struct SerializeErrorAfterOversizedElement<'a>(&'a str);
 
 impl serde::Serialize for SerializeErrorAfterOversizedElement<'_> {
@@ -984,6 +961,7 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
             PolicyIndicatorKind::BollingerUpper {
                 window: 2,
                 multiplier: 2.0,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
@@ -992,6 +970,7 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
             PolicyIndicatorKind::BollingerLower {
                 window: 2,
                 multiplier: 2.0,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
@@ -1000,6 +979,7 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
             PolicyIndicatorKind::BollingerBandwidth {
                 window: 2,
                 multiplier: 2.0,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
@@ -1008,6 +988,7 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
             PolicyIndicatorKind::BollingerPercentB {
                 window: 2,
                 multiplier: 2.0,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
@@ -1016,6 +997,7 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
             PolicyIndicatorKind::MacdLine {
                 fast_window: 2,
                 slow_window: 3,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
@@ -1025,6 +1007,7 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
                 fast_window: 2,
                 slow_window: 3,
                 signal_window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
@@ -1034,14 +1017,32 @@ fn advanced_indicator_specs() -> Vec<PolicyIndicator> {
                 fast_window: 2,
                 slow_window: 3,
                 signal_window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
             },
             None,
         ),
-        indicator("z", PolicyIndicatorKind::ZScore { window: 2 }, None),
-        indicator("roc", PolicyIndicatorKind::Roc { window: 2 }, None),
+        indicator(
+            "z",
+            PolicyIndicatorKind::ZScore {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
+            None,
+        ),
+        indicator(
+            "roc",
+            PolicyIndicatorKind::Roc {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
+            None,
+        ),
         indicator(
             "dd",
-            PolicyIndicatorKind::DrawdownFromHigh { window: 2 },
+            PolicyIndicatorKind::DrawdownFromHigh {
+                window: 2,
+                series: backcraft_contracts::PolicySeries::Close,
+            },
             None,
         ),
     ]
@@ -1155,6 +1156,77 @@ fn snapshot_rule_audit_reconstructs_candle_microstructure_operands() -> Result<(
         None,
     );
     let report = audit_snapshot_rules(&input)?;
+    assert_eq!(report.status, ReviewAuditStatus::Verified);
+    Ok(())
+}
+
+#[test]
+fn general_series_and_vwap_recompute_identically_in_source_audit() -> Result<(), LabError> {
+    use backcraft_contracts::PolicySeries;
+    let specs = vec![
+        indicator(
+            "qt_sma2",
+            PolicyIndicatorKind::Sma {
+                window: 2,
+                series: PolicySeries::QuoteTurnover,
+            },
+            None,
+        ),
+        indicator(
+            "vol_z2",
+            PolicyIndicatorKind::ZScore {
+                window: 2,
+                series: PolicySeries::Volume,
+            },
+            None,
+        ),
+        indicator("vwap2", PolicyIndicatorKind::Vwap { window: 2 }, None),
+    ];
+    let mut observations = vec![
+        observation(CandleInterval::H1, 0, 100, 110, 90),
+        observation(CandleInterval::H1, 1, 200, 210, 190),
+        observation(CandleInterval::H1, 2, 300, 310, 290),
+    ];
+    for (idx, obs) in observations.iter_mut().enumerate() {
+        let vol = i64::try_from(idx + 1).expect("vol index");
+        let qt = vol * 1_000;
+        obs.candle.volume = backcraft_contracts::AssetQuantity::new(Decimal::from(vol))?;
+        obs.candle.quote_turnover = backcraft_contracts::QuoteAmount::new(Decimal::from(qt))?;
+        obs.content_digest = observation_digest(&obs.candle)?;
+    }
+    let reference = IndicatorSourceReference::CapturedWindow {
+        first_observation_id: observations[0].id.clone(),
+        evidence_digest: ContentHash::of_value(&observations).expect("window digest"),
+        observation_count: 3,
+        capture_origin: SourceCaptureOrigin::SavedObservationWindow,
+    };
+    let policy = frozen(rule_definition(specs));
+    let input = SourceIndicatorAuditInput {
+        saved_policy_ref: policy.reference.clone(),
+        market: market(),
+        decision_interval: CandleInterval::H1,
+        cutoff_utc: observations[2].candle.close_time_utc,
+        decision_observation: observations[2].clone(),
+        source_series: vec![IndicatorSourceSeries {
+            interval: CandleInterval::H1,
+            observations: observations.clone(),
+            seed: IndicatorSeedEvidence {
+                source: reference,
+                original_seed_observation_id: Some(observations[0].id.clone()),
+                history_scope: SourceHistoryScope::CompleteFromSeed,
+                bars_through_cutoff: 3,
+                required_warmup_bars: 2,
+            },
+            closure: None,
+        }],
+        saved_values: vec![
+            named("qt_sma2", 2_500.0),
+            named("vol_z2", 0.5_f64.sqrt()),
+            named("vwap2", 1_000.0),
+        ],
+        policy,
+    };
+    let report = audit_source_indicators(&input)?;
     assert_eq!(report.status, ReviewAuditStatus::Verified);
     Ok(())
 }

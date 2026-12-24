@@ -16,15 +16,18 @@ use crate::contracts::{
 use super::parser::{ValidatedPublicFrame, decode_public_frame};
 use super::state::FrameDisposition;
 use super::subscription::{WsSubscriptionTargets, websocket_subscription_message};
-use super::{CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeedConfig};
+use super::{
+    CLOSE_TIMEOUT, FeedShared, PublicFeedErrorCategory, PublicMarketFeedConfig,
+    PublicMarketFeedHealth,
+};
 use backcraft_market::telemetry::FeedTelemetrySnapshot;
 use backcraft_upbit::upbit::realtime::reconnect_policy::{jittered_reconnect_delay, retry_view};
 
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(5);
 /// Ticket prefix of every public WebSocket subscription, sent to Upbit.
-pub(crate) const PUBLIC_TICKET_PREFIX: &str = "spot-lab-public-";
+const PUBLIC_TICKET_PREFIX: &str = "spot-lab-public-";
 /// Payload of the public WebSocket heartbeat ping, sent to Upbit.
-pub(crate) const HEARTBEAT_PAYLOAD: &[u8] = b"spot-lab-heartbeat";
+const HEARTBEAT_PAYLOAD: &[u8] = b"spot-lab-heartbeat";
 
 type PublicSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -672,24 +675,7 @@ fn accept_candle_frame(
         let due = cache.has_due_candidate(&subscription, received_at);
         (disposition, all_ready, due)
     };
-    let lag_ms = received_at
-        .0
-        .signed_duration_since(provider_at.0)
-        .num_milliseconds();
-    let max_skew_ms = super::state::MAX_PROVIDER_CLOCK_SKEW_SECONDS * 1_000;
-    let telemetry_snapshot = shared.telemetry.lock().ok().map(|mut telemetry| {
-        telemetry.record_event(received_at);
-        telemetry.snapshot(received_at)
-    });
-    shared.health.send_modify(|health| {
-        health.status.last_received_at_utc = Some(received_at);
-        health.last_provider_at_utc = Some(provider_at);
-        health.last_data_lag_millis = (lag_ms >= -max_skew_ms)
-            .then(|| u64::try_from(lag_ms.max(0)).ok())
-            .flatten();
-        if let Some(snapshot) = telemetry_snapshot.as_ref() {
-            apply_telemetry_snapshot(&mut health.status, snapshot);
-        }
+    record_feed_receipt(shared, provider_at, received_at, |health| {
         health.status.ready_for_decisions = all_ready
             && health.last_pong_at_utc.is_some()
             && (health.status.connection_count == 1
@@ -755,7 +741,7 @@ fn accept_orderbook_frame(
         })?;
         cache.apply_orderbook(snapshot, MicrostructureDataSource::RealtimeWebsocket);
     }
-    record_microstructure_telemetry(shared, provider_at, received_at);
+    record_feed_receipt(shared, provider_at, received_at, |_| {});
     Ok(())
 }
 
@@ -789,14 +775,17 @@ fn accept_trade_frame(
         })?;
         cache.apply_trade(tick, MicrostructureDataSource::RealtimeWebsocket);
     }
-    record_microstructure_telemetry(shared, provider_at, received_at);
+    record_feed_receipt(shared, provider_at, received_at, |_| {});
     Ok(())
 }
 
-fn record_microstructure_telemetry(
+/// Publish one accepted message's receipt, lag and telemetry; `also` edits the
+/// same health publication.
+fn record_feed_receipt(
     shared: &FeedShared,
     provider_at: UtcTimestamp,
     received_at: UtcTimestamp,
+    also: impl FnOnce(&mut PublicMarketFeedHealth),
 ) {
     let lag_ms = received_at
         .0
@@ -816,6 +805,7 @@ fn record_microstructure_telemetry(
         if let Some(snapshot) = telemetry_snapshot.as_ref() {
             apply_telemetry_snapshot(&mut health.status, snapshot);
         }
+        also(health);
     });
 }
 
@@ -1079,7 +1069,3 @@ fn increment_reconnect_count(shared: &FeedShared) {
         health.status.reconnect_count = health.status.reconnect_count.saturating_add(1);
     });
 }
-
-#[cfg(test)]
-#[path = "lifecycle_tests.rs"]
-mod lifecycle_tests;

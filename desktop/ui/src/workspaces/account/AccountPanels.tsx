@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { MoneyValue, QtyValue } from '@/components/ui/Primitives';
 import { StatusGlyph } from '@/components/ui/StatusGlyph';
 import type {
+  AutomationAccountCapitalSummaryView,
   AutomationAccountRiskProjection,
   AutomationExternalAccountFlowProjection,
   AutomationFreshness,
@@ -10,7 +11,7 @@ import type {
   DecimalString,
 } from '@/lib/contracts';
 import type { LiveHoldingsFacts } from '@/lib/contracts/live-status';
-import { formatAge, useNow } from '@/components/ui/RelativeTime';
+import { formatAge, refreshedAgo, useNow } from '@/components/ui/RelativeTime';
 import { formatClock, formatUtcDetail, parseDecimal } from '@/lib/decimal';
 import type { CapitalView } from './capitalView';
 
@@ -43,24 +44,34 @@ export function Qty({ value, unit }: { value: string | null | undefined; unit?: 
   );
 }
 
-export function Panel({ title, note, action, children }: { title: string; note?: ReactNode; action?: ReactNode; children: ReactNode }) {
+export function Panel({
+  title,
+  note,
+  action,
+  children,
+}: {
+  title: string;
+  note?: ReactNode;
+  action?: ReactNode;
+  children: ReactNode;
+}) {
   return (
     <section aria-label={title} className="rounded-md border border-[var(--border)] bg-[var(--card)]">
-      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 border-b border-[var(--border)]">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 border-b border-[var(--border)]">
         <h2 className="text-section font-semibold">{title}</h2>
         {note ? <span className="text-caption text-[var(--muted-foreground)]">{note}</span> : null}
-        {action ? <span className="ml-auto">{action}</span> : null}
+        {action ? <div className="ml-auto">{action}</div> : null}
       </header>
       <div className="px-3 py-2">{children}</div>
     </section>
   );
 }
 
-export function Facts({ children }: { children: ReactNode }) {
+function Facts({ children }: { children: ReactNode }) {
   return <dl className="grid grid-cols-[repeat(auto-fit,minmax(11rem,1fr))] gap-x-6 gap-y-3 text-body">{children}</dl>;
 }
 
-export function Fact({ label, hint, hintTitle, children }: { label: string; hint?: string; hintTitle?: string; children: ReactNode }) {
+function Fact({ label, hint, hintTitle, children }: { label: string; hint?: string; hintTitle?: string; children: ReactNode }) {
   return (
     <div className="min-w-0">
       <dt className="text-caption text-[var(--muted-foreground)]">{label}</dt>
@@ -70,10 +81,11 @@ export function Fact({ label, hint, hintTitle, children }: { label: string; hint
   );
 }
 
-const FRESHNESS: Record<AutomationFreshness, { kind: 'ok' | 'warn' | 'stale' | 'unknown'; label: string }> = {
+/** A late read is labelled with its age (`null` here), never with a bare state word. */
+const FRESHNESS: Record<AutomationFreshness, { kind: 'ok' | 'warn' | 'stale' | 'unknown'; label: string | null }> = {
   FRESH: { kind: 'ok', label: '최신' },
-  DELAYED: { kind: 'warn', label: '지연' },
-  STALE: { kind: 'stale', label: '오래된 값' },
+  DELAYED: { kind: 'warn', label: null },
+  STALE: { kind: 'stale', label: null },
   UNAVAILABLE: { kind: 'unknown', label: '확인 불가' },
 };
 
@@ -105,6 +117,7 @@ function Clock({ iso, age = false }: { iso: string | null; age?: boolean }) {
 
 /** Cash on the account as last stored, with the source, both clocks and the freshness it came with. */
 export function CashPanel({ balance }: { balance: AutomationAccountRiskProjection['balance'] | null }) {
+  const now = useNow(30_000);
   if (!balance) {
     return (
       <Panel title="계좌 원화">
@@ -113,12 +126,13 @@ export function CashPanel({ balance }: { balance: AutomationAccountRiskProjectio
     );
   }
   const fresh = FRESHNESS[balance.freshness] ?? FRESHNESS.UNAVAILABLE;
+  const receivedMs = Date.parse(balance.received_at_utc ?? '');
   return (
     <Panel
       title="계좌 원화"
       note={
         <span className="inline-flex flex-wrap items-center gap-x-3">
-          <StatusGlyph kind={fresh.kind} label={fresh.label} />
+          <StatusGlyph kind={fresh.kind} label={fresh.label ?? refreshedAgo(Number.isNaN(receivedMs) ? null : now - receivedMs)} />
           <span>{SOURCE[balance.source] ?? balance.source}</span>
           <span>
             기준 <Clock iso={balance.observed_at_utc} age />
@@ -142,12 +156,12 @@ export function CashPanel({ balance }: { balance: AutomationAccountRiskProjectio
   );
 }
 
-function Limit({ label, used, limit, signedUsed = false }: { label: string; used?: DecimalString | null; limit: string | null; signedUsed?: boolean }) {
+function Limit({ label, used, limit }: { label: string; used?: DecimalString | null; limit: string | null }) {
   return (
     <Fact label={label}>
       {used !== undefined ? (
         <>
-          <Money value={used} signed={signedUsed} /> <span className="text-[var(--muted-foreground)] font-normal">/</span> <Money value={limit} />
+          <Money value={used} /> <span className="text-[var(--muted-foreground)] font-normal">/</span> <Money value={limit} />
         </>
       ) : (
         <Money value={limit} />
@@ -160,6 +174,8 @@ export function CapitalPanel({
   risk,
   policy,
   capital,
+  accountCapSummary,
+  onConfigureCap,
   strategyName,
   sessionId,
   sessionLabel,
@@ -167,6 +183,8 @@ export function CapitalPanel({
   risk: AutomationAccountRiskProjection | null;
   policy: AutomationRiskPolicy | null;
   capital: CapitalView | null;
+  accountCapSummary?: AutomationAccountCapitalSummaryView | null;
+  onConfigureCap?: () => void;
   /** The strategy the session runs, when the server names it. The session id is only a short secondary. */
   strategyName?: string | null;
   sessionId?: string | null;
@@ -178,10 +196,29 @@ export function CapitalPanel({
   const who = strategyName ?? sessionText ?? '이 세션';
   const whoHint = strategyName ? (sessionText ?? undefined) : undefined;
   const whoTitle = sessionId ? `세션 ${sessionId}` : undefined;
+  const capAction = onConfigureCap ? (
+    <button
+      type="button"
+      onClick={onConfigureCap}
+      className="h-7 px-3 rounded border border-[var(--border-strong)] hover:border-[var(--primary)] text-caption"
+    >
+      계좌 자본 상한 설정…
+    </button>
+  ) : undefined;
+  const summaryCap = accountCapSummary?.account_cap ?? null;
   if (!risk || !policy) {
     return (
-      <Panel title="자본과 한도">
-        <StatusGlyph kind="unknown" label="한도를 읽지 못했습니다" />
+      <Panel title="자본과 한도" action={capAction}>
+        {summaryCap ? (
+          <Facts>
+            <Fact label="계좌 총 한도"><Money value={summaryCap.max_account_capital_krw} /></Fact>
+            <Fact label="배정 합계" hint="모든 활성 전략"><Money value={accountCapSummary?.total_active_allocated_krw ?? null} /></Fact>
+            <Fact label="계좌 보류 자금"><Money value={summaryCap.account_held_funds_krw} /></Fact>
+            <Fact label="일일 최대 손실"><Money value={summaryCap.max_account_daily_loss_krw} /></Fact>
+          </Facts>
+        ) : (
+          <StatusGlyph kind="unknown" label="계좌 자본 상한이 아직 설정되지 않았습니다" />
+        )}
       </Panel>
     );
   }
@@ -189,26 +226,35 @@ export function CapitalPanel({
   const effective = capital?.effective;
   const source = capital ? '자본 배정 기준 한도' : '세션 설정 기준 한도 · 자본 배정 기록 없음';
   return (
-    <Panel title="자본과 한도" note={source}>
+    <Panel title="자본과 한도" note={source} action={capAction}>
       {capital ? (
         <>
           <h3 className="text-caption font-semibold text-[var(--muted-foreground)] mb-1">자본</h3>
           <Facts>
-            <Fact label="계좌 총 한도"><Money value={capital.accountCap?.maxCapital} /></Fact>
-            <Fact label="배정 합계" hint="모든 활성 전략"><Money value={capital.totalActiveAllocated} /></Fact>
+            <Fact label="계좌 총 한도"><Money value={capital.accountCap?.maxCapital ?? summaryCap?.max_account_capital_krw} /></Fact>
+            <Fact label="배정 합계" hint="모든 활성 전략"><Money value={capital.totalActiveAllocated ?? accountCapSummary?.total_active_allocated_krw} /></Fact>
             <Fact label={`${who} 배정`} hint={whoHint} hintTitle={whoTitle}><Money value={capital.allocated} /></Fact>
             <Fact label={`${who} 보유 자금`} hint={whoHint} hintTitle={whoTitle}><Money value={capital.strategyHeld} /></Fact>
             <Fact label={`${who} 미예약`} hint={whoHint} hintTitle={whoTitle}><Money value={capital.unreserved} /></Fact>
-            <Fact label="계좌 보류 자금"><Money value={capital.accountCap?.heldFunds} /></Fact>
+            <Fact label="계좌 보류 자금"><Money value={capital.accountCap?.heldFunds ?? summaryCap?.account_held_funds_krw} /></Fact>
           </Facts>
           {capital.validForNewRisk === false ? (
             <p className="mt-2 text-caption"><StatusGlyph kind="warn" label="이 배정으로는 새 위험을 열 수 없습니다" /></p>
           ) : null}
         </>
       ) : (
-        <p className="text-body text-[var(--muted-foreground)]">
-          이 세션에는 자본 배정 기록이 없습니다. 배정된 금액이 0원이라는 뜻이 아니라, 배정되지 않았다는 뜻입니다.
-        </p>
+        <div className="space-y-2">
+          {summaryCap ? (
+            <Facts>
+              <Fact label="계좌 총 한도"><Money value={summaryCap.max_account_capital_krw} /></Fact>
+              <Fact label="배정 합계" hint="모든 활성 전략"><Money value={accountCapSummary?.total_active_allocated_krw ?? null} /></Fact>
+              <Fact label="계좌 보류 자금"><Money value={summaryCap.account_held_funds_krw} /></Fact>
+            </Facts>
+          ) : null}
+          <p className="text-body text-[var(--muted-foreground)]">
+            이 세션에는 자본 배정 기록이 없습니다. 배정된 금액이 0원이라는 뜻이 아니라, 배정되지 않았다는 뜻입니다.
+          </p>
+        </div>
       )}
       <h3 className="text-caption font-semibold text-[var(--muted-foreground)] mt-3 mb-1">유효 한도</h3>
       <Facts>

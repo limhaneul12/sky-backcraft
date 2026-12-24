@@ -18,62 +18,26 @@ pub use source_bars::{
 };
 pub use source_provenance::policy_source_provenance_digest;
 
-use crate::evidence::EvidenceEvaluator;
-use crate::strategy::{PositionView, StrategyEvaluation, StrategyEvaluator};
-use backcraft_contracts::policy::{
-    NamedPolicyValue, PolicyDefinition, PolicyEvidenceTrace, PolicyProgram, PolicyTrace,
-};
+use crate::strategy::{PositionView, StrategyEvaluation};
 use backcraft_contracts::{
     CandleInterval, CandleObservation, FrozenPolicyRevision, IndicatorSnapshot, LabError, MarketId,
     PositionState, ReasonCode, ResolvedPlan, StrategyBinding, UtcTimestamp,
-    VerifiedProviderCoverage, Weight, validate_frozen_policy,
+    VerifiedProviderCoverage, validate_frozen_policy,
 };
 use rules::{RuleEvaluation, RulesEvaluator};
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolicyEvaluator {
     binding: StrategyBinding,
-    inner: CompiledPolicy,
+    inner: RulesEvaluator,
     decision_interval: CandleInterval,
     decision_warmup_bars: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-enum CompiledPolicy {
-    Builtin(StrategyEvaluator),
-    Rules(RulesEvaluator),
-}
-
-impl CompiledPolicy {
-    /// Compile one program and return it with its decision warm-up. A RULES
-    /// program compiles from its frozen definition, resolved only on that path.
-    fn new<'a>(
-        program: PolicyProgram,
-        rules_definition: impl FnOnce() -> Result<&'a PolicyDefinition, LabError>,
-        market: MarketId,
-        interval: CandleInterval,
-    ) -> Result<(Self, usize), LabError> {
-        match program {
-            PolicyProgram::Builtin { strategy } => {
-                let warmup = strategy.warmup_bars()?;
-                let evaluator = StrategyEvaluator::new(strategy, market, interval)?;
-                Ok((Self::Builtin(evaluator), warmup))
-            }
-            PolicyProgram::Rules { .. } => {
-                let evaluator = RulesEvaluator::new(rules_definition()?, market, interval)?;
-                let warmup = evaluator.warmup_bars;
-                Ok((Self::Rules(evaluator), warmup))
-            }
-        }
-    }
-}
-
 impl PolicyEvaluator {
     /// Compile directly from one immutable policy revision for a live causal stream.
-    /// This path shares the same builtin and Rules evaluators as replay and paper.
     /// # Errors
     /// Rejects a corrupt revision or unsupported policy program.
     pub fn compile_frozen_revision(
@@ -86,12 +50,8 @@ impl PolicyEvaluator {
             reference: revision.reference.clone(),
             family: revision.family,
         };
-        let (inner, decision_warmup_bars) = CompiledPolicy::new(
-            revision.definition.program.clone(),
-            || Ok(&revision.definition),
-            market,
-            interval,
-        )?;
+        let inner = RulesEvaluator::new(&revision.definition, market, interval)?;
+        let decision_warmup_bars = inner.warmup_bars;
         Ok(Self {
             binding,
             inner,
@@ -110,24 +70,20 @@ impl PolicyEvaluator {
         market: MarketId,
         interval: CandleInterval,
     ) -> Result<Self, LabError> {
-        let program = binding.program(plan)?;
-        let (inner, decision_warmup_bars) = CompiledPolicy::new(
-            program,
-            || {
-                let reference = binding.policy_ref().ok_or_else(|| {
-                    LabError::InputHashMismatch("RULES policy lacks a frozen revision".into())
-                })?;
-                plan.policy_revisions
-                    .iter()
-                    .find(|revision| revision.reference == *reference)
-                    .map(|revision| &revision.definition)
-                    .ok_or_else(|| {
-                        LabError::InputHashMismatch("RULES policy revision is not frozen".into())
-                    })
-            },
-            market,
-            interval,
-        )?;
+        let _program = binding.program(plan)?;
+        let reference = binding.policy_ref().ok_or_else(|| {
+            LabError::InputHashMismatch("RULES policy lacks a frozen revision".into())
+        })?;
+        let definition = plan
+            .policy_revisions
+            .iter()
+            .find(|revision| revision.reference == *reference)
+            .map(|revision| &revision.definition)
+            .ok_or_else(|| {
+                LabError::InputHashMismatch("RULES policy revision is not frozen".into())
+            })?;
+        let inner = RulesEvaluator::new(definition, market, interval)?;
+        let decision_warmup_bars = inner.warmup_bars;
         Ok(Self {
             binding,
             inner,
@@ -148,12 +104,10 @@ impl PolicyEvaluator {
         &mut self,
         observation: &CandleObservation,
         position: PositionView,
-        evidence: Option<&EvidenceEvaluator>,
     ) -> Result<Option<StrategyEvaluation>, LabError> {
         self.observe_with_provider_coverage(
             observation,
             position,
-            evidence,
             &VerifiedProviderCoverage::empty(),
         )
     }
@@ -171,61 +125,31 @@ impl PolicyEvaluator {
         &mut self,
         observation: &CandleObservation,
         position: PositionView,
-        evidence: Option<&EvidenceEvaluator>,
         coverage: &VerifiedProviderCoverage,
     ) -> Result<Option<StrategyEvaluation>, LabError> {
         let policy_ref = self.binding.policy_ref().cloned();
-        match &mut self.inner {
-            CompiledPolicy::Builtin(evaluator) => {
-                let mut evaluation = evaluator.observe_with_provider_coverage(
-                    observation,
-                    position,
-                    evidence,
-                    coverage,
-                )?;
-                if let Some(evaluation) = &mut evaluation
-                    && let Some(reference) = policy_ref
-                {
-                    evaluation.policy_ref = Some(reference);
-                    evaluation.policy_trace = Some(builtin_trace(evaluation)?);
-                }
-                Ok(evaluation)
-            }
-            CompiledPolicy::Rules(evaluator) => {
-                let result = if coverage.spans().is_empty() {
-                    evaluator.observe(observation, position, evidence)?
-                } else {
-                    evaluator.observe_with_provider_coverage(
-                        observation,
-                        position,
-                        evidence,
-                        coverage,
-                    )?
-                };
-                result
-                    .map(|evaluation| rule_strategy_evaluation(policy_ref, evaluation, position))
-                    .transpose()
-            }
-        }
+        let result = if coverage.spans().is_empty() {
+            self.inner.observe(observation, position)?
+        } else {
+            self.inner
+                .observe_with_provider_coverage(observation, position, coverage)?
+        };
+        result
+            .map(|evaluation| rule_strategy_evaluation(policy_ref, evaluation, position))
+            .transpose()
     }
 
     /// Cross-interval indicator sources: `(indicator id, interval, kind
     /// warmup)` triples whose stream differs from the decision stream.
     fn source_indicators(&self) -> Vec<(String, CandleInterval, usize)> {
-        match &self.inner {
-            CompiledPolicy::Builtin(_) => Vec::new(),
-            CompiledPolicy::Rules(evaluator) => evaluator.source_indicators(),
-        }
+        self.inner.source_indicators()
     }
 
     /// External indicator sources: `(indicator id, source market, source interval,
     /// kind warmup)` tuples whose stream differs from the evaluated `(market, interval)`.
     #[must_use]
     pub fn cross_source_indicators(&self) -> Vec<(String, MarketId, CandleInterval, usize)> {
-        match &self.inner {
-            CompiledPolicy::Builtin(_) => Vec::new(),
-            CompiledPolicy::Rules(evaluator) => evaluator.cross_source_indicators(),
-        }
+        self.inner.cross_source_indicators()
     }
 
     #[must_use]
@@ -280,24 +204,17 @@ impl PolicyEvaluator {
 
     #[must_use]
     pub fn completed_bars_seen(&self) -> u64 {
-        match &self.inner {
-            CompiledPolicy::Builtin(evaluator) => evaluator.completed_bars_seen(),
-            CompiledPolicy::Rules(evaluator) => evaluator.completed_bars,
-        }
+        self.inner.completed_bars
     }
 
     #[must_use]
     pub fn cross_last_close(&self) -> BTreeMap<String, UtcTimestamp> {
-        match &self.inner {
-            CompiledPolicy::Builtin(_) => BTreeMap::new(),
-            CompiledPolicy::Rules(evaluator) => evaluator.cross_last_close.clone(),
-        }
+        self.inner.cross_last_close.clone()
     }
 
     /// Feed one completed source bar to one cross-interval indicator.
     /// # Errors
-    /// Propagates evaluator validation failures; builtin strategies never
-    /// declare source intervals, so feeding them is a contract error.
+    /// Propagates evaluator validation failures.
     pub fn observe_source(
         &mut self,
         id: &str,
@@ -321,17 +238,11 @@ impl PolicyEvaluator {
         observation: &CandleObservation,
         coverage: &VerifiedProviderCoverage,
     ) -> Result<(), LabError> {
-        match &mut self.inner {
-            CompiledPolicy::Builtin(_) => Err(LabError::InvalidConfig(
-                "builtin strategies have no cross-interval indicator sources".into(),
-            )),
-            CompiledPolicy::Rules(evaluator) => {
-                if coverage.spans().is_empty() {
-                    evaluator.observe_source(id, observation)
-                } else {
-                    evaluator.observe_source_with_provider_coverage(id, observation, coverage)
-                }
-            }
+        if coverage.spans().is_empty() {
+            self.inner.observe_source(id, observation)
+        } else {
+            self.inner
+                .observe_source_with_provider_coverage(id, observation, coverage)
         }
     }
 
@@ -345,11 +256,7 @@ impl PolicyEvaluator {
         interval: CandleInterval,
         range_end: UtcTimestamp,
     ) -> Result<UtcTimestamp, LabError> {
-        let bars = match &self.inner {
-            CompiledPolicy::Builtin(evaluator) => evaluator.signal_expiry_bars(),
-            CompiledPolicy::Rules(evaluator) => evaluator.signal_expiry_bars(),
-        };
-        let Some(bars) = bars else {
+        let Some(bars) = self.inner.signal_expiry_bars() else {
             return Ok(range_end);
         };
         let seconds = interval
@@ -386,9 +293,6 @@ impl PolicyEvaluator {
     ) -> Result<UtcTimestamp, LabError> {
         let first_open =
             first_eligible_execution_open(decision_time, effective_at, execution_resolution)?;
-        if matches!(self.inner, CompiledPolicy::Builtin(_)) {
-            return Ok(range_end);
-        }
         let clamped_open = first_open.min(range_end);
         let raw_expiry = self.signal_expiry(clamped_open, decision_interval, range_end)?;
         Ok(raw_expiry.max(effective_at.min(range_end)).min(range_end))
@@ -471,53 +375,7 @@ fn rule_strategy_evaluation(
             completed_bars_seen: evaluation.completed_bars,
             policy_values: evaluation.indicator_values,
         },
-        evidence_effect: None,
         policy_ref,
         policy_trace: Some(evaluation.trace),
-        decision_trace: None,
-        base_state_before: None,
-        base_state_after: None,
-    })
-}
-
-fn builtin_trace(evaluation: &StrategyEvaluation) -> Result<PolicyTrace, LabError> {
-    let value = |state| match state {
-        PositionState::Cash => 0.0,
-        PositionState::Long => 1.0,
-    };
-    let evidence = if let Some(effect) = &evaluation.evidence_effect {
-        let multiplier = effect
-            .eligible
-            .iter()
-            .map(|eligible| eligible.multiplier)
-            .min()
-            .unwrap_or(Weight::new(Decimal::ZERO)?);
-        Some(PolicyEvidenceTrace {
-            policy: effect.policy,
-            snapshot_id: effect.snapshot_id.clone(),
-            used_at: effect.used_at,
-            eligible: effect.eligible.clone(),
-            coverage_available: effect.coverage_available,
-            multiplier,
-        })
-    } else {
-        None
-    };
-    let state_values = |state: Option<PositionState>| {
-        state
-            .map(|state| NamedPolicyValue {
-                id: "base_signal_state".into(),
-                value: value(state),
-            })
-            .into_iter()
-            .collect()
-    };
-    Ok(PolicyTrace {
-        matched_rule_id: None,
-        state_before: state_values(evaluation.base_state_before),
-        state_after: state_values(evaluation.base_state_after),
-        evidence,
-        condition_trace: None,
-        source_provenance: None,
     })
 }

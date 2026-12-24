@@ -91,7 +91,7 @@ pub(in crate::mcp) async fn load_live_status(
         .await?;
     let control_live_send = live_send_status(live_order_control, trading_control);
     // Strategy names do not affect the ranking.
-    let roster = build_live_roster(&sessions, &HashMap::new(), control_live_send.state);
+    let roster = build_live_roster(&sessions, &HashMap::new());
     let realtime = jobs.realtime_status();
     let account = AccountReads {
         now: UtcTimestamp::now(),
@@ -237,6 +237,7 @@ async fn project_row(
         },
         true,
     )
+    .0
 }
 
 /// With the policy off, trading control reports admission blocked whatever its stored state
@@ -254,15 +255,35 @@ fn order_admission_blocked(
 }
 
 /// The desktop bundle's projection: no amounts in any sentence or in `amounts`.
+#[cfg(test)]
 pub(super) fn project_live_status(facts: &LiveStatusFacts<'_>) -> LiveStatusProjection {
+    project_with_amounts(facts, false).0
+}
+
+/// The desktop bundle's live-status projection alongside its authoritative Rust
+/// `PositionManagementDto`, computed from the single `derive_position_management` pass.
+pub(super) fn project_live_status_with_management(
+    facts: &LiveStatusFacts<'_>,
+) -> (LiveStatusProjection, Option<super::PositionManagementDto>) {
     project_with_amounts(facts, false)
+}
+
+pub(super) fn position_holding_dto(session: &AutomationSessionView) -> super::PositionHoldingDto {
+    management::position_holding_dto(session)
+}
+
+pub(super) fn hard_stop_runs_dto(
+    state: AutomationSessionState,
+    recovery_reason: Option<&str>,
+) -> super::HardStopRunsDto {
+    management::hard_stop_runs_dto(state, recovery_reason)
 }
 
 /// `disclose_amounts` is the `live_status` tool lane: the cause then names its amounts.
 fn project_with_amounts(
     facts: &LiveStatusFacts<'_>,
     disclose_amounts: bool,
-) -> LiveStatusProjection {
+) -> (LiveStatusProjection, Option<super::PositionManagementDto>) {
     let session = facts.session;
     let order_control_available = facts
         .live_order_control
@@ -332,7 +353,7 @@ fn project_with_amounts(
         }
         amounts = found.values;
     }
-    LiveStatusProjection {
+    let projection = LiveStatusProjection {
         as_of_utc: facts.now,
         session_id: session.map(|value| value.session_id.clone()),
         market: session.map(|value| value.market.clone()),
@@ -352,7 +373,11 @@ fn project_with_amounts(
             private_feed,
         ),
         amounts,
-    }
+    };
+    let management_dto = management
+        .as_ref()
+        .map(management::PositionManagement::to_dto);
+    (projection, management_dto)
 }
 
 /* ---------- the ladder ---------- */
@@ -472,7 +497,7 @@ fn disabled_ack(session: &AutomationSessionView, reason: String) -> LiveNextActi
     }
 }
 
-/// Who may acknowledge, by the write the MCP tool itself refuses for OAuth: an outflow (KRW or
+/// Who may acknowledge, by the write the MCP tool itself refuses off-desktop: an outflow (KRW or
 /// coin) lowers the loss reference, so only the desktop may acknowledge one.
 fn ack_action(
     session: &AutomationSessionView,
@@ -506,7 +531,7 @@ fn ack_action(
     }
 }
 
-/// OAuth trading control may resume a session (`automation_session_write` allow-list).
+/// Local MCP trading control may resume a session (`automation_session_write` allow-list).
 fn resume_action(session: &AutomationSessionView, enabled: bool, reason: String) -> LiveNextAction {
     LiveNextAction {
         id: LiveNextActionId::Resume,
@@ -520,9 +545,9 @@ fn resume_action(session: &AutomationSessionView, enabled: bool, reason: String)
 }
 
 /// Who can take the step a remedy names. A new session is started by the AI (the desktop never
-/// starts one). A session resume and a trading-control resume are open to OAuth trading control
-/// under the one gate every OAuth mutation shares (`access.rs` `require_trading_permission`:
-/// remote trading enabled and the control scope; `operator_approval.rs` asks the same). An
+/// starts one). A session resume and a trading-control resume are open to local MCP trading control
+/// under the one gate every local control mutation shares (`access.rs` `require_trading_permission`:
+/// local trading enabled and the `Control` role; `operator_approval.rs` asks the same). An
 /// account difference of unknown direction, a release, a server setting or the exchange itself
 /// is the owner's; the rest clears by itself.
 const fn who_of(kind: RemedyKind) -> LiveActionWho {
@@ -1191,7 +1216,7 @@ fn reconciliation(
 /// one whose frozen risk lacks the hard stop or an entry book guard
 /// (`LIVE_ENTRY_EXIT_GUARANTEE_MISSING`, an exit-only session). Sells and the hard stop are
 /// still admitted for both.
-fn buy_refusals(session: &AutomationSessionView) -> Vec<&'static str> {
+pub(super) fn buy_refusals(session: &AutomationSessionView) -> Vec<&'static str> {
     if session.mode != AutomationSessionMode::Live {
         return Vec::new();
     }
@@ -1214,12 +1239,15 @@ fn buy_refusals(session: &AutomationSessionView) -> Vec<&'static str> {
 }
 
 /// Block codes that refuse new entries only: a held position's exits and hard stop are still
-/// admitted (`validate_shared_order_risk` skips capital checks for a risk-reducing order).
+/// admitted (`validate_shared_order_risk` skips the capital checks, the open-order count, and the
+/// per-interval order limit for a risk-reducing order).
 const ENTRY_ONLY_KEYS: &[&str] = &[
     "LIVE_ENTRY_EXIT_GUARANTEE_MISSING",
     "CAPITAL_ALLOCATION_REQUIRED",
     "CAPITAL_ALLOCATION_NOT_VALID_FOR_NEW_RISK",
     "STRATEGY_LOSS_LIMIT_REACHED",
+    "OPEN_ORDER_LIMIT_REACHED",
+    "INTERVAL_ORDER_LIMIT_REACHED",
 ];
 
 fn entry_blocked(cause: Option<&Cause>, held: bool) -> Band {
@@ -1243,12 +1271,12 @@ fn entry_blocked(cause: Option<&Cause>, held: bool) -> Band {
     if held && ENTRY_ONLY_KEYS.contains(&cause.key.as_str()) {
         text.push_str(" · 보유 포지션의 청산과 강제 손절은 계속 승인됩니다");
     }
-    // The send gate is switched by `live_order_control`, under the same OAuth gate as a resume
-    // (automation_tools.rs `live_order_control`); a start-up policy is the owner's.
+    // Enabling the send gate (`live_order_control` action="enable") is Desktop-only;
+    // MCP control may inspect status/receipts or disable sending, never turn it ON.
     let send_gate_off = cause.key == "send_off"
         || (cause.key == "live_policy_off" && cause.remedy.kind != RemedyKind::ServerSetting);
     let who = if send_gate_off {
-        LiveActionWho::AiOrOwner
+        LiveActionWho::OwnerDesktop
     } else {
         who_of(cause.remedy.kind)
     };

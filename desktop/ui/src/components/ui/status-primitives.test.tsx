@@ -3,8 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialog } from './ConfirmDialog';
 import { EvidenceLine } from './EvidenceLine';
 import { deriveQueryStatus, QueryState } from './QueryState';
-import { StatusBadge } from './StatusBadge';
-import { StatusGlyph } from './StatusGlyph';
 
 const EMPTY = { title: '등록된 전략이 없습니다', description: 'AI가 전략을 등록하면 이곳에 표시됩니다.' };
 
@@ -72,7 +70,7 @@ describe('QueryState', () => {
     );
     expect(screen.getByText('이전 값 본문')).toBeInTheDocument();
     const strip = screen.getByTestId('query-stale-strip');
-    expect(within(strip).getByText(/마지막 값 3분 전/)).toBeInTheDocument();
+    expect(within(strip).getByText(/갱신 3분 전/)).toBeInTheDocument();
     expect(within(strip).getByText(/다음 자동 재시도 12-10 00:10:30/)).toBeInTheDocument();
     expect(screen.queryByText(EMPTY.title)).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
@@ -139,21 +137,6 @@ describe('ConfirmDialog', () => {
 });
 
 describe('EvidenceLine', () => {
-  it('prints the observed and received clocks in KST with UTC on hover', () => {
-    render(
-      <EvidenceLine
-        fields={[{ label: '세션', value: 'live-0001', mono: true }]}
-        observedAt="2026-12-09T14:59:25Z"
-        receivedAt="2026-12-09T14:59:26Z"
-      />,
-    );
-    const line = screen.getByTestId('evidence-line');
-    expect(within(line).getByText('12-09 23:59:25')).toBeInTheDocument();
-    expect(within(line).getByText('12-09 23:59:26')).toBeInTheDocument();
-    expect(within(line).getByTitle('2026-12-09 14:59:25 UTC')).toBeInTheDocument();
-    expect(within(line).getByText('live-0001')).toBeInTheDocument();
-  });
-
   it('renders a declared clock with no value as "기록 없음", and omits one nobody declared', () => {
     render(
       <EvidenceLine
@@ -173,47 +156,9 @@ describe('EvidenceLine', () => {
     expect(line).not.toHaveTextContent('수신');
   });
 
-  it('appends the age of a clock when asked, and keeps field order', () => {
-    const at = new Date(Date.now() - 90_000).toISOString();
-    render(
-      <EvidenceLine
-        fields={[
-          { label: '세션', value: 's1' },
-          { label: '마지막 확정 봉', at, age: true },
-          { label: '잔고 관측', at: null },
-        ]}
-        receivedAt={at}
-      />,
-    );
-    const line = screen.getByTestId('evidence-line');
-    expect(line.textContent).toMatch(/^세션 s1 ?· ?마지막 확정 봉 \d\d-\d\d \d\d:\d\d:\d\d \(1분 전\) ?· ?잔고 관측 기록 없음 ?· ?수신 /);
-  });
-
   it('marks a last-known value as stale with a shape and a label', () => {
     render(<EvidenceLine stale observedAt="2026-12-09T14:59:25Z" />);
     expect(screen.getByText('마지막 값')).toBeInTheDocument();
     expect(screen.getByText('◌')).toHaveAttribute('aria-hidden', 'true');
-  });
-});
-
-describe('StatusBadge and StatusGlyph', () => {
-  it('keeps the tone class on the badge element and decorates with an aria-hidden shape', () => {
-    render(<StatusBadge tone="unknown" glyph="unknown">미확인</StatusBadge>);
-    const badge = screen.getByText('미확인');
-    expect(badge).toHaveClass('badge-unknown');
-    expect(within(badge).getByText('?')).toHaveAttribute('aria-hidden', 'true');
-  });
-
-  it('gives a blocked admission, a stale value and work in progress their own shapes', () => {
-    render(
-      <>
-        <StatusGlyph kind="blocked" label="신규 진입 차단" />
-        <StatusGlyph kind="stale" label="지연" />
-        <StatusGlyph kind="progress" label="진행 중" />
-      </>,
-    );
-    expect(screen.getByText('⊘')).toBeInTheDocument();
-    expect(screen.getByText('◌')).toBeInTheDocument();
-    expect(screen.getByText('◔')).toBeInTheDocument();
   });
 });

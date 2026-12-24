@@ -5,7 +5,6 @@ import type { McpDesktopClient } from '@/lib/api';
 import type { PolicyOverviewEntry, PolicyRevision } from '@/lib/contracts';
 import type { EvidenceRecord } from '@/state/workbench';
 import { QueryState } from '@/components/ui/QueryState';
-import { STRATEGY_LABEL_KO } from './strategyWorkspaceModel';
 
 interface PolicyDefinitionPanelProps {
   client: McpDesktopClient;
@@ -77,31 +76,23 @@ export const PolicyDefinitionPanel = memo(function PolicyDefinitionPanel({
             <span className="text-[var(--foreground)] font-medium">설명: </span>
             {policyDefinitionQuery.data.snapshot.definition.description || '설명 없음'}
           </div>
-          {policyDefinitionQuery.data.snapshot.definition.program.kind === 'RULES' ? (
-            <div className="flex flex-wrap gap-2">
-              <span>
-                지표 {policyDefinitionQuery.data.snapshot.definition.program.program.indicators.length}개
-              </span>
-              <span>
-                · 상태 변수 {policyDefinitionQuery.data.snapshot.definition.program.program.states.length}개
-              </span>
-              <span>
-                · 매매 규칙 {policyDefinitionQuery.data.snapshot.definition.program.program.rules.length}개
-              </span>
-              <span>
-                · 기본 행동:{' '}
-                {policyDefinitionQuery.data.snapshot.definition.program.program.fallback.kind === 'HOLD'
-                  ? '관망(HOLD)'
-                  : '비중 목표'}
-              </span>
-            </div>
-          ) : (
-            <div>
-              내장 전략 유형:{' '}
-              {STRATEGY_LABEL_KO[policyDefinitionQuery.data.snapshot.family] ??
-                policyDefinitionQuery.data.snapshot.family}
-            </div>
-          )}
+          <div className="flex flex-wrap gap-2">
+            <span>
+              지표 {policyDefinitionQuery.data.snapshot.definition.program.program.indicators.length}개
+            </span>
+            <span>
+              · 상태 변수 {policyDefinitionQuery.data.snapshot.definition.program.program.states.length}개
+            </span>
+            <span>
+              · 매매 규칙 {policyDefinitionQuery.data.snapshot.definition.program.program.rules.length}개
+            </span>
+            <span>
+              · 기본 행동:{' '}
+              {policyDefinitionQuery.data.snapshot.definition.program.program.fallback.kind === 'HOLD'
+                ? '관망(HOLD)'
+                : '비중 목표'}
+            </span>
+          </div>
         </div>
       ) : (
         <div className="text-[var(--muted-foreground)]">

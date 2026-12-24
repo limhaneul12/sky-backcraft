@@ -15,6 +15,8 @@ const DB_SOFT_PRESSURE_PERCENT: u64 = 95;
 const DB_HARD_PRESSURE_PERCENT: u64 = 96;
 /// WAL size at which submissions are refused until an explicit checkpoint.
 const WAL_PRESSURE_BYTES: u64 = 256 * 1024 * 1024;
+/// Conservative SQLite row growth budget per bar and eligible policy before sealing/compaction.
+pub const BACKTEST_BYTES_PER_BAR_POLICY: u64 = 12 * 1024;
 
 #[derive(Debug, Default)]
 struct ReservationState {
@@ -268,6 +270,38 @@ impl Store {
         classify_storage_pressure(allocated, self.wal_file_bytes()?, MAX_DATABASE_BYTES)
     }
 
+    /// Refuse backtest submissions whose estimated SQLite row footprint exceeds
+    /// the remaining live-page headroom (`limit - live_pages - headroom`).
+    ///
+    /// # Errors
+    /// Returns [`LabError::StoragePressure`] when the estimated run footprint
+    /// cannot fit within remaining database capacity.
+    pub fn enforce_backtest_storage_headroom(&self, estimated_bytes: u64) -> Result<(), LabError> {
+        let page_size: i64 = self
+            .connection
+            .pragma_query_value(None, "page_size", |row| row.get(0))
+            .map_err(sql_error)?;
+        let page_count: i64 = self
+            .connection
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .map_err(sql_error)?;
+        let freelist: i64 = self
+            .connection
+            .pragma_query_value(None, "freelist_count", |row| row.get(0))
+            .map_err(sql_error)?;
+        let max_page_count: i64 = self
+            .connection
+            .pragma_query_value(None, "max_page_count", |row| row.get(0))
+            .map_err(sql_error)?;
+        let used_pages = page_count.saturating_sub(freelist).max(0);
+        let live_page_bytes =
+            u64::try_from(used_pages.saturating_mul(page_size)).unwrap_or(u64::MAX);
+        let limit_bytes = u64::try_from(max_page_count.max(0).saturating_mul(page_size))
+            .unwrap_or(MAX_DATABASE_BYTES)
+            .min(MAX_DATABASE_BYTES);
+        classify_backtest_storage_budget(live_page_bytes, limit_bytes, estimated_bytes)
+    }
+
     /// Current size of the SQLite WAL file; an absent WAL is zero bytes.
     fn wal_file_bytes(&self) -> Result<u64, LabError> {
         let wal_path = self.raw.root.join(format!("{DATABASE_FILE}-wal"));
@@ -279,6 +313,57 @@ impl Store {
         } else {
             Ok(0)
         }
+    }
+
+    /// Return current SQLite `(page_count, live_pages)` for capacity tests.
+    /// # Errors
+    /// Reports SQLite PRAGMA failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn page_counts_for_test(&self) -> Result<(u64, u64), LabError> {
+        let page_count: i64 = self
+            .connection
+            .pragma_query_value(None, "page_count", |row| row.get(0))
+            .map_err(sql_error)?;
+        let freelist: i64 = self
+            .connection
+            .pragma_query_value(None, "freelist_count", |row| row.get(0))
+            .map_err(sql_error)?;
+        let total = u64::try_from(page_count.max(0)).unwrap_or(0);
+        let live = u64::try_from(page_count.saturating_sub(freelist).max(0)).unwrap_or(0);
+        Ok((total, live))
+    }
+
+    /// Configure `PRAGMA max_page_count` on this connection for capacity tests.
+    /// # Errors
+    /// Reports SQLite PRAGMA failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_max_page_count_for_test(&self, max_pages: u64) -> Result<u64, LabError> {
+        let applied: i64 = self
+            .connection
+            .query_row(&format!("PRAGMA max_page_count={max_pages}"), [], |row| {
+                row.get(0)
+            })
+            .map_err(sql_error)?;
+        Ok(u64::try_from(applied.max(0)).unwrap_or(0))
+    }
+
+    /// Count rows in `jobs` and `runs` to verify refused submissions leave no rows.
+    /// # Errors
+    /// Reports SQLite query failure.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn count_jobs_and_runs_for_test(&self) -> Result<(u64, u64), LabError> {
+        let jobs: i64 = self
+            .connection
+            .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        let runs: i64 = self
+            .connection
+            .query_row("SELECT COUNT(*) FROM runs", [], |row| row.get(0))
+            .map_err(sql_error)?;
+        Ok((
+            u64::try_from(jobs.max(0)).unwrap_or(0),
+            u64::try_from(runs.max(0)).unwrap_or(0),
+        ))
     }
 }
 
@@ -321,6 +406,35 @@ pub fn classify_storage_pressure(
             utilization_percent = percent,
             remedy = "plan storage_maintenance action=compact (backcraft call storage_maintenance)"
         );
+    }
+    Ok(())
+}
+
+/// Refuse a backtest whose estimated SQLite write budget (`bars * policies * 12 KiB`)
+/// exceeds remaining headroom (`limit_bytes - live_page_bytes - reserve_bytes`).
+///
+/// # Errors
+/// Returns [`LabError::StoragePressure`] when `estimated_bytes` exceeds remaining headroom,
+/// or [`LabError::DataCorrupt`] for a zero limit.
+pub fn classify_backtest_storage_budget(
+    live_page_bytes: u64,
+    limit_bytes: u64,
+    estimated_bytes: u64,
+) -> Result<(), LabError> {
+    if limit_bytes == 0 {
+        return Err(LabError::DataCorrupt(
+            "sqlite byte limit must be positive".into(),
+        ));
+    }
+    let hard_ceiling = limit_bytes.saturating_mul(DB_HARD_PRESSURE_PERCENT) / 100;
+    let headroom_bytes = limit_bytes.saturating_sub(hard_ceiling);
+    let remaining_bytes = limit_bytes
+        .saturating_sub(live_page_bytes)
+        .saturating_sub(headroom_bytes);
+    if estimated_bytes > remaining_bytes {
+        return Err(LabError::StoragePressure(format!(
+            "DB_STORAGE_PRESSURE: estimated_backtest_bytes={estimated_bytes} exceeds remaining_bytes={remaining_bytes} (limit={limit_bytes} live_page_bytes={live_page_bytes} headroom_bytes={headroom_bytes}) remedy=storage_maintenance action=compact or explicit hard-delete of finished resources (backcraft call storage_maintenance / resource_delete_preview on the server's machine or from the desktop app)"
+        )));
     }
     Ok(())
 }
