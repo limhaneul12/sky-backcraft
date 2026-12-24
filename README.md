@@ -83,3 +83,4 @@ python3 scripts/python/protection_watch.py \
   - [backcraft-research](skill_backcraft/backcraft-research/SKILL.md): 파라미터 스윕 사전 점검, 워크포워드·배치·공유자본·레짐 연구.
   - [backcraft-results](skill_backcraft/backcraft-results/SKILL.md): 백테스트·모의투자·실거래 성과/에피소드/기간 복기/일일 결산 분석 및 내보내기 파일 검증.
   - [backcraft-maintenance](skill_backcraft/backcraft-maintenance/SKILL.md): DB/WAL/스토리지 진단, 백업·체크포인트·압축 및 승인된 리소스 삭제.
+  - 설치·동기화: 개발기는 `./scripts/shell/install-skills.sh --link`(심볼릭 링크), 운영 서버 이관 시에는 `./scripts/shell/install-skills.sh --copy`(원본 저장소 의존 없는 독립 복사, `--target <dir>` 지정 가능)로 설치합니다.
