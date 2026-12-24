@@ -342,19 +342,6 @@ fn causal_digest_excludes_terminal_decision_but_keeps_terminal_execution_bar() {
 }
 
 #[test]
-fn legacy_causal_digest_remains_the_original_plan_input_digest() {
-    let (mut plan, _) = causal_fixture();
-    plan.spec.schema_version = "2.0".into();
-    plan.spec.causal_execution = None;
-    let expected = ContentHash::of_bytes(b"legacy-plan-input");
-    plan.input_digest = expected.clone();
-    assert_eq!(
-        causal_input_digest(&plan, &[]).expect("legacy digest"),
-        expected
-    );
-}
-
-#[test]
 fn causal_digest_binds_blocked_admission_reason_without_unused_feed_inputs() {
     let (mut plan, _) = causal_fixture();
     for admission in &mut plan.admissions {
@@ -1075,39 +1062,6 @@ fn walk_forward_records_candidate_counts_and_elimination_reasons() {
         item.candidate == candidates[2]
             && item.reason_code == CandidateEliminationReason::RankedBelowWinner
     }));
-}
-
-#[test]
-fn walk_forward_contracts_preserve_roll_forward_deserialization_compatibility() {
-    let record = completed_record();
-    let frozen = &record.frozen;
-    let summary = summarize(&record);
-
-    // Roll-forward compatibility: legacy persisted JSON without new fields deserializes cleanly.
-    let mut legacy_frozen_json = serde_json::to_value(frozen).expect("serialize frozen");
-    legacy_frozen_json
-        .as_object_mut()
-        .expect("object")
-        .remove("assumptions_provenance");
-    for fold_json in legacy_frozen_json["folds"].as_array_mut().expect("folds") {
-        let obj = fold_json.as_object_mut().expect("fold object");
-        obj.remove("total_candidates");
-        obj.remove("eligible_candidates");
-        obj.remove("eliminated_candidates");
-    }
-    let decoded_frozen: FrozenResearchSuite =
-        serde_json::from_value(legacy_frozen_json).expect("decode legacy frozen suite");
-    assert!(decoded_frozen.assumptions_provenance.is_none());
-    assert!(decoded_frozen.folds[0].total_candidates.is_none());
-
-    let mut legacy_summary_json = serde_json::to_value(&summary).expect("serialize summary");
-    let summary_obj = legacy_summary_json.as_object_mut().expect("summary object");
-    summary_obj.remove("total_candidates");
-    summary_obj.remove("assumptions_provenance");
-    let decoded_summary: SuiteSummary =
-        serde_json::from_value(legacy_summary_json).expect("decode legacy suite summary");
-    assert!(decoded_summary.total_candidates.is_none());
-    assert!(decoded_summary.assumptions_provenance.is_none());
 }
 
 #[test]

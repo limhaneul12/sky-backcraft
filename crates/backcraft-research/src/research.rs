@@ -4,12 +4,12 @@ pub mod counterfactual;
 
 use backcraft_contracts::{
     CandidateEliminationReason, ContentHash, CostPolicy, DatasetSnapshot, EliminatedCandidate,
-    ExperimentSpec, FrozenPolicyRevision, FrozenResearchSuite, LabError, MAX_RUN_EVENTS,
-    MAX_SUITE_CELLS, MAX_SUITE_FOLDS, MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus,
-    ObservationId, PolicyRevisionRef, ResearchAssumptionsProvenance, ResearchDesign,
-    ResearchSuiteRequest, ResolvedPlan, RunId, RunModelComparison, SuiteCase, SuiteCaseId,
-    SuiteCaseStatus, SuiteId, SuitePhase, SuiteRecord, SuiteSummary, UtcRange, add_bars,
-    plan_suite_shape, strategy_binding, validate_frozen_policy,
+    ExperimentSpec, FrozenPolicyRevision, FrozenResearchSuite, LabError, MAX_SUITE_CELLS,
+    MAX_SUITE_FOLDS, MAX_SUITE_RUNS, MAX_SUITE_SCENARIOS, ModelStatus, ObservationId,
+    PolicyRevisionRef, ResearchAssumptionsProvenance, ResearchDesign, ResearchSuiteRequest,
+    ResolvedPlan, RunId, RunModelComparison, SuiteCase, SuiteCaseId, SuiteCaseStatus, SuiteId,
+    SuitePhase, SuiteRecord, SuiteSummary, UtcRange, add_bars, plan_suite_shape, strategy_binding,
+    validate_frozen_policy,
 };
 use rust_decimal::Decimal;
 use serde::Serialize;
@@ -218,8 +218,7 @@ pub fn expand_geometry(request: &ResearchSuiteRequest) -> Result<ResearchGeometr
         )));
     }
     let estimated_events = estimate_suite_events(request, &folds, scenario_count)?;
-    let event_limit = u64::try_from(MAX_RUN_EVENTS)
-        .map_err(|_| LabError::ResourceLimit("run event limit is not representable".into()))?;
+    let event_limit = backcraft_contracts::active_limits().run_events;
     if estimated_events > event_limit {
         return Err(LabError::ResourceLimit(format!(
             "aggregate suite event estimate {estimated_events} exceeds {event_limit}"

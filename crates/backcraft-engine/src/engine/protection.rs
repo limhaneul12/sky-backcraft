@@ -315,7 +315,7 @@ impl ProtectionTriggerKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProtectionBreach {
     pub kind: ProtectionTriggerKind,
-    pub(crate) trigger_price: PriceKrw,
+    pub trigger_price: PriceKrw,
     pub execution_reference: PriceKrw,
     pub(crate) breached_at_open: bool,
 }

@@ -9,6 +9,10 @@ use serde_json::Value;
 use crate::error::HostError;
 
 pub const DEFAULT_PORT: u16 = 8130;
+pub const DEFAULT_MAX_MODEL_EVENTS: u64 = 100_000;
+pub const HARD_MAX_MODEL_EVENTS: u64 = 1_000_000;
+pub const DEFAULT_MAX_RUN_EVENTS: u64 = 400_000;
+pub const HARD_MAX_RUN_EVENTS: u64 = 1_000_000;
 const APP_SUPPORT_DIR_NAME: &str = "Sky Backcraft";
 const FORBIDDEN_LIVE_ORDER_KEYS: [&str; 4] = [
     "liveOrderSending",
@@ -25,6 +29,14 @@ fn default_port() -> u16 {
 
 fn default_balance_privacy_masked() -> bool {
     true
+}
+
+fn default_max_model_events() -> u64 {
+    DEFAULT_MAX_MODEL_EVENTS
+}
+
+fn default_max_run_events() -> u64 {
+    DEFAULT_MAX_RUN_EVENTS
 }
 
 /// Persisted desktop host configuration (`settings.json`).
@@ -45,6 +57,10 @@ pub struct AppConfiguration {
     pub trading_mcp_enabled: bool,
     #[serde(default = "default_balance_privacy_masked")]
     pub balance_privacy_masked: bool,
+    #[serde(default = "default_max_model_events")]
+    pub max_model_events: u64,
+    #[serde(default = "default_max_run_events")]
+    pub max_run_events: u64,
 }
 
 impl Default for AppConfiguration {
@@ -54,6 +70,8 @@ impl Default for AppConfiguration {
             port: DEFAULT_PORT,
             trading_mcp_enabled: false,
             balance_privacy_masked: true,
+            max_model_events: DEFAULT_MAX_MODEL_EVENTS,
+            max_run_events: DEFAULT_MAX_RUN_EVENTS,
         }
     }
 }
@@ -68,18 +86,38 @@ impl AppConfiguration {
                 "포트는 1부터 65535 사이여야 합니다.".to_string(),
             ));
         }
+        if !(DEFAULT_MAX_MODEL_EVENTS..=HARD_MAX_MODEL_EVENTS).contains(&self.max_model_events) {
+            return Err(HostError::Configuration(format!(
+                "모델당 최대 이벤트는 {DEFAULT_MAX_MODEL_EVENTS}부터 {HARD_MAX_MODEL_EVENTS} 사이여야 합니다."
+            )));
+        }
+        if !(DEFAULT_MAX_RUN_EVENTS..=HARD_MAX_RUN_EVENTS).contains(&self.max_run_events) {
+            return Err(HostError::Configuration(format!(
+                "런당 최대 이벤트는 {DEFAULT_MAX_RUN_EVENTS}부터 {HARD_MAX_RUN_EVENTS} 사이여야 합니다."
+            )));
+        }
+        if self.max_run_events < self.max_model_events {
+            return Err(HostError::Configuration(
+                "런당 최대 이벤트는 모델당 최대 이벤트 이상이어야 합니다.".to_string(),
+            ));
+        }
         Ok(Self {
             data_root_base: self.data_root_base.clone(),
             port: self.port,
             trading_mcp_enabled: self.trading_mcp_enabled,
             balance_privacy_masked: self.balance_privacy_masked,
+            max_model_events: self.max_model_events,
+            max_run_events: self.max_run_events,
         })
     }
 
-    /// Returns `true` when any loopback listener or trading MCP exposure
-    /// parameter changed, requiring a `backcraft` restart.
+    /// Returns `true` when any loopback listener, trading MCP exposure, or
+    /// server event-limit parameter changed, requiring a `backcraft` restart.
     pub fn network_or_exposure_changed(&self, other: &Self) -> bool {
-        self.port != other.port || self.trading_mcp_enabled != other.trading_mcp_enabled
+        self.port != other.port
+            || self.trading_mcp_enabled != other.trading_mcp_enabled
+            || self.max_model_events != other.max_model_events
+            || self.max_run_events != other.max_run_events
     }
 }
 
@@ -288,9 +326,45 @@ mod tests {
             port: 8443,
             trading_mcp_enabled: true,
             balance_privacy_masked: false,
+            max_model_events: 500_000,
+            max_run_events: 800_000,
         };
         let saved = store.save(&trading_cfg).expect("save");
         assert_eq!(store.load().expect("reload"), saved);
+        assert!(
+            AppConfiguration {
+                max_model_events: 99_999,
+                ..AppConfiguration::default()
+            }
+            .validated()
+            .is_err()
+        );
+        assert!(
+            AppConfiguration {
+                max_model_events: 1_000_001,
+                max_run_events: 1_000_000,
+                ..AppConfiguration::default()
+            }
+            .validated()
+            .is_err()
+        );
+        assert!(
+            AppConfiguration {
+                max_run_events: 399_999,
+                ..AppConfiguration::default()
+            }
+            .validated()
+            .is_err()
+        );
+        assert!(
+            AppConfiguration {
+                max_model_events: 600_000,
+                max_run_events: 500_000,
+                ..AppConfiguration::default()
+            }
+            .validated()
+            .is_err()
+        );
 
         #[cfg(unix)]
         {

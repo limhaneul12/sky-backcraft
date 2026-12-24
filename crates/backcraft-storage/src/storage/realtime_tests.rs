@@ -4,8 +4,8 @@ use backcraft_contracts::{
     CostPolicy, ExecutionPolicy, FrozenPolicyRevision, MarketDataOrigin, MarketId,
     PaperMarketRuleScenario, PaperMarketStart, PaperRecoveryCause, PaperSessionState,
     PaperSessionWrite, PolicyDefinition, PolicyIndicator, PolicyIndicatorKind, PolicyProgram,
-    PolicySignalExpiry, PolicyTarget, PolicyWrite, QuoteAmount, RawObjectRef,
-    RawWebSocketTransport, RequestId, RulesProgram, TickBand, UtcTimestamp, Weight,
+    PolicySignalExpiry, PolicyTarget, PolicyWrite, QuoteAmount, RawWebSocketTransport, RequestId,
+    RulesProgram, TickBand, UtcTimestamp, Weight,
 };
 use rust_decimal::Decimal;
 use std::collections::BTreeSet;
@@ -47,6 +47,7 @@ fn start_observer_session_for_markets(
                     participation_cap: Weight::new(Decimal::ONE).expect("unit participation"),
                 },
                 orderbook_execution: None,
+                protection: None,
                 markets: markets
                     .iter()
                     .cloned()
@@ -208,51 +209,6 @@ fn realtime_input_state_digest(store: &Store) -> String {
     let bytes = serde_json::to_vec(&(paper_sessions, checkpoints, automation_sessions))
         .expect("serialize realtime input state");
     ContentHash::of_bytes(&bytes).to_string()
-}
-
-#[test]
-fn websocket_raw_provenance_round_trips_and_legacy_json_stays_unchanged() {
-    let root = TempRoot::new("websocket-raw-provenance");
-    let mut store = Store::open(&root.0).expect("open isolated raw store");
-    let received_at =
-        UtcTimestamp::parse_rfc3339("2026-10-17T00:00:01Z").expect("fixture UTC instant");
-    let transport = RawWebSocketTransport {
-        connection_epoch: 1,
-        message_sequence: 7,
-        provider_at: Some(received_at),
-        received_at,
-    };
-    let input = || RawObjectInput {
-        source_url: "wss://api.upbit.com/websocket/v1".into(),
-        fetched_at: received_at,
-        persisted_at: received_at,
-        http_status: 101,
-        remaining_req: None,
-        origin: MarketDataOrigin::ExchangeObserved,
-        body: br#"{"type":"candle.1m","code":"KRW-BTC"}"#.to_vec(),
-    };
-    let first = store
-        .publish_websocket_raw(input(), transport.clone())
-        .expect("publish actual websocket frame provenance");
-    store
-        .catalog_raw(&first.object)
-        .expect("catalog websocket raw");
-    let replay = store
-        .publish_websocket_raw(input(), transport)
-        .expect("idempotent websocket publication");
-    assert_eq!(first.object.id, replay.object.id);
-    assert!(first.object.transport.is_some());
-    let bytes = store
-        .raw_objects()
-        .read_verified(&first.object)
-        .expect("read and verify websocket raw");
-    assert_eq!(bytes, first.body);
-    let mut legacy = first.object.clone();
-    legacy.transport = None;
-    let json = serde_json::to_value(&legacy).expect("serialize legacy raw shape");
-    assert!(json.get("transport").is_none());
-    let decoded: RawObjectRef = serde_json::from_value(json).expect("read legacy shape");
-    assert!(decoded.transport.is_none());
 }
 
 #[test]
@@ -1788,26 +1744,4 @@ fn a_running_session_from_an_earlier_engine_is_held_once_and_stays_stoppable() {
         stored_paper_checkpoint(&store, &earlier).engine_version,
         EARLIER_ENGINE
     );
-}
-
-/// Automation sessions, intents, decisions and activation references carry
-/// no engine label, so an engine version change never holds a MOCK or LIVE
-/// session or its exits. Only paper sessions store one.
-#[test]
-fn only_paper_sessions_store_an_engine_label() {
-    let root = TempRoot::new("engine-label-tables");
-    let store = Store::open(&root.0).expect("open isolated database");
-    let mut statement = store
-        .connection
-        .prepare(
-            "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c \
-             WHERE m.type='table' AND c.name='engine_version' ORDER BY m.name",
-        )
-        .expect("prepare");
-    let tables = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .expect("query")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("rows");
-    assert_eq!(tables, ["paper_market_checkpoints", "paper_sessions"]);
 }

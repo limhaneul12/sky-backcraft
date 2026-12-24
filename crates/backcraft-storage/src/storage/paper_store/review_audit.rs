@@ -98,6 +98,7 @@ impl Store {
             return Ok(None);
         };
         if signal.reasons.contains(&ReasonCode::ArtificialTerminalExit)
+            || signal.is_protection_exit()
             || signal.policy_ref.as_ref() != Some(&review.policy.reference)
         {
             return Ok(None);
@@ -303,6 +304,7 @@ impl Store {
             return Ok(None);
         };
         if signal.reasons.contains(&ReasonCode::ArtificialTerminalExit)
+            || signal.is_protection_exit()
             || signal.policy_ref.as_ref() != Some(&review.policy.reference)
         {
             return Ok(None);
@@ -1006,6 +1008,7 @@ fn find_previous_policy_signal<'a>(
                 && !candidate
                     .reasons
                     .contains(&ReasonCode::ArtificialTerminalExit)
+                && !candidate.is_protection_exit()
         })
         .max_by_key(|candidate| candidate.context.event_seq)
         .map(|candidate| (&review.event, candidate));
@@ -1021,6 +1024,7 @@ fn find_previous_policy_signal<'a>(
                         && !candidate
                             .reasons
                             .contains(&ReasonCode::ArtificialTerminalExit)
+                        && !candidate.is_protection_exit()
                 })
                 .max_by_key(|candidate| candidate.context.event_seq)
                 .map(|candidate| (event, candidate))

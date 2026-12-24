@@ -20,11 +20,13 @@ use super::PaperMarketCheckpoint;
 mod event_shape;
 mod facts;
 mod projections;
+mod protection;
 mod provider_recovery;
 mod replay;
 
 use facts::collect_market_facts;
 use projections::verify_market_projections;
+use protection::verify_market_protection;
 use provider_recovery::verify_provider_recovery_history;
 use replay::replay_market_facts;
 
@@ -442,6 +444,7 @@ fn verify_market(
         findings,
     );
     let replay = replay_market_facts(snapshot, checkpoint, observations, &mut facts, findings);
+    verify_market_protection(snapshot, checkpoint, event_rows, observations, findings);
     verify_market_projections(session, snapshot, checkpoint, &facts, &replay, findings);
 }
 
@@ -492,6 +495,9 @@ fn verify_checkpoint_identity(
     }
     if checkpoint.costs != checkpoint.plan.spec.costs {
         findings.fail("FROZEN_COST_POLICY");
+    }
+    if checkpoint.plan.spec.protection != session.protection {
+        findings.fail("PROTECTION_CONFIG_MISMATCH");
     }
     let expected_run_id = format!("run-{}", session.session_id.as_str());
     if checkpoint.engine_state.run_id.as_str() != expected_run_id

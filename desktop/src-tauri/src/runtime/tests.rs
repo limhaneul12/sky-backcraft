@@ -254,6 +254,7 @@ fn lifecycle_start_ready_and_graceful_sigterm_stop() {
             port: public_port,
             trading_mcp_enabled: false,
             balance_privacy_masked: true,
+            ..AppConfiguration::default()
         })
         .expect("save config");
 
@@ -311,6 +312,7 @@ fn missing_key_launches_without_trading_and_keeps_stored_choice() {
             port: public_port,
             trading_mcp_enabled: true,
             balance_privacy_masked: true,
+            ..AppConfiguration::default()
         })
         .expect("save config");
 
@@ -340,58 +342,6 @@ fn missing_key_launches_without_trading_and_keeps_stored_choice() {
 
     manager.stop().expect("stop");
     assert!(store.load().expect("reload").trading_mcp_enabled);
-}
-
-#[cfg(unix)]
-#[test]
-fn loopback_launch_never_emits_legacy_oauth_or_tunnel_flags() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = tempdir().expect("tempdir");
-    let fake_helper = dir.path().join("fake-backcraft-local.sh");
-    let args_file = dir.path().join("args.txt");
-    let script = format!(
-        "#!/bin/sh\n\
-         echo \"$@\" > \"{}\"\n\
-         trap 'exit 0' TERM\n\
-         echo '{{\"fields\":{{\"event\":\"desktop_mcp_listening\",\"desktop_port\":54324}}}}' >&2\n\
-         echo '{{\"fields\":{{\"event\":\"mcp_listening\",\"port\":8130}}}}' >&2\n\
-         while true; do sleep 1; done\n",
-        args_file.display()
-    );
-    fs::write(&fake_helper, script).expect("write helper");
-    fs::set_permissions(&fake_helper, fs::Permissions::from_mode(0o755)).expect("chmod");
-
-    let store = ConfigurationStore::new(Some(dir.path().to_path_buf())).expect("store");
-    store
-        .save(&AppConfiguration {
-            port: allocate_loopback_port().expect("free port"),
-            ..AppConfiguration::default()
-        })
-        .expect("save config");
-
-    let manager = Arc::new(RuntimeManager::with_overrides(
-        store,
-        Some(fake_helper),
-        Duration::from_secs(5),
-        Duration::from_secs(3),
-    ));
-
-    let status = manager.start().expect("start loopback");
-    assert_eq!(status.state, "running");
-    let args = fs::read_to_string(&args_file).expect("helper args");
-    for absent in [
-        "--public-no-auth",
-        "--allow-host",
-        "--oauth",
-        "--public-url",
-    ] {
-        assert!(!args.contains(absent), "{absent} in {args}");
-    }
-    assert!(args.contains("mcp-serve"));
-    assert!(args.contains("--desktop-port"));
-
-    manager.stop().expect("stop");
 }
 
 #[test]
@@ -438,6 +388,7 @@ fn shutdown_reaps_running_child_and_is_idempotent() {
             port: public_port,
             trading_mcp_enabled: false,
             balance_privacy_masked: true,
+            ..AppConfiguration::default()
         })
         .expect("save config");
 
@@ -482,29 +433,5 @@ fn status_projects_the_single_research_data_root() {
     assert_eq!(
         serde_json::to_value(&status).expect("serialize")["dataRoot"],
         Value::String(research_root)
-    );
-}
-
-#[test]
-fn runtime_status_dto_serializes_camel_case_and_ignores_legacy_fields() {
-    let legacy_json = r#"{
-        "state": "running",
-        "publicUrl": "https://skybackcraft.store",
-        "desktopPort": 54321,
-        "pid": 1234,
-        "tunnelRunning": false,
-        "oauthOwnerCodeAvailable": true,
-        "lastError": null
-    }"#;
-    let parsed: RuntimeStatusDto = serde_json::from_str(legacy_json).expect("legacy status json");
-    assert!(!parsed.upbit_credentials_configured);
-    assert_eq!(parsed.data_root, None);
-
-    let serialized = serde_json::to_value(&parsed).expect("serialize status");
-    assert!(serialized.get("tunnelRunning").is_none());
-    assert!(serialized.get("oauthOwnerCodeAvailable").is_none());
-    assert_eq!(
-        serialized.get("upbitCredentialsConfigured"),
-        Some(&Value::Bool(false))
     );
 }

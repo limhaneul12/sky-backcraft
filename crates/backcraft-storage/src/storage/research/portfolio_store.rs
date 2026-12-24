@@ -35,26 +35,6 @@ pub struct PortfolioRunSummary {
     pub warnings: Vec<String>,
 }
 
-/// Benchmarks stored before the drawdown method was recorded used the
-/// superseded peak-to-terminal method; stored rows are never rewritten.
-const LEGACY_BENCHMARK_DRAWDOWN_WARNING: &str = "LEGACY_BENCHMARK_DRAWDOWN: benchmark \
-max_drawdown was computed with a superseded method (peak-to-terminal over every dataset bar, \
-not the run's window and marks) and is not comparable with the run's drawdown; plan and run \
-the portfolio again under a new request_id for a correct figure";
-
-fn benchmark_warnings(benchmarks: &serde_json::Value) -> Vec<String> {
-    let legacy = benchmarks.as_array().is_some_and(|items| {
-        items
-            .iter()
-            .any(|item| item.get("drawdown_method").is_none())
-    });
-    if legacy {
-        vec![LEGACY_BENCHMARK_DRAWDOWN_WARNING.to_owned()]
-    } else {
-        Vec::new()
-    }
-}
-
 struct PreparedPortfolioPublication {
     request_json: String,
     ledger_digest: ContentHash,
@@ -504,7 +484,7 @@ impl Store {
                 .map(|text| serde_json::from_str(&text).map_err(json_error))
                 .transpose()?
                 .unwrap_or(serde_json::Value::Null),
-            warnings: benchmark_warnings(&benchmarks),
+            warnings: Vec::new(),
             benchmarks,
             error,
             fact_count: u64::try_from(fact_count)

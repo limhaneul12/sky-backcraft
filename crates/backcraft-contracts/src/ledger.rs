@@ -132,6 +132,22 @@ pub struct SignalRecord {
     pub outcome: SignalOutcome,
 }
 
+impl SignalRecord {
+    /// Whether this signal records an intrabar OCO protection exit
+    /// (hard stop-loss, trailing stop, or take-profit).
+    #[must_use]
+    pub fn is_protection_exit(&self) -> bool {
+        self.reasons.iter().any(|reason| {
+            matches!(
+                reason,
+                ReasonCode::ProtectionStopLoss
+                    | ReasonCode::ProtectionTakeProfit
+                    | ReasonCode::ProtectionTrailingStop
+            )
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SimulatedOrderType {

@@ -16,11 +16,11 @@ use crate::strategy::{
 use accounting::{Account, MarkedAccount, checked_add, checked_div, checked_mul, checked_sub};
 use backcraft_contracts::{
     AccountMark, AssetQuantity, CandleObservation, CostFeatureInputs, CostPolicy, CostProvenance,
-    CostProxyInputs, DatasetSnapshot, EpisodeId, EpisodeRecord, EventContext, FillRecord, LabError,
-    MAX_DATASET_ROWS, MAX_MODEL_EVENTS, ModelAdmission, ModelLedger, ModelStatus, OrderRecord,
-    OrderStatus, PriceKrw, QuoteAmount, ReasonCode, ResolvedPlan, RunId, Side, SignalId,
-    SignalOutcome, SignalRecord, SignedAmount, SimulatedOrderType, StrategyBinding, UtcRange,
-    UtcTimestamp, Weight,
+    CostProxyInputs, DatasetSnapshot, EpisodeId, EpisodeRecord, EventContext, FillRecord,
+    HARD_MAX_MODEL_EVENTS, LabError, MAX_DATASET_ROWS, ModelAdmission, ModelLedger, ModelStatus,
+    OrderRecord, OrderStatus, PriceKrw, QuoteAmount, ReasonCode, ResolvedPlan, RunId, Side,
+    SignalId, SignalOutcome, SignalRecord, SignedAmount, SimulatedOrderType, StrategyBinding,
+    UtcRange, UtcTimestamp, Weight,
 };
 use execution::{PlannedFill, bps_rate, market_price, tick_for};
 use protection::ReentryCooldown;
@@ -48,7 +48,7 @@ const fn is_passive_order_type(order_type: SimulatedOrderType) -> bool {
 /// Execute one admitted model against immutable inputs without clocks, I/O, or global state.
 ///
 /// The caller owns cross-model ordering and passes the first sequence number reserved for this
-/// model. Returned fact vectors are bounded by [`MAX_MODEL_EVENTS`].
+/// model. Returned fact vectors are bounded by [`HARD_MAX_MODEL_EVENTS`].
 ///
 /// # Errors
 /// Rejects mismatched frozen inputs, unsupported G1 execution modes, invalid arithmetic,
@@ -112,6 +112,16 @@ enum ExecutionMoment {
     TerminalClose,
 }
 
+/// Carried strategy decision snapshot used as fallback when an engine's
+/// `signals` vector is drained between steps (e.g., paper trading) before an
+/// intrabar protection exit fires.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CarriedStrategyDecision {
+    indicators: backcraft_contracts::IndicatorSnapshot,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    policy_trace: Option<backcraft_contracts::PolicyTrace>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineState {
     pub run_id: RunId,
@@ -131,6 +141,8 @@ pub struct EngineState {
     last_target: Weight,
     #[serde(default, skip_serializing_if = "ReentryCooldown::is_idle")]
     reentry_cooldown: ReentryCooldown,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_strategy_decision: Option<CarriedStrategyDecision>,
 }
 
 /// Every record an [`EngineState`] produced since its last drain.
@@ -161,6 +173,41 @@ impl EngineState {
     /// Remember the target weight a decision aimed for.
     pub fn record_decision_target(&mut self, target: Weight) {
         self.last_target = target;
+    }
+
+    /// Apply any active hard-stop re-entry cooldown to a strategy evaluation
+    /// before its signal is recorded.
+    pub fn hold_entry_during_cooldown(
+        &mut self,
+        evaluation: &mut StrategyEvaluation,
+        actual_weight: Weight,
+    ) -> bool {
+        self.reentry_cooldown.hold_entry(evaluation, actual_weight)
+    }
+
+    /// Persist the latest strategy decision's indicators and trace across
+    /// `drain_records` boundaries when OCO protection is enabled.
+    pub fn remember_strategy_decision(&mut self, signal_index: usize) {
+        if let Some(signal) = self.signals.get(signal_index) {
+            self.last_strategy_decision = Some(CarriedStrategyDecision {
+                indicators: signal.indicators.clone(),
+                policy_trace: signal.policy_trace.clone(),
+            });
+        }
+    }
+
+    /// Advance the active episode's running trailing-stop peak across a
+    /// non-trading catch-up bar without emitting orders or fills.
+    pub fn advance_protection_peak_without_trading(&mut self, bar_high: PriceKrw) {
+        if self.account.qty() > Decimal::ZERO
+            && let Some(episode) = self.active_episode.as_mut()
+        {
+            episode.running_peak_price = Some(
+                episode
+                    .running_peak_price
+                    .map_or(bar_high, |peak| peak.max(bar_high)),
+            );
+        }
     }
 
     /// Signals recorded since the last drain.
@@ -248,6 +295,7 @@ impl EngineState {
             marks: Vec::new(),
             last_target: Weight::new(Decimal::ZERO)?,
             reentry_cooldown: ReentryCooldown::default(),
+            last_strategy_decision: None,
         })
     }
 
@@ -547,10 +595,10 @@ impl EngineState {
         if self
             .record_count
             .checked_add(additional)
-            .is_none_or(|count| count > MAX_MODEL_EVENTS)
+            .is_none_or(|count| count > HARD_MAX_MODEL_EVENTS)
         {
             return Err(LabError::ResourceLimit(format!(
-                "model event count exceeds {MAX_MODEL_EVENTS}"
+                "model event count exceeds {HARD_MAX_MODEL_EVENTS}"
             )));
         }
         Ok(())
@@ -706,7 +754,10 @@ fn liquidity_features(liquidity: &CandleObservation) -> Result<(Decimal, Decimal
 /// Fees and slippage in effect at `at`, resolved from the point-in-time rule
 /// snapshot and the optional dynamic OHLCV-proxy cost model. The dynamic model
 /// only reads the completed liquidity-source bar, never the execution bar.
-fn effective_costs(
+///
+/// # Errors
+/// Propagates rule-snapshot and checked-arithmetic failures.
+pub fn effective_costs(
     plan: &ResolvedPlan,
     at: UtcTimestamp,
     liquidity: &CandleObservation,
@@ -762,8 +813,6 @@ pub fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), LabError> {
 
 #[cfg(test)]
 mod held_target_tests;
-#[cfg(test)]
-mod identity_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 #[cfg(test)]

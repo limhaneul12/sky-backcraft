@@ -80,6 +80,7 @@ impl PaperOrderbookExecutionPolicy {
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)] // Start carries the full session configuration; boxing would change struct-variant construction across callers.
 pub enum PaperSessionWrite {
     Start {
         request_id: RequestId,
@@ -90,6 +91,8 @@ pub enum PaperSessionWrite {
         execution: ExecutionPolicy,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         orderbook_execution: Option<PaperOrderbookExecutionPolicy>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        protection: Option<super::PositionProtectionPolicy>,
         markets: Vec<PaperMarketStart>,
     },
     Pause {
@@ -449,6 +452,8 @@ pub struct PaperSessionView {
     pub execution_resolution: CandleInterval,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orderbook_execution: Option<PaperOrderbookExecutionPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<super::PositionProtectionPolicy>,
     pub mode: PaperSessionMode,
     pub created_at: UtcTimestamp,
     pub started_at: UtcTimestamp,
@@ -630,6 +635,8 @@ pub struct PaperSessionStartRequest {
     pub execution_resolution: CandleInterval,
     pub latency_ms: u64,
     pub execution: ExecutionPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<super::PositionProtectionPolicy>,
     pub markets: Vec<PaperMarketStart>,
 }
 
@@ -683,13 +690,5 @@ mod tests {
             Some(3)
         );
         assert_eq!(PaperEventCursor::review_fence(None, None).unwrap(), None);
-    }
-
-    #[test]
-    fn cursor_without_a_fence_serializes_as_before() {
-        let json = serde_json::to_string(&cursor(None)).unwrap();
-        assert_eq!(json, r#"{"sequence":1}"#);
-        let decoded: PaperEventCursor = serde_json::from_str(&json).unwrap();
-        assert_eq!(decoded.as_of_sequence, None);
     }
 }

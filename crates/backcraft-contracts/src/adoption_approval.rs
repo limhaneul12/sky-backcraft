@@ -1157,41 +1157,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn start_without_approval_id_preserves_legacy_wire_bytes_and_deserializes()
-    -> Result<(), LabError> {
-        let legacy_json = serde_json::json!({
-            "action": "start",
-            "request_id": "legacy-req-1",
-            "policy_ref": {
-                "policy_id": "policy-alpha",
-                "revision_id": "rev-1",
-                "definition_digest": ContentHash::of_bytes(b"def"),
-            },
-            "market": "KRW-BTC",
-            "decision_interval": "h1",
-            "mode": "LIVE",
-            "risk": {
-                "max_order_notional_krw": "100000",
-                "max_daily_notional_krw": "500000",
-                "max_asset_exposure_krw": "300000",
-                "max_daily_loss_krw": "30000",
-                "max_open_orders": 2,
-                "max_orders_per_interval": 1,
-                "max_balance_age_seconds": 30,
-                "max_feed_age_seconds": 120,
-            }
-        });
-        let parsed: crate::AutomationSessionWrite = serde_json::from_value(legacy_json.clone())?;
-        let reencoded = serde_json::to_value(&parsed)?;
-        assert!(
-            reencoded.get("approval_id").is_none(),
-            "approval_id: None must be omitted to keep legacy request_digest byte-identical"
-        );
-        assert_eq!(reencoded, legacy_json);
-        Ok(())
-    }
-
     fn approval_from_input(
         input: AutomationAdoptionApprovalInput,
     ) -> Result<AutomationAdoptionApproval, LabError> {

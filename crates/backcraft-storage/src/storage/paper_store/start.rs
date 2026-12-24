@@ -9,7 +9,9 @@ use super::{
     PaperSessionView, PolicyRevisionRef, RequestId, Store, UtcTimestamp, insert_receipt_row,
     load_completed_bars_up_to, sql_error, upsert_checkpoint_row,
 };
-use backcraft_contracts::{PaperMarketStart, PaperOrderbookExecutionPolicy, PaperSessionMode};
+use backcraft_contracts::{
+    PaperMarketStart, PaperOrderbookExecutionPolicy, PaperSessionMode, PositionProtectionPolicy,
+};
 use backcraft_paper::paper::MAX_ACTIVE_PAPER_SESSIONS;
 
 impl Store {
@@ -24,6 +26,7 @@ impl Store {
         latency_ms: u64,
         execution: &backcraft_contracts::ExecutionPolicy,
         orderbook_execution: Option<&PaperOrderbookExecutionPolicy>,
+        protection: Option<&PositionProtectionPolicy>,
         markets: &[PaperMarketStart],
         now: UtcTimestamp,
     ) -> Result<PaperSessionCommandResponse, LabError> {
@@ -85,7 +88,8 @@ impl Store {
                 market_start.market_rules.clone(),
                 now,
             )?
-            .with_orderbook_execution(orderbook_execution.cloned())?;
+            .with_orderbook_execution(orderbook_execution.cloned())?
+            .with_protection(protection.cloned())?;
             let decision_rows = pre_start_decision_rows(&checkpoint);
             let pre_start_decision_bars = load_completed_bars_up_to(
                 &self.connection,
@@ -138,6 +142,7 @@ impl Store {
             decision_interval,
             execution_resolution,
             orderbook_execution: orderbook_execution.cloned(),
+            protection: protection.cloned(),
             mode: PaperSessionMode::Simulated,
             created_at: now,
             started_at: now,

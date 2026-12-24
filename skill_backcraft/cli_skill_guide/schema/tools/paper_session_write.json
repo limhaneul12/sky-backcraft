@@ -253,6 +253,20 @@
         }
       ]
     },
+    "IntrabarPathPolicy": {
+      "oneOf": [
+        {
+          "const": "PESSIMISTIC_FIRST",
+          "description": "For a Long position, visits Open -> Low -> High -> Close so adverse\nstop triggers before optimistic take-profit on ambiguous bars.",
+          "type": "string"
+        },
+        {
+          "const": "ADAPTIVE_OPEN_PROXIMITY",
+          "description": "Visits whichever of High or Low is closer to Open first, breaking\nties conservatively toward Low first.",
+          "type": "string"
+        }
+      ]
+    },
     "PaperMarketRuleScenario": {
       "oneOf": [
         {
@@ -374,6 +388,49 @@
       ],
       "type": "object"
     },
+    "PositionProtectionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "hard_stop_loss_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "intrabar_path": {
+          "$ref": "#/$defs/IntrabarPathPolicy",
+          "default": "PESSIMISTIC_FIRST"
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "take_profit_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "trailing_stop_bps": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "PriceKrw": {
       "description": "Price in `KRW` quote currency. Strictly positive.",
       "type": "string"
@@ -444,6 +501,16 @@
         },
         "policy_ref": {
           "$ref": "#/$defs/PolicyRevisionRef"
+        },
+        "protection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositionProtectionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "request_id": {
           "type": "string"
@@ -598,6 +665,16 @@
     },
     "policy_ref": {
       "$ref": "#/$defs/PolicyRevisionRef"
+    },
+    "protection": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PositionProtectionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "request_id": {
       "type": "string"

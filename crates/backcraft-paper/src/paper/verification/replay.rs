@@ -83,6 +83,55 @@ pub(super) fn replay_market_facts(
     replay
 }
 
+fn verified_fill_timing(
+    fill: &FillRecord,
+    order: &OrderRecord,
+    source: &CandleObservation,
+    is_protection_exit: bool,
+    is_live_orderbook_close_fill: bool,
+) -> Option<UtcTimestamp> {
+    match (&fill.timing, order.order_type) {
+        (FillTiming::Exact { at }, SimulatedOrderType::Market)
+            if !is_protection_exit
+                && ((!fill.artificial_terminal_exit && *at == source.candle.open_time_utc)
+                    || (fill.artificial_terminal_exit && *at == source.candle.close_time_utc)
+                    || (is_live_orderbook_close_fill && *at == source.candle.close_time_utc)) =>
+        {
+            Some(*at)
+        }
+        (
+            FillTiming::Interval {
+                start,
+                end,
+                accounting_at,
+            },
+            SimulatedOrderType::Market,
+        ) if is_protection_exit
+            && !fill.artificial_terminal_exit
+            && *start == source.candle.open_time_utc
+            && *end == source.candle.close_time_utc
+            && *accounting_at == *end =>
+        {
+            Some(*accounting_at)
+        }
+        (
+            FillTiming::Interval {
+                start,
+                end,
+                accounting_at,
+            },
+            SimulatedOrderType::PassiveBuyLimit | SimulatedOrderType::PassiveSellLimit,
+        ) if !is_protection_exit
+            && *start == source.candle.open_time_utc
+            && *end == source.candle.close_time_utc
+            && *accounting_at == *end =>
+        {
+            Some(*accounting_at)
+        }
+        _ => None,
+    }
+}
+
 fn verify_fill_references(
     fill: &FillRecord,
     order: &OrderRecord,
@@ -125,37 +174,31 @@ fn verify_fill_references(
         findings.unavailable("FILL_DECISION_SOURCE_NOT_CAPTURED");
     }
     let fill_time = fill.context.accounting_event_time;
-    let is_live_orderbook_close_fill = checkpoint.orderbook_execution.is_some()
+    let is_protection_exit = signal.is_protection_exit();
+    let is_live_orderbook_close_fill = !is_protection_exit
+        && checkpoint.orderbook_execution.is_some()
         && !fill.artificial_terminal_exit
         && order.order_type == SimulatedOrderType::Market
         && fill_time == source.candle.close_time_utc;
-    let timing_valid = match (&fill.timing, order.order_type) {
-        (FillTiming::Exact { at }, SimulatedOrderType::Market)
-            if (!fill.artificial_terminal_exit && *at == source.candle.open_time_utc)
-                || (fill.artificial_terminal_exit && *at == source.candle.close_time_utc)
-                || (is_live_orderbook_close_fill && *at == source.candle.close_time_utc) =>
-        {
-            Some(*at)
-        }
-        (
-            FillTiming::Interval {
-                start,
-                end,
-                accounting_at,
-            },
-            SimulatedOrderType::PassiveBuyLimit | SimulatedOrderType::PassiveSellLimit,
-        ) if *start == source.candle.open_time_utc
-            && *end == source.candle.close_time_utc
-            && *accounting_at == *end =>
-        {
-            Some(*accounting_at)
-        }
-        _ => None,
-    };
+    let timing_valid = verified_fill_timing(
+        fill,
+        order,
+        source,
+        is_protection_exit,
+        is_live_orderbook_close_fill,
+    );
     let time_valid = timing_valid == Some(fill_time)
         && fill_time >= order.effective_at
         && if fill.artificial_terminal_exit {
             fill_time <= order.expires_at && fill_time == checkpoint.plan.spec.range.end()
+        } else if is_protection_exit {
+            checkpoint.plan.spec.protection.is_some()
+                && fill.side == Side::Sell
+                && fill_time == order.created_at
+                && fill_time == order.effective_at
+                && fill_time == order.expires_at
+                && source.candle.open_time_utc >= checkpoint.plan.spec.range.start()
+                && fill_time <= checkpoint.plan.spec.range.end()
         } else {
             match order.order_type {
                 SimulatedOrderType::Market => {
@@ -170,13 +213,19 @@ fn verify_fill_references(
         && fill.bar_open_proxy == source.candle.open
         && (fill.artificial_terminal_exit
             || is_live_orderbook_close_fill
-            || !signal.source_bar_ids.contains(&fill.source_bar_id));
+            || (is_protection_exit && signal.source_bar_ids == [fill.source_bar_id.clone()])
+            || (!is_protection_exit && !signal.source_bar_ids.contains(&fill.source_bar_id)));
     // A missing exact decision source is unsupported evidence, already reported as
     // NOT_AVAILABLE above. Do not promote that absence to a causal contradiction.
-    let decision_valid = decision.is_none_or(|bar| {
-        fill.decision_reference == bar.candle.close
-            && bar.candle.close_time_utc == signal.decision_available_at
-    });
+    let decision_valid = if is_protection_exit {
+        fill.decision_reference == source.candle.close
+            && source.candle.close_time_utc == signal.decision_available_at
+    } else {
+        decision.is_none_or(|bar| {
+            fill.decision_reference == bar.candle.close
+                && bar.candle.close_time_utc == signal.decision_available_at
+        })
+    };
     let liquidity_valid = fill.liquidity_source_close_time == liquidity.candle.close_time_utc
         && (fill.artificial_terminal_exit
             || (is_live_orderbook_close_fill

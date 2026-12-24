@@ -52,7 +52,7 @@ The suite accepts only the v3 template: `schema_version: "3.0"`,
 [preflight_backtest](../cli_skill_guide/preflight_backtest.md) when useful.
 
 1. [research_suite](../cli_skill_guide/research_suite.md) `plan`. Limits: runs 64, comparison cells 256, folds 12,
-   cost scenarios 4, aggregate run events 400,000.
+   cost scenarios 4, aggregate run events default 400,000 (configurable `400,000..=1,000,000` in Desktop Settings; per-model `100,000..=1,000,000`).
 2. `admission: rejected` is a normal answer: show the overage numbers and the `suggestions`. A market split
    preserves selection meaning; a candidate split or scenario reduction changes selection aggregates, so
    relay that warning and let the user choose unless a range is already approved. Never change the research

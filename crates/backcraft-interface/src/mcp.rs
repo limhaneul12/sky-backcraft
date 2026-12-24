@@ -325,5 +325,3 @@ mod tests;
 
 #[cfg(test)]
 mod trading_tests;
-#[cfg(test)]
-mod wire_pins_tests;

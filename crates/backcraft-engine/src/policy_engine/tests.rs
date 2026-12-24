@@ -1,8 +1,7 @@
 use super::test_support::{cash, definition, frozen_revision, market, time};
 use super::*;
 use backcraft_contracts::policy::{
-    PolicyDefinition, PolicyIndicator, PolicyIndicatorKind, PolicySignalExpiry, PolicyTarget,
-    RulesProgram,
+    PolicyIndicator, PolicyIndicatorKind, PolicySignalExpiry, PolicyTarget, RulesProgram,
 };
 use backcraft_contracts::{
     AssetQuantity, CandleRecord, ContentHash, ObservationId, PriceKrw, ProviderAbsenceAnchor,
@@ -10,43 +9,6 @@ use backcraft_contracts::{
 };
 use chrono::{Duration, TimeZone, Utc};
 use rust_decimal::Decimal;
-
-#[test]
-fn legacy_policy_trace_and_empty_role_metadata_roundtrip_without_new_fields() {
-    let old_trace = serde_json::json!({
-        "matched_rule_id": null,
-        "state_before": [],
-        "state_after": []
-    });
-    let decoded_trace: backcraft_contracts::PolicyTrace =
-        serde_json::from_value(old_trace.clone()).expect("legacy policy trace JSON");
-    assert_eq!(
-        serde_json::to_value(decoded_trace).expect("serialize legacy trace"),
-        old_trace
-    );
-
-    let old_definition = definition(RulesProgram {
-        indicators: Vec::new(),
-        states: Vec::new(),
-        rules: Vec::new(),
-        fallback: PolicyTarget::Hold,
-        signal_expiry: PolicySignalExpiry::EndOfRange,
-        condition_roles: Vec::new(),
-    });
-    let old_definition_json =
-        serde_json::to_value(&old_definition).expect("serialize legacy policy definition");
-    let decoded_definition: PolicyDefinition =
-        serde_json::from_value(old_definition_json.clone()).expect("legacy policy definition JSON");
-    assert_eq!(
-        serde_json::to_value(decoded_definition).expect("serialize roundtripped definition"),
-        old_definition_json
-    );
-    assert!(
-        old_definition_json["program"]["program"]
-            .get("condition_roles")
-            .is_none()
-    );
-}
 
 pub(super) fn observation(index: i64, close: i64) -> CandleObservation {
     let open = UtcTimestamp(

@@ -18,11 +18,17 @@ use backcraft_contracts::{
 use rust_decimal::Decimal;
 
 impl EngineState {
+    /// Evaluate OCO position protection (hard stop-loss, trailing stop,
+    /// take-profit) on `completed_bar` and execute a full-quantity protective
+    /// market sell when breached.
+    ///
+    /// # Errors
+    /// Propagates market-rule, pricing, arithmetic, and capacity failures.
     #[allow(
         clippy::too_many_lines,
         reason = "OCO protection evaluation, pending cancellation, and ledger emission form one atomic phase"
     )]
-    pub(crate) fn process_protection_on_bar(
+    pub fn process_protection_on_bar(
         &mut self,
         pending: &mut Option<PendingExecution>,
         completed_bar: &CandleObservation,
@@ -172,6 +178,11 @@ impl EngineState {
             .signals
             .last()
             .map(|signal| (signal.indicators.clone(), signal.policy_trace.clone()))
+            .or_else(|| {
+                self.last_strategy_decision
+                    .as_ref()
+                    .map(|decision| (decision.indicators.clone(), decision.policy_trace.clone()))
+            })
             .ok_or_else(|| {
                 LabError::AccountingInvariant(
                     "protection exit has no prior strategy decision".into(),

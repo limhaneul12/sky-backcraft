@@ -603,6 +603,7 @@ mod tests {
                             participation_cap: Weight::new(Decimal::ONE)?,
                         },
                         orderbook_execution: None,
+                        protection: None,
                         markets: vec![PaperMarketStart {
                             market: MarketId::parse_upbit("KRW-BTC")?,
                             initial_cash: QuoteAmount::new(Decimal::from(100_000))?,
@@ -1048,105 +1049,6 @@ mod tests {
         assert_eq!(sched_del_body["deleted"], true);
         assert_eq!(sched_del_body["kind"], "schedule");
         assert_eq!(sched_del_body["id"], schedule_id);
-
-        owner.shutdown().expect("shutdown owner");
-    }
-
-    #[tokio::test]
-    async fn policies_overview_and_delete_preserve_legacy_mock_automation_rows() {
-        use crate::contracts::{
-            AutomationSessionMode, AutomationSessionWrite, CandleInterval, MarketId, PolicyWrite,
-            RequestId,
-        };
-
-        let root = ApiTempRoot::new("legacy-mock-row");
-        let owner = DatabaseOwner::open(root.0.clone()).expect("open owner");
-        let now = UtcTimestamp::parse_rfc3339("2026-10-14T00:00:00Z").expect("valid time");
-
-        let mut definition =
-            backcraft_engine::engine::test_support::always_long_policy("legacy-mock-policy")
-                .definition;
-        definition.name = "Legacy Mock Referenced Policy".into();
-        let revision = owner
-            .handle()
-            .call("seed_legacy_mock_policy", move |store| {
-                store.write_policy(
-                    &PolicyWrite::Create {
-                        request_id: RequestId::new("legacy-mock-policy-create")?,
-                        definition,
-                    },
-                    now,
-                )
-            })
-            .await
-            .expect("create policy");
-        let policy_id = revision.snapshot.reference.policy_id.as_str().to_owned();
-        let reference = revision.snapshot.reference.clone();
-        let snapshot = revision.snapshot.clone();
-
-        owner
-            .handle()
-            .call("seed_stopped_mock_automation_row", move |store| {
-                let start = AutomationSessionWrite::Start {
-                    request_id: RequestId::new("legacy-mock-row-start")?,
-                    policy_ref: reference,
-                    market: MarketId::parse_upbit("KRW-BTC")?,
-                    decision_interval: CandleInterval::M1,
-                    mode: AutomationSessionMode::Mock,
-                    risk: serde_json::from_value(serde_json::json!({
-                        "max_order_notional_krw":"100000", "max_daily_notional_krw":"1000000",
-                        "max_asset_exposure_krw":"500000", "max_daily_loss_krw":"50000",
-                        "max_open_orders":2, "max_orders_per_interval":1,
-                        "max_balance_age_seconds":30, "max_feed_age_seconds":90
-                    }))?,
-                    active_from: None,
-                    active_until: None,
-                    approval_id: None,
-                };
-                let started = store.automation_write(
-                    &start,
-                    Some(snapshot),
-                    Some("mock:upbit-default".into()),
-                    now,
-                )?;
-                store.automation_write(
-                    &AutomationSessionWrite::Stop {
-                        request_id: RequestId::new("legacy-mock-row-stop")?,
-                        session_id: started.session.session_id,
-                        expected_sequence: started.session.sequence,
-                    },
-                    None,
-                    None,
-                    now,
-                )
-            })
-            .await
-            .expect("seed stopped legacy MOCK automation row");
-
-        let app = router(owner.handle());
-        let (status, body) = call_route(
-            app.clone(),
-            TestMethod::Get,
-            "/desktop/ui/policies-overview",
-            b"",
-        )
-        .await;
-        assert_eq!(status, StatusCode::OK);
-        let entry = body["items"]
-            .as_array()
-            .expect("items")
-            .iter()
-            .find(|item| item["policy_id"] == policy_id)
-            .expect("legacy mock policy present");
-        assert_eq!(entry["active_live_count"], 0);
-        assert_eq!(entry["referenced"], true);
-
-        let (del_status, del_body) = call_resource_delete(app.clone(), "policy", &policy_id).await;
-        assert_eq!(del_status, StatusCode::CONFLICT);
-        assert_eq!(del_body["error"]["category"], "CONFLICT");
-
-        let (missing_run_status, _) = call_resource_delete(app, "run", "run-missing").await;
-        assert_eq!(missing_run_status, StatusCode::BAD_REQUEST);
 
         owner.shutdown().expect("shutdown owner");
     }

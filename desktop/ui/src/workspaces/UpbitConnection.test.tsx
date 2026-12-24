@@ -23,6 +23,8 @@ function settings(runtime: Partial<RuntimeStatusDto>, desktop = true) {
     publicPort: 8130,
     tradingMcpEnabled: false,
     balancePrivacyMasked: true,
+    maxModelEvents: 100_000,
+    maxRunEvents: 400_000,
     runtime: {
       state: 'stopped',
       dataRoot: '/fixture/research',

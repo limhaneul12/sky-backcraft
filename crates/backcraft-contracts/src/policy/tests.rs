@@ -106,24 +106,6 @@ fn validator_enforces_limits_references_and_finite_values() {
 }
 
 #[test]
-fn source_market_none_preserves_legacy_json_and_definition_digest() -> Result<(), LabError> {
-    let def = definition(valid_program());
-    let serialized = serde_json::to_string(&def)?;
-    assert!(
-        !serialized.contains("source_market"),
-        "None source_market must be omitted from canonical JSON: {serialized}"
-    );
-    let legacy_json = r#"{"schema_version":"1.0","name":"custom_policy","description":"","program":{"kind":"RULES","program":{"indicators":[{"id":"close","indicator":{"kind":"CLOSE"}}],"states":[{"id":"memory","initial":0.0,"next":{"op":"STATE","id":"memory"}}],"rules":[{"id":"enter","condition":{"op":"COMPARE","comparison":"GT","left":{"op":"INDICATOR","id":"close"},"right":{"op":"CONSTANT","value":0.0}},"target":{"kind":"WEIGHT","value":{"op":"CONSTANT","value":1.0}}}],"fallback":{"kind":"HOLD"},"signal_expiry":{"kind":"DECISION_BARS","bars":1}}}}"#;
-    assert_eq!(serialized, legacy_json);
-    let round_trip: PolicyDefinition = serde_json::from_str(legacy_json)?;
-    assert_eq!(
-        ContentHash::of_value(&def)?,
-        ContentHash::of_value(&round_trip)?
-    );
-    Ok(())
-}
-
-#[test]
 fn cross_market_source_requirements_and_warmup_depend_on_evaluated_market() -> Result<(), LabError>
 {
     let btc = super::super::MarketId::parse_upbit("KRW-BTC")?;

@@ -270,6 +270,7 @@ pub fn paper_start_write_for_interval(
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets: vec![PaperMarketStart {
             market: MarketId::parse_upbit(market)?,
             initial_cash: QuoteAmount::new(dec("1000000"))?,

@@ -107,6 +107,7 @@ fn start_saved_session(
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(10_000))?,
@@ -294,4 +295,119 @@ fn provenance_observation(
         raw_object_ids,
         constituent_ids,
     })
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // End-to-end shadow replay fixture verifies parity across an intrabar protection stop exit.
+fn paper_shadow_replay_succeeds_across_a_protection_stop_exit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use backcraft_contracts::{IntrabarPathPolicy, PositionProtectionPolicy};
+
+    let root = TempRoot::new("shadow-protection-stop");
+    let mut store = Store::open(&root.0)?;
+    let started_at = time("2026-10-01T00:00:00Z");
+    let baseline = crate::storage::test_support::create_always_long_policy_in_store(
+        &mut store,
+        "shadow-prot-baseline",
+        started_at,
+    )?
+    .snapshot
+    .reference;
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    let protection = PositionProtectionPolicy {
+        hard_stop_loss_bps: Some(500),
+        take_profit_bps: None,
+        trailing_stop_bps: None,
+        intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+        reentry_cooldown_bars: Some(1),
+    };
+    let write = PaperSessionWrite::Start {
+        request_id: RequestId::new("shadow-prot-start")?,
+        policy_ref: baseline.clone(),
+        decision_interval: CandleInterval::H1,
+        execution_resolution: CandleInterval::H1,
+        latency_ms: 0,
+        execution: ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        orderbook_execution: None,
+        protection: Some(protection),
+        markets: vec![PaperMarketStart {
+            market: market.clone(),
+            initial_cash: QuoteAmount::new(Decimal::from(10_000))?,
+            costs: costs()?,
+            market_rules: market_rules()?,
+        }],
+    };
+    let session_id = store.paper_write(&write, started_at)?.session.session_id;
+    let raw = store.publish_raw(RawObjectInput {
+        source_url: "https://api.upbit.com/v1/candles/minutes/60?market=KRW-BTC".into(),
+        fetched_at: started_at,
+        persisted_at: started_at,
+        http_status: 200,
+        remaining_req: Some("group=candle; sec=9".into()),
+        origin: MarketDataOrigin::ExchangeObserved,
+        body: b"SYNTHETIC_TEST_ONLY protected shadow bars".to_vec(),
+    })?;
+    store.catalog_raw(&raw.object)?;
+
+    let make_bar = |index: i64,
+                    open: i64,
+                    high: i64,
+                    low: i64,
+                    close: i64|
+     -> Result<CandleObservation, LabError> {
+        let open_time = UtcTimestamp(started_at.0 + Duration::hours(index));
+        let close_time = UtcTimestamp(open_time.0 + CandleInterval::H1.duration());
+        let candle = CandleRecord {
+            market: "KRW-BTC".into(),
+            interval: CandleInterval::H1,
+            open_time_utc: open_time,
+            close_time_utc: close_time,
+            open: PriceKrw::new(Decimal::from(open))?,
+            high: PriceKrw::new(Decimal::from(high))?,
+            low: PriceKrw::new(Decimal::from(low))?,
+            close: PriceKrw::new(Decimal::from(close))?,
+            volume: AssetQuantity::new(Decimal::from(1_000))?,
+            quote_turnover: QuoteAmount::new(Decimal::from(100_000))?,
+            completed: true,
+        };
+        let digest = observation_digest(&candle)?;
+        Ok(CandleObservation {
+            id: backcraft_contracts::ObservationId::from_seed(digest.as_str()),
+            candle,
+            content_digest: digest,
+            raw_object_ids: vec![raw.object.id.clone()],
+            constituent_ids: Vec::new(),
+        })
+    };
+    let bars = vec![
+        make_bar(0, 100, 101, 99, 100)?,
+        make_bar(1, 100, 101, 90, 96)?, // entry at 100 + hard stop at 95
+        make_bar(2, 100, 101, 99, 100)?, // cooldown bar
+    ];
+    let cutoff = bars.last().ok_or("bars")?.candle.close_time_utc;
+    store.reconcile_running_paper_sessions(&[(raw.object, bars)], cutoff)?;
+    let session = store.paper_get_session(&session_id, cutoff)?.session;
+    assert_eq!(session.markets[0].fill_count, 2);
+    assert_eq!(
+        session.markets[0].verification.status,
+        PaperVerificationStatus::Pass
+    );
+
+    let request = PaperShadowRequest {
+        session_id: session.session_id.clone(),
+        market,
+        expected_session_sequence: session.sequence,
+        expected_baseline_policy_ref: baseline.clone(),
+        candidate_policy_ref: baseline,
+        cutoff,
+    };
+    let context = store.paper_shadow_context(&request)?;
+    let plan = backcraft_paper::paper::shadow::prepare(context)?;
+    let input = store.paper_shadow_observations(plan)?;
+    let report = backcraft_paper::paper::shadow::evaluate(input)?;
+    assert_eq!(report.baseline.fill_count, report.candidate.fill_count);
+    assert!(report.decision_differences.is_empty());
+    Ok(())
 }

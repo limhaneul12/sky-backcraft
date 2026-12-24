@@ -21,6 +21,8 @@ pub const MAX_EXPERIMENT_DATASETS: usize = 20;
 pub const MAX_MODELS: usize = 84;
 pub const MAX_MODEL_EVENTS: usize = 100_000;
 pub const MAX_RUN_EVENTS: usize = 400_000;
+pub const HARD_MAX_MODEL_EVENTS: usize = 1_000_000;
+pub const HARD_MAX_RUN_EVENTS: usize = 1_000_000;
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,

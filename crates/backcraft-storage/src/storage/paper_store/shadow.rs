@@ -100,6 +100,7 @@ impl Store {
         if configuration.policy_ref != session.policy_ref
             || configuration.decision_interval != session.decision_interval
             || configuration.execution_resolution != session.execution_resolution
+            || configuration.protection != session.protection
         {
             return Err(LabError::DataCorrupt(
                 "paper shadow review configuration differs from the session identity".into(),

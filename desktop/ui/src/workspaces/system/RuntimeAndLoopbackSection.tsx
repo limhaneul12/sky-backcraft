@@ -43,8 +43,12 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   // Tauri runtime config state
   const savedPort = bootstrap?.publicPort ?? 8130;
   const savedTrading = bootstrap?.tradingMcpEnabled ?? false;
+  const savedMaxModelEvents = bootstrap?.maxModelEvents ?? 100_000;
+  const savedMaxRunEvents = bootstrap?.maxRunEvents ?? 400_000;
   const [publicPort, setPublicPort] = useState(savedPort);
   const [tradingMcpEnabled, setTradingMcpEnabled] = useState(savedTrading);
+  const [maxModelEvents, setMaxModelEvents] = useState(savedMaxModelEvents);
+  const [maxRunEvents, setMaxRunEvents] = useState(savedMaxRunEvents);
   const [logsText, setLogsText] = useState('');
   const [logPath, setLogPath] = useState('');
 
@@ -52,7 +56,9 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   useEffect(() => {
     setPublicPort(savedPort);
     setTradingMcpEnabled(savedTrading);
-  }, [savedPort, savedTrading]);
+    setMaxModelEvents(savedMaxModelEvents);
+    setMaxRunEvents(savedMaxRunEvents);
+  }, [savedPort, savedTrading, savedMaxModelEvents, savedMaxRunEvents]);
 
   const handleHostControl = async (action: 'start' | 'stop' | 'restart') => {
     setHostBusy(true);
@@ -69,16 +75,35 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
   };
 
   const handleSaveHostConfig = async () => {
+    const nextPort = Number(publicPort);
+    const nextMaxModelEvents = Number(maxModelEvents);
+    const nextMaxRunEvents = Number(maxRunEvents);
+    const restartFieldChanged =
+      nextPort !== savedPort ||
+      tradingMcpEnabled !== savedTrading ||
+      nextMaxModelEvents !== savedMaxModelEvents ||
+      nextMaxRunEvents !== savedMaxRunEvents;
+    if (
+      runtimeStatus?.state?.toLowerCase() === 'running' &&
+      restartFieldChanged &&
+      !window.confirm(
+        '런타임 설정을 변경하면 로컬 서버가 즉시 재시작되어 실행 중인 백테스트 작업이 중단되고 실주문 전송(LIVE SEND)이 OFF로 초기화됩니다. 계속하시겠습니까?',
+      )
+    ) {
+      return;
+    }
     setHostBusy(true);
     onError(null);
     try {
       await updateRuntimeConfig({
-        publicPort: Number(publicPort),
+        publicPort: nextPort,
         tradingMcpEnabled,
         balancePrivacyMasked: true,
+        maxModelEvents: nextMaxModelEvents,
+        maxRunEvents: nextMaxRunEvents,
       });
       await refreshBootstrap();
-      pushToast('런타임 구성을 저장했습니다. 포트나 MCP 설정 변경 시 자동 재시작됩니다.', 'ok');
+      pushToast('런타임 구성을 저장했습니다. 포트·MCP·한도 변경 시 자동 재시작됩니다.', 'ok');
     } catch (err) {
       onError(err instanceof Error ? err.message : '런타임 구성 저장 실패');
     } finally {
@@ -247,6 +272,40 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
                 />
                 <span>실계좌 로컬 MCP 활성화 (실주문 전송은 데스크톱 전용 ON)</span>
               </label>
+            </div>
+            <div>
+              <label className="block text-[var(--muted-foreground)] mb-1">
+                모델당 최대 이벤트 (100,000 ~ 1,000,000)
+              </label>
+              <input
+                type="number"
+                min={100000}
+                max={1000000}
+                step={50000}
+                value={maxModelEvents}
+                onChange={(e) => setMaxModelEvents(Number(e.target.value))}
+                className="control-field w-full h-8 px-2 num"
+              />
+              <div className="text-caption text-[var(--muted-foreground)] mt-0.5 num">
+                1분봉 기준 약 {(Number(maxModelEvents) / 18720).toFixed(1)}일
+              </div>
+            </div>
+            <div>
+              <label className="block text-[var(--muted-foreground)] mb-1">
+                런당 최대 이벤트 (400,000 ~ 1,000,000, 모델 한도 이상)
+              </label>
+              <input
+                type="number"
+                min={400000}
+                max={1000000}
+                step={50000}
+                value={maxRunEvents}
+                onChange={(e) => setMaxRunEvents(Number(e.target.value))}
+                className="control-field w-full h-8 px-2 num"
+              />
+              <div className="text-caption text-[var(--muted-foreground)] mt-0.5 num">
+                기본값 400,000 · 다중 정책/스위트 합산 한도
+              </div>
             </div>
           </div>
 

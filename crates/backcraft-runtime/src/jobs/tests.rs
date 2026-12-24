@@ -417,6 +417,7 @@ fn paper_test_start(
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets: vec![PaperMarketStart {
             market: MarketId::parse_upbit("KRW-BTC")?,
             initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,

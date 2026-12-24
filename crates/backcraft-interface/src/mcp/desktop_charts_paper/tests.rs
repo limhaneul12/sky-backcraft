@@ -679,6 +679,7 @@ async fn paper_overview_and_stop_all_work_end_to_end() {
                     participation_cap: Weight::new(Decimal::ONE).expect("weight"),
                 },
                 orderbook_execution: None,
+                protection: None,
                 markets: vec![PaperMarketStart {
                     market: MarketId::parse_upbit("KRW-BTC").expect("market"),
                     initial_cash: QuoteAmount::new(dec("100000")).expect("cash"),

@@ -33,6 +33,8 @@ pub(super) struct McpServeConfig {
     pub(super) trading_mcp: bool,
     pub(super) live_order_control: bool,
     pub(super) live_policy: backcraft_upbit::upbit::execution::LiveExecutionPolicy,
+    pub(super) max_model_events: u64,
+    pub(super) max_run_events: u64,
 }
 
 impl McpServeConfig {
@@ -159,6 +161,26 @@ impl McpServeConfig {
                     .into(),
             ));
         }
+        let defaults = backcraft_cli::contracts::default_active_limits();
+        let max_model_events = flag_value(args, "--max-model-events")
+            .map(|raw| {
+                raw.parse::<u64>().map_err(|error| {
+                    LabError::InvalidConfig(format!("--max-model-events: {error}"))
+                })
+            })
+            .transpose()?
+            .unwrap_or(defaults.model_events);
+        let max_run_events = flag_value(args, "--max-run-events")
+            .map(|raw| {
+                raw.parse::<u64>()
+                    .map_err(|error| LabError::InvalidConfig(format!("--max-run-events: {error}")))
+            })
+            .transpose()?
+            .unwrap_or(defaults.run_events);
+        backcraft_cli::contracts::validate_configured_event_limits(
+            max_model_events,
+            max_run_events,
+        )?;
         Ok(Self {
             bind_address,
             port,
@@ -169,6 +191,8 @@ impl McpServeConfig {
             trading_mcp,
             live_order_control,
             live_policy,
+            max_model_events,
+            max_run_events,
         })
     }
 }

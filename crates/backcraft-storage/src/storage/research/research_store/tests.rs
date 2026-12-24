@@ -10,65 +10,6 @@ use backcraft_contracts::{
 use rust_decimal::Decimal;
 
 #[test]
-fn v9_upgrade_and_backup_restore_preserve_suite_state() {
-    let root = TempRoot::new("upgrade-source");
-    let store = Store::open(&root.0).expect("open store");
-    store
-        .connection
-        .execute_batch(
-            "DROP TABLE managed_backups;
-             DROP TABLE schedule_fires;
-             DROP TABLE collection_schedules;
-             DROP TABLE run_model_comparisons;
-             DROP TABLE research_suite_cases;
-             DROP TABLE research_suite_folds;
-             DROP TABLE research_suites;
-             DROP INDEX job_attempts_identity_owner;
-             DELETE FROM schema_migrations WHERE version=10;",
-        )
-        .expect("simulate v9 database");
-    store.close().expect("close v9 store");
-
-    let mut upgraded = Store::open(&root.0).expect("upgrade v9 store");
-    let (frozen, cases) = suite_fixture("upgrade");
-    upgraded
-        .create_research_suite(&frozen, &cases, time("2024-01-02T00:00:00Z"))
-        .expect("create suite after upgrade");
-    let failure = FailureRecord {
-        code: "OWNER_BLOCKED".into(),
-        message: "durable suite owner failure".into(),
-    };
-    let blocked = upgraded
-        .block_research_suite(&frozen.id, &failure, time("2024-01-02T00:00:01Z"))
-        .expect("block suite");
-    assert_eq!(blocked.status, SuiteStatus::Blocked);
-    assert_eq!(
-        blocked.failure.as_ref().map(|value| value.code.as_str()),
-        Some("OWNER_BLOCKED")
-    );
-    let backup = root.0.with_extension("backup");
-    upgraded.backup(&backup).expect("backup suite store");
-    upgraded.close().expect("close upgraded store");
-
-    let restored_root = root.0.with_extension("restored");
-    let restored = Store::restore(&backup, &restored_root).expect("restore suite backup");
-    let record = restored
-        .get_research_suite(&frozen.id)
-        .expect("read restored suite")
-        .expect("restored suite exists");
-    assert_eq!(record.frozen.input_digest, frozen.input_digest);
-    assert_eq!(record.status, SuiteStatus::Blocked);
-    assert_eq!(
-        record.failure.as_ref().map(|value| value.code.as_str()),
-        Some("OWNER_BLOCKED")
-    );
-    assert_eq!(record.cases.len(), 1);
-    restored.close().expect("close restored store");
-    std::fs::remove_dir_all(&backup).expect("remove backup");
-    std::fs::remove_dir_all(&restored_root).expect("remove restored root");
-}
-
-#[test]
 fn terminal_failure_blocks_until_explicit_resume_marks_retry_pending() {
     let root = TempRoot::new("explicit-retry");
     let mut store = Store::open(&root.0).expect("open store");

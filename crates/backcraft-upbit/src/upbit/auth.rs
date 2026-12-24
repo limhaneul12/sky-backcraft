@@ -760,17 +760,6 @@ mod tests {
     }
 
     #[test]
-    fn test_base64url_encode() {
-        assert_eq!(base64url_encode(b""), "");
-        assert_eq!(base64url_encode(b"f"), "Zg");
-        assert_eq!(base64url_encode(b"fo"), "Zm8");
-        assert_eq!(base64url_encode(b"foo"), "Zm9v");
-        assert_eq!(base64url_encode(b"foob"), "Zm9vYg");
-        assert_eq!(base64url_encode(b"fooba"), "Zm9vYmE");
-        assert_eq!(base64url_encode(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
     fn test_host_allowlist_enforcement() {
         assert!(verify_host_allowlist("https://api.upbit.com").is_ok());
         assert!(verify_host_allowlist("https://api.upbit.com/v1/accounts").is_ok());

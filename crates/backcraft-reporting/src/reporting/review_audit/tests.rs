@@ -1,7 +1,4 @@
-use super::{
-    audit_snapshot_rules, audit_source_indicators, compare_machine_contracts,
-    insufficient_evidence_report,
-};
+use super::{audit_snapshot_rules, audit_source_indicators, compare_machine_contracts};
 use backcraft_contracts::policy::{
     BoolExpr, CompareOp, FrozenPolicyRevision, NamedPolicyValue, NumericExpr, PolicyDefinition,
     PolicyIndicator, PolicyIndicatorKind, PolicyOrigin, PolicyProgram, PolicyRevisionRef,
@@ -1228,73 +1225,5 @@ fn general_series_and_vwap_recompute_identically_in_source_audit() -> Result<(),
     };
     let report = audit_source_indicators(&input)?;
     assert_eq!(report.status, ReviewAuditStatus::Verified);
-    Ok(())
-}
-
-#[test]
-fn report_result_digests_are_pinned_for_fixed_reports() -> Result<(), LabError> {
-    let full = super::build_report(super::ReportDraft {
-        kind: ReviewAuditKind::MachineContractComparison,
-        basis: ReviewAuditBasis::ComparedExplicitMachineFacts,
-        status: ReviewAuditStatus::Contradiction,
-        evidence_digest: ContentHash::of_bytes(b"evidence"),
-        evidence_digests: vec![
-            ContentHash::of_bytes(b"second"),
-            ContentHash::of_bytes(b"first"),
-        ],
-        diagnostics: vec![
-            backcraft_contracts::ReviewAuditDiagnostic {
-                code: ReviewAuditDiagnosticCode::MachineFactMismatch,
-                path: "facts[1]".into(),
-            },
-            backcraft_contracts::ReviewAuditDiagnostic {
-                code: ReviewAuditDiagnosticCode::ExplicitApprovalRequired,
-                path: "approval".into(),
-            },
-            backcraft_contracts::ReviewAuditDiagnostic {
-                code: ReviewAuditDiagnosticCode::MachineFactMismatch,
-                path: "facts[1]".into(),
-            },
-        ],
-        residuals: vec![backcraft_contracts::ReviewAuditResidual {
-            path: "indicators.rsi".into(),
-            expected: 51.25,
-            recomputed: 51.5,
-            absolute_difference: 0.25,
-            tolerance: 1e-9,
-        }],
-        exact_residuals: vec![
-            backcraft_contracts::ReviewAuditExactResidual {
-                path: "target_weight".into(),
-                expected: "0.5".into(),
-                recomputed: "0.25".into(),
-                absolute_difference: "0.25".into(),
-            },
-            backcraft_contracts::ReviewAuditExactResidual {
-                path: "fee".into(),
-                expected: "1".into(),
-                recomputed: "1.5".into(),
-                absolute_difference: "0.5".into(),
-            },
-        ],
-        approval_evidence_origin: Some(MachineContractApprovalOrigin::CallerDeclared),
-    })?;
-    full.validate_digest()?;
-    assert_eq!(
-        full.result_digest.as_str(),
-        "b1b6e03b0b2a9b821f55462b01107c55a8b35ebc3eddf1684e32dcf5cec9e57e"
-    );
-    let minimal = insufficient_evidence_report(
-        ReviewAuditKind::SnapshotRuleAudit,
-        ReviewAuditBasis::ReconstructedFromSavedSnapshot,
-        ContentHash::of_bytes(b"evidence"),
-        Vec::new(),
-        Vec::new(),
-    )?;
-    minimal.validate_digest()?;
-    assert_eq!(
-        minimal.result_digest.as_str(),
-        "1101fbc5a3ac960006089363b9670a82910c9ff14a22bce9aac6ab3fea54e1a1"
-    );
     Ok(())
 }

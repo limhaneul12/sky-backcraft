@@ -10,7 +10,7 @@ Side effect: write. Creates no orders and touches no account.
 
 | action | Required | Purpose |
 |---|---|---|
-| `start` | `request_id`, `policy_ref`, `decision_interval`, `execution_resolution`, `latency_ms`, `execution`, `markets` (+ optional `orderbook_execution`) | create and start a session |
+| `start` | `request_id`, `policy_ref`, `decision_interval`, `execution_resolution`, `latency_ms`, `execution`, `markets` (+ optional `orderbook_execution`, `protection`) | create and start a session |
 | `pause`, `resume`, `stop` | `request_id`, `session_id`, `expected_sequence` | change state; `stop` is irreversible |
 
 - `policy_ref` is an exact `{policy_id, revision_id, definition_digest}` from `policy_write` or
@@ -23,7 +23,16 @@ Side effect: write. Creates no orders and touches no account.
   Upbit `OrderbookSnapshot` VWAP (no synthetic slippage double-counting), while historical catch-up candles
   automatically fall back to causal `NEXT_BAR_OPEN` so live books never leak into past bars. `paper_session_query`
   `start_options` also exposes the `"upbit-krw-spot-realistic"` preset (`1,000,000 KRW`, `5 bps` fees,
-  `5,000 KRW` minimum order, 11 Upbit KRW tick bands, and live orderbook VWAP defaults).
+  `5,000 KRW` minimum order, 11 Upbit KRW tick bands, and live orderbook VWAP defaults). Note: the realistic
+  preset defaults synthetic spread/slippage/impact to `0`, so bar-based protection stops fill at the exact
+  trigger unless non-zero `slippage_bps` is configured.
+- `protection` (optional): `PositionProtectionPolicy` (`hard_stop_loss_bps`, `take_profit_bps`,
+  `trailing_stop_bps`, `reentry_cooldown_bars`, `intrabar_path`). Evaluates intrabar OCO protection on each
+  completed live bar with full engine parity (even on `orderbook_execution` sessions, protection exits settle
+  on the bar so the independent verifier can prove the fill price). While paused or in `PROVIDER_RECOVERY`,
+  no trades fire (trailing peak still advances across catch-up bars), so stops resume on the next live bar.
+  Because one `CANDLE_PROCESSED` event can hold both a protection exit signal and a same-close strategy
+  signal, pass `signal_id` when reviewing a multi-signal event via `paper_review_query`.
 - `expected_sequence` must equal the session's current `sequence` (from the last `get` or receipt).
 - There is no `mode` field: this tool cannot start real trading. Do not use it in place of the LIVE
   strategy tools.

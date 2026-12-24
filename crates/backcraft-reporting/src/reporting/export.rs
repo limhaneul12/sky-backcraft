@@ -19,11 +19,6 @@ const LEDGER_FILE: &str = "ledger.json.gz";
 const MANIFEST_FILE: &str = "manifest.json";
 /// V6 removes retired research-evidence fields from exports and reviews.
 const EXPORT_SCHEMA_VERSION: &str = "backcraft-export-v6";
-const LEGACY_EXPORT_SCHEMA_V5: &str = "backcraft-export-v5";
-const LEGACY_EXPORT_SCHEMA_V4: &str = "spot-lab-export-v4";
-const LEGACY_EXPORT_SCHEMA_V3: &str = "spot-lab-export-v3";
-const LEGACY_EXPORT_SCHEMA_V1: &str = "spot-lab-export-v1";
-const LEGACY_EXPORT_SCHEMA_V2: &str = "spot-lab-export-v2";
 const MAX_MANIFEST_BYTES: u64 = 1 << 20;
 const MAX_REVIEW_BYTES: u64 = 64 << 20;
 const MAX_COMPRESSED_LEDGER_BYTES: u64 = 128 << 20;
@@ -249,18 +244,7 @@ fn read_existing_export(
 /// Rejects corruption, incomplete scope catalogs, unknown models, and bound excess.
 pub fn read_export_package(directory: &Path) -> Result<ReadExportResult, LabError> {
     let manifest: ExportManifest = read_json(&directory.join(MANIFEST_FILE), MAX_MANIFEST_BYTES)?;
-    let schema_version = manifest.schema_version.as_str();
-    if ![
-        LEGACY_EXPORT_SCHEMA_V1,
-        LEGACY_EXPORT_SCHEMA_V2,
-        LEGACY_EXPORT_SCHEMA_V3,
-        LEGACY_EXPORT_SCHEMA_V4,
-        LEGACY_EXPORT_SCHEMA_V5,
-        EXPORT_SCHEMA_VERSION,
-    ]
-    .contains(&schema_version)
-        || manifest.artifacts.len() != 2
-    {
+    if manifest.schema_version != EXPORT_SCHEMA_VERSION || manifest.artifacts.len() != 2 {
         return Err(LabError::DataCorrupt(
             "unsupported export manifest or artifact count".into(),
         ));
@@ -303,7 +287,7 @@ pub fn read_export_package(directory: &Path) -> Result<ReadExportResult, LabErro
             "review identity does not match decoded ledger".into(),
         ));
     }
-    verify_review_projection(&manifest, &bundle, &review)?;
+    verify_review_projection(&bundle, &review)?;
     Ok(ReadExportResult {
         manifest,
         bundle,
@@ -311,43 +295,11 @@ pub fn read_export_package(directory: &Path) -> Result<ReadExportResult, LabErro
     })
 }
 
-fn verify_review_projection(
-    manifest: &ExportManifest,
-    bundle: &RunBundle,
-    review: &ReviewPayload,
-) -> Result<(), LabError> {
-    if matches!(
-        manifest.schema_version.as_str(),
-        EXPORT_SCHEMA_VERSION
-            | LEGACY_EXPORT_SCHEMA_V5
-            | LEGACY_EXPORT_SCHEMA_V4
-            | LEGACY_EXPORT_SCHEMA_V3
-    ) {
-        let mut expected = build_review(bundle)?;
-        if matches!(
-            manifest.schema_version.as_str(),
-            LEGACY_EXPORT_SCHEMA_V4 | LEGACY_EXPORT_SCHEMA_V3
-        ) {
-            // Reviews written before v5 never carried exit rule ids.
-            for episode in expected
-                .models
-                .iter_mut()
-                .flat_map(|model| model.episode_summaries.iter_mut())
-            {
-                episode.exit_details.strategy_exit_rule_id = None;
-            }
-        }
-        if ContentHash::of_value(review)? != ContentHash::of_value(&expected)? {
-            return Err(LabError::InputHashMismatch(
-                "export review differs from deterministic ledger projection".into(),
-            ));
-        }
-    } else if review.models.iter().any(|model| {
-        model.costs.embedded_price_cost_attribution_unit
-            != backcraft_contracts::PriceCostAttributionUnit::LegacySumKrwPerBaseUnit
-    }) {
+fn verify_review_projection(bundle: &RunBundle, review: &ReviewPayload) -> Result<(), LabError> {
+    let expected = build_review(bundle)?;
+    if ContentHash::of_value(review)? != ContentHash::of_value(&expected)? {
         return Err(LabError::InputHashMismatch(
-            "legacy export review has non-legacy price-cost units".into(),
+            "export review differs from deterministic ledger projection".into(),
         ));
     }
     Ok(())
@@ -561,20 +513,8 @@ fn exact_artifact<'a>(
             "manifest contains missing, duplicate, or unknown artifact paths".into(),
         ));
     }
-    let identity_path = match manifest.schema_version.as_str() {
-        EXPORT_SCHEMA_VERSION | LEGACY_EXPORT_SCHEMA_V5 => {
-            Some(catalog_path(&manifest.run_id, &manifest.scope, path))
-        }
-        LEGACY_EXPORT_SCHEMA_V4 => Some(legacy_v4_catalog_path(
-            &manifest.run_id,
-            &manifest.scope,
-            path,
-        )),
-        _ => None,
-    };
-    if let Some(identity_path) = identity_path
-        && artifact.id != ArtifactId::for_file(&manifest.run_id, &identity_path, &artifact.sha256)
-    {
+    let identity_path = catalog_path(&manifest.run_id, &manifest.scope, path);
+    if artifact.id != ArtifactId::for_file(&manifest.run_id, &identity_path, &artifact.sha256) {
         return Err(LabError::InputHashMismatch(
             "manifest artifact retrieval identity mismatch".into(),
         ));
@@ -673,21 +613,7 @@ fn verify_manifest_dependencies(
             }
             ReplayQualification::QualifiedAssetSubset => true,
         };
-    let schema_version = manifest.schema_version.as_str();
-    let policy_catalog_valid = if schema_version == LEGACY_EXPORT_SCHEMA_V1 {
-        manifest.policy_revisions.is_empty() && policy_revisions.is_empty()
-    } else if matches!(
-        schema_version,
-        LEGACY_EXPORT_SCHEMA_V2
-            | LEGACY_EXPORT_SCHEMA_V3
-            | LEGACY_EXPORT_SCHEMA_V4
-            | LEGACY_EXPORT_SCHEMA_V5
-            | EXPORT_SCHEMA_VERSION
-    ) {
-        manifest.policy_revisions == policy_revisions
-    } else {
-        false
-    };
+    let policy_catalog_valid = manifest.policy_revisions == policy_revisions;
     let presentation_units_valid = valid_presentation_units(manifest);
     if manifest.raw_objects_embedded
         || manifest.dataset_ids != dataset_ids
@@ -705,23 +631,11 @@ fn verify_manifest_dependencies(
 }
 
 fn valid_presentation_units(manifest: &ExportManifest) -> bool {
-    let schema_version = manifest.schema_version.as_str();
-    if schema_version == LEGACY_EXPORT_SCHEMA_V1 || schema_version == LEGACY_EXPORT_SCHEMA_V2 {
-        manifest.raw_fill_price_cost_unit.is_none() && manifest.review_price_cost_unit.is_none()
-    } else if matches!(
-        schema_version,
-        LEGACY_EXPORT_SCHEMA_V3
-            | LEGACY_EXPORT_SCHEMA_V4
-            | LEGACY_EXPORT_SCHEMA_V5
-            | EXPORT_SCHEMA_VERSION
-    ) {
-        manifest.raw_fill_price_cost_unit
+    manifest.schema_version == EXPORT_SCHEMA_VERSION
+        && manifest.raw_fill_price_cost_unit
             == Some(backcraft_contracts::PriceCostAttributionUnit::KrwPerBaseUnit)
-            && manifest.review_price_cost_unit
-                == Some(backcraft_contracts::PriceCostAttributionUnit::Krw)
-    } else {
-        false
-    }
+        && manifest.review_price_cost_unit
+            == Some(backcraft_contracts::PriceCostAttributionUnit::Krw)
 }
 
 fn verify_file_hash(path: &Path, artifact: &ArtifactRef, limit: u64) -> Result<(), LabError> {
@@ -818,15 +732,6 @@ fn catalog_path(
         "exports/{}/{file_name}",
         export_directory_name(run_id, scope)
     )
-}
-
-/// The catalog path a v4 package's artifact ids were derived from.
-pub(super) fn legacy_v4_catalog_path(
-    run_id: &backcraft_contracts::RunId,
-    scope: &ExportScope,
-    file_name: &str,
-) -> String {
-    format!("exports/{}-v4/{file_name}", directory_stem(run_id, scope))
 }
 
 fn create_file(path: &Path) -> Result<File, LabError> {

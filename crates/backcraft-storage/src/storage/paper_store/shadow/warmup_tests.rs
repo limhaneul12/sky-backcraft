@@ -108,6 +108,7 @@ fn session_start(
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets: vec![PaperMarketStart {
             market: MarketId::parse_upbit("KRW-BTC")?,
             initial_cash: QuoteAmount::new(Decimal::from(10_000))?,

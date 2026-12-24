@@ -582,6 +582,7 @@ impl Store {
                     latency_ms,
                     execution,
                     orderbook_execution,
+                    protection,
                     markets,
                 } => self.paper_start_session(
                     request_id,
@@ -592,6 +593,7 @@ impl Store {
                     *latency_ms,
                     execution,
                     orderbook_execution.as_ref(),
+                    protection.as_ref(),
                     markets,
                     now,
                 )?,

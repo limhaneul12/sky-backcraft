@@ -359,9 +359,11 @@ mod tests {
             .map(|model| model.model_id.clone())
             .collect();
         crate::reporting::ExportManifest {
-            raw_fill_price_cost_unit: None,
-            review_price_cost_unit: None,
-            schema_version: "spot-lab-export-v2".to_owned(),
+            raw_fill_price_cost_unit: Some(
+                backcraft_contracts::PriceCostAttributionUnit::KrwPerBaseUnit,
+            ),
+            review_price_cost_unit: Some(backcraft_contracts::PriceCostAttributionUnit::Krw),
+            schema_version: "backcraft-export-v6".to_owned(),
             run_id: bundle.manifest.run_id.clone(),
             scope,
             input_digest: bundle.plan.input_digest.clone(),

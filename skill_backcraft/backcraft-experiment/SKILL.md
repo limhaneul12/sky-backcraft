@@ -148,9 +148,12 @@ warm an H1 EMA50); a backtest referencing another market must include its datase
    [paper_session_query](../cli_skill_guide/paper_session_query.md) `start_options`.
 2. Start with [paper_session_write](../cli_skill_guide/paper_session_write.md) (exact `policy_ref`, `1..=20` markets,
    virtual accounts only, plus optional `orderbook_execution` for immediate live-bar orderbook VWAP fills
-   with automatic causal `NEXT_BAR_OPEN` fallback on historical catch-up bars). The session receives
-   completed bars over the Upbit WebSocket and, after a disconnect or restart, causally backfills the gap
-   via REST before returning to WebSocket.
+   with automatic causal `NEXT_BAR_OPEN` fallback on historical catch-up bars, and optional `protection` for
+   intrabar OCO hard stop-loss / take-profit / trailing stop / re-entry cooldown parity with backtests).
+   Protection exits settle on completed live bars (paused/recovering sessions advance trailing peaks without
+   trading, and `"upbit-krw-spot-realistic"` defaults synthetic slippage to `0` so set non-zero `slippage_bps`
+   for conservative stop-fill modeling). The session receives completed bars over the Upbit WebSocket and,
+   after a disconnect or restart, causally backfills the gap via REST before returning to WebSocket.
 3. `RECOVERY_REQUIRED` causes differ: `FEED_GAP` is unconfirmed or broken continuity that needs
    investigation; verified exchange no-trade/maintenance spans are stored as `ProviderAbsenceSpan`, and
    `PROVIDER_GAP` blocks only when that proof is missing or contradicted. A thin reference market

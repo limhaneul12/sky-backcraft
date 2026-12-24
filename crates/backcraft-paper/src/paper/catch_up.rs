@@ -156,6 +156,12 @@ impl PaperMarketCheckpoint {
                 let seen = u32::try_from(self.evaluator.completed_bars_seen()).unwrap_or(u32::MAX);
                 self.warmup_completed_bars = seen.min(self.warmup_required_bars);
             }
+            if self.plan.spec.protection.is_some()
+                && self.engine_state.account.qty() > rust_decimal::Decimal::ZERO
+            {
+                self.engine_state
+                    .advance_protection_peak_without_trading(bar.candle.high);
+            }
             if self.initial_mark.is_some() {
                 self.engine_state.push_mark(
                     MarkKind::ExecutionClose,

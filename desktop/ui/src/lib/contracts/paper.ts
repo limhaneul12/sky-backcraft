@@ -31,6 +31,14 @@ export interface PaperMarketSnapshot {
   };
 }
 
+export interface PositionProtectionPolicy {
+  hard_stop_loss_bps?: number | null;
+  take_profit_bps?: number | null;
+  trailing_stop_bps?: number | null;
+  reentry_cooldown_bars?: number | null;
+  intrabar_path?: 'CONSERVATIVE_ADVERSE_FIRST' | 'OPEN_TO_HIGH_TO_LOW_TO_CLOSE' | 'OPEN_TO_LOW_TO_HIGH_TO_CLOSE';
+}
+
 export interface PaperSessionView {
   session_id: string;
   origin_request_id: string;
@@ -39,6 +47,7 @@ export interface PaperSessionView {
   policy_ref: PolicyRevisionRef;
   decision_interval: CandleInterval;
   execution_resolution: CandleInterval;
+  protection?: PositionProtectionPolicy | null;
   mode: 'SIMULATED';
   created_at: UtcTimestamp;
   started_at: UtcTimestamp;

@@ -27,11 +27,22 @@ use std::future::IntoFuture;
 pub(super) fn run(args: &[String]) -> Result<(), LabError> {
     validate_args(
         args,
-        &["--bind", "--port", "--desktop-port", "--data-root"],
+        &[
+            "--bind",
+            "--port",
+            "--desktop-port",
+            "--data-root",
+            "--max-model-events",
+            "--max-run-events",
+        ],
         &["--trading-mcp", "--live-order-control"],
         &[],
     )?;
     let mut config = McpServeConfig::parse(args)?;
+    backcraft_cli::contracts::install_configured_event_limits(
+        config.max_model_events,
+        config.max_run_events,
+    )?;
     let private_exchange = config.private_exchange()?;
     let upbit = UpbitClient::new(backcraft_cli::identity::UPBIT_PUBLIC_USER_AGENT)?;
     let git_revision = backcraft_cli::identity::build_git_revision();
@@ -72,6 +83,8 @@ async fn run_mcp_serve(
         trading_mcp,
         live_order_control: _,
         live_policy: _,
+        max_model_events: _,
+        max_run_events: _,
     } = server;
     let exposure = server_auth.exposure();
     let cancellation = tokio_util::sync::CancellationToken::new();

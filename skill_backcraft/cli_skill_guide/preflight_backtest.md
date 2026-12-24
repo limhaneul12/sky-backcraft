@@ -67,8 +67,8 @@ Reply:
 | Field | Meaning |
 |---|---|
 | `request_size.model_count` | markets × policy selections |
-| `request_size.max_model_events` | largest single model (limit `model_events`) |
-| `request_size.run_events` | whole run (limit `run_events`) |
+| `request_size.max_model_events` | largest single model (limit `model_events`, configurable `100,000..=1,000,000` in Desktop Settings / `--max-model-events`) |
+| `request_size.run_events` | whole run (limit `run_events`, configurable `400,000..=1,000,000` in Desktop Settings / `--max-run-events`, `>= model_events`) |
 | `request_size.collection_rows` | `null` for a backtest spec |
 | `exceeded_limits[]` | `item`, `requested`, `allowed`, `excess`, `reduction_conditions` |
 

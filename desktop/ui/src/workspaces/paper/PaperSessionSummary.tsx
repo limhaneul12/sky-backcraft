@@ -114,6 +114,26 @@ export function PaperSessionSummary({ client, entry, stale, dataUpdatedAt, onRer
         </Field>
         <Field label="시작">{formatClock(session.started_at)}</Field>
         <Field label="마지막 판단">{session.last_evaluated_at ? formatClock(session.last_evaluated_at) : '기록 없음'}</Field>
+        {session.protection ? (
+          <Field label="보호 규칙">
+            {[
+              session.protection.hard_stop_loss_bps != null
+                ? `SL -${(session.protection.hard_stop_loss_bps / 100).toFixed(2)}%`
+                : null,
+              session.protection.take_profit_bps != null
+                ? `TP +${(session.protection.take_profit_bps / 100).toFixed(2)}%`
+                : null,
+              session.protection.trailing_stop_bps != null
+                ? `TS -${(session.protection.trailing_stop_bps / 100).toFixed(2)}%`
+                : null,
+              session.protection.reentry_cooldown_bars != null
+                ? `쿨다운 ${session.protection.reentry_cooldown_bars}봉`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(' · ') || '활성'}
+          </Field>
+        ) : null}
         <Field label="갱신">
           {dataUpdatedAt > 0 ? <RelativeTime atMs={dataUpdatedAt} warnAfterMs={60_000} /> : '—'}
           {stale ? ' · 새로 읽지 못했습니다' : ''}

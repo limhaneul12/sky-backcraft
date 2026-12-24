@@ -65,6 +65,7 @@ impl Store {
             latency_ms: u64::try_from(latency_ms)
                 .map_err(|_| LabError::DataCorrupt("negative paper latency".into()))?,
             execution: serde_json::from_str(&execution_json).map_err(json_error)?,
+            protection: session.protection,
             markets: session
                 .markets
                 .into_iter()

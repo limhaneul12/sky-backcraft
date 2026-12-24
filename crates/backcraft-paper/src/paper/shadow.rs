@@ -159,7 +159,8 @@ pub fn prepare(context: PaperShadowContext) -> Result<PaperShadowReadPlan, LabEr
         market_start.costs.clone(),
         market_start.market_rules.clone(),
         context.session.started_at,
-    )?;
+    )?
+    .with_protection(context.configuration.protection.clone())?;
     let decision_warmup_bars = candidate_checkpoint.evaluator.decision_warmup_bars().max(1);
     let source_requirements = candidate_checkpoint.evaluator.source_requirements();
     if decision_warmup_bars > crate::paper::MAX_PAPER_SESSION_VERIFICATION_OBSERVATIONS
@@ -541,6 +542,7 @@ fn validate_input(input: &PaperShadowInput) -> Result<(), LabError> {
     if context.configuration.policy_ref != context.request.expected_baseline_policy_ref
         || context.configuration.decision_interval != context.session.decision_interval
         || context.configuration.execution_resolution != context.session.execution_resolution
+        || context.configuration.protection != context.session.protection
     {
         return Err(LabError::DataCorrupt(
             "paper shadow configuration does not match the persisted session".into(),
@@ -588,6 +590,9 @@ fn decision_map<'a>(
 ) -> Result<BTreeMap<UtcTimestamp, &'a SignalRecord>, LabError> {
     let mut decisions = BTreeMap::new();
     for signal in signals {
+        if signal.is_protection_exit() {
+            continue;
+        }
         if decisions.insert(signal.signal_time, signal).is_some() {
             return Err(LabError::DataCorrupt(
                 "multiple PAPER decisions share one decision cutoff".into(),

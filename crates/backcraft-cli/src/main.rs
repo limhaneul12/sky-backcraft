@@ -229,6 +229,9 @@ fn print_help() {
         "  mcp-serve [--bind 127.0.0.1] [--port 8130] [--desktop-port <port>] [--data-root data]"
     );
     println!(
+        "            [--max-model-events 100000..=1000000] [--max-run-events 400000..=1000000]"
+    );
+    println!(
         "            [--trading-mcp] [--live-order-control] # loopback role tokens (.mcp-endpoint.json) and default-OFF live effect gate"
     );
     println!(

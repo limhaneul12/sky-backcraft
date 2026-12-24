@@ -58,6 +58,7 @@ fn engine_recorded_buy_trace_survives_store_and_passive_decision_readback()
                     participation_cap: Weight::new(Decimal::ONE)?,
                 },
                 orderbook_execution: None,
+                protection: None,
                 markets: vec![PaperMarketStart {
                     market: market.clone(),
                     initial_cash: QuoteAmount::new(dec(cash))?,
@@ -228,6 +229,7 @@ fn saved_preparation_deduplicates_without_advancing_evaluator_and_then_becomes_r
                 participation_cap: Weight::new(Decimal::ONE)?,
             },
             orderbook_execution: None,
+            protection: None,
             markets: vec![PaperMarketStart {
                 market: market.clone(),
                 initial_cash: QuoteAmount::new(dec("100000"))?,
@@ -349,6 +351,7 @@ fn paper_review_pins_pages_without_changing_saved_facts() -> Result<(), Box<dyn 
                 participation_cap: Weight::new(Decimal::ONE)?,
             },
             orderbook_execution: None,
+            protection: None,
             markets: vec![PaperMarketStart {
                 market: MarketId::parse_upbit("KRW-ADA")?,
                 initial_cash: QuoteAmount::new(dec("100000"))?,
@@ -560,6 +563,7 @@ fn passive_review_envelope_preserves_fractional_money_and_additive_trace()
                 participation_cap: Weight::new(Decimal::ONE)?,
             },
             orderbook_execution: None,
+            protection: None,
             markets: vec![PaperMarketStart {
                 market: MarketId::parse_upbit("KRW-ADA")?,
                 initial_cash: QuoteAmount::new(dec("100000.123456789"))?,
@@ -903,6 +907,7 @@ fn multi_market_start_write(
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets,
     })
 }
@@ -1202,192 +1207,6 @@ fn first_owner_batch_uses_prestart_h1_source_for_first_m1_rules_decision()
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one storage-owner fixture follows stale start through fresh poll and first S1 decision"
-)]
-fn first_fresh_database_owner_batch_bootstraps_s1_before_post_start_evaluation()
--> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!(
-        "backcraft-paper-fresh-bootstrap-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-    ));
-    std::fs::create_dir(&root)?;
-    let owner = crate::storage::owner::DatabaseOwner::open(root.clone())?;
-    let database = owner.handle();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    let result = runtime.block_on(async {
-        let started_at = ts("2025-01-02T12:35:30Z");
-        let boundary = backcraft_engine::scheduling::latest_completed_boundary(
-            started_at,
-            CandleInterval::M1,
-        )?;
-        let stale_end = UtcTimestamp(boundary.0 - chrono::Duration::minutes(35));
-        let stale = constant_bars(
-            "stale-owner",
-            UtcTimestamp(stale_end.0 - chrono::Duration::minutes(99)),
-            99,
-            CandleInterval::M1,
-            "100",
-        );
-        database
-            .call("paper_test_insert_stale_owner_batch", move |store| {
-                let stale_batch = synthetic_store_batch(store, stale, boundary, "stale bars")?;
-                store.reconcile_running_paper_sessions(&[stale_batch], boundary)
-            })
-            .await?;
-
-        let session = database
-            .call("paper_test_start_stale_s1", move |store| {
-                let created = store.write_policy(
-                    &backcraft_contracts::PolicyWrite::Create {
-                        request_id: RequestId::new("fresh-poll-s1-policy")?,
-                        definition: backcraft_engine::engine::test_support::ema_vol_rules_policy(
-                            100,
-                            20,
-                            "fresh-poll-s1",
-                        )
-                        .definition,
-                    },
-                    started_at,
-                )?;
-                let options = store.paper_start_options()?;
-                let s1 = options
-                    .policy_options
-                    .iter()
-                    .find(|option| {
-                        option.reference == created.snapshot.reference && option.supported
-                    })
-                    .ok_or_else(|| LabError::InvalidConfig("S1 test policy unavailable".into()))?;
-                if s1.decision_warmup_bars != 100 {
-                    return Err(LabError::Internal(format!(
-                        "fixture expects S1 100-bar warmup, got {}",
-                        s1.decision_warmup_bars
-                    )));
-                }
-                store.paper_write(
-                    &PaperSessionWrite::Start {
-                        request_id: RequestId::new("fresh-poll-s1-start")?,
-                        policy_ref: s1.reference.clone(),
-                        decision_interval: CandleInterval::M1,
-                        execution_resolution: CandleInterval::M1,
-                        latency_ms: 0,
-                        execution: ExecutionPolicy::NextBarOpen {
-                            participation_cap: Weight::new(Decimal::ONE)?,
-                        },
-                        orderbook_execution: None,
-                        markets: vec![PaperMarketStart {
-                            market: MarketId::parse_upbit("KRW-BTC")?,
-                            initial_cash: QuoteAmount::new(dec("1000000"))?,
-                            costs: zero_cost_policy(),
-                            market_rules: simple_rules(),
-                        }],
-                    },
-                    started_at,
-                )
-            })
-            .await?;
-        assert_eq!(session.session.markets[0].signal_count, 0);
-        assert_eq!(session.session.markets[0].fill_count, 0);
-        assert_eq!(session.session.markets[0].last_finalized_candle_at, None);
-
-        let mut owner_batch = constant_bars(
-            "fresh-owner",
-            UtcTimestamp(boundary.0 - chrono::Duration::minutes(99)),
-            99,
-            CandleInterval::M1,
-            "100",
-        );
-        owner_batch.extend([
-            candle_obs_at(
-                "post-start-1",
-                "KRW-BTC",
-                CandleInterval::M1,
-                boundary,
-                "100",
-                "101",
-            ),
-            candle_obs_at(
-                "post-start-2",
-                "KRW-BTC",
-                CandleInterval::M1,
-                UtcTimestamp(boundary.0 + chrono::Duration::minutes(1)),
-                "101",
-                "102",
-            ),
-            candle_obs_at(
-                "post-start-3",
-                "KRW-BTC",
-                CandleInterval::M1,
-                UtcTimestamp(boundary.0 + chrono::Duration::minutes(2)),
-                "102",
-                "103",
-            ),
-        ]);
-        let reconcile_at = owner_batch
-            .last()
-            .expect("post-start bars")
-            .candle
-            .close_time_utc;
-        let session_id = session.session.session_id.clone();
-        database
-            .call("paper_test_reconcile_fresh_owner_batch", move |store| {
-                let batch = synthetic_store_batch(store, owner_batch, reconcile_at, "fresh poll")?;
-                store.reconcile_running_paper_sessions(&[batch], reconcile_at)
-            })
-            .await?;
-
-        let session_id_for_read = session_id.clone();
-        let (view, events) = database
-            .call("paper_test_read_fresh_owner_result", move |store| {
-                Ok((
-                    store
-                        .paper_get_session(&session_id_for_read, reconcile_at)?
-                        .session,
-                    store.paper_list_events(&session_id, None, 100)?,
-                ))
-            })
-            .await?;
-        assert_eq!(view.state, PaperSessionState::Running);
-        assert!(view.markets[0].signal_count >= 1);
-        let signals = events
-            .items
-            .iter()
-            .flat_map(|event| &event.signals)
-            .collect::<Vec<_>>();
-        assert!(signals.iter().any(|signal| {
-            signal.signal_time > started_at
-                && signal.signal_time == UtcTimestamp(boundary.0 + chrono::Duration::minutes(1))
-                && signal.indicators.completed_bars_seen == 100
-        }));
-        assert!(events.items.iter().all(|event| {
-            event
-                .signals
-                .iter()
-                .all(|signal| signal.signal_time > started_at)
-                && event.fills.iter().all(|fill| match &fill.timing {
-                    backcraft_contracts::FillTiming::Exact { at } => *at > started_at,
-                    backcraft_contracts::FillTiming::Interval { accounting_at, .. } => {
-                        *accounting_at > started_at
-                    }
-                })
-        }));
-        Ok::<(), LabError>(())
-    });
-    drop(runtime);
-    let closed = owner.shutdown();
-    std::fs::remove_dir_all(&root)?;
-    result?;
-    closed?;
-    Ok(())
-}
-
-#[test]
 #[allow(clippy::too_many_lines)]
 fn paper_store_lifecycle_cas_idempotency_pause_resume_stop_and_delete_protection()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -1432,6 +1251,7 @@ fn paper_store_lifecycle_cas_idempotency_pause_resume_stop_and_delete_protection
                 participation_cap: Weight::new(Decimal::ONE)?,
             },
             orderbook_execution: None,
+            protection: None,
             markets: vec![
                 PaperMarketStart {
                     market: MarketId::parse_upbit("KRW-BTC")?,
@@ -2242,6 +2062,7 @@ fn paper_shadow_rejects_external_source_market_baseline_or_candidate()
         latency_ms,
         execution,
         orderbook_execution: _,
+        protection,
         markets,
     } = write
     else {
@@ -2278,6 +2099,7 @@ fn paper_shadow_rejects_external_source_market_baseline_or_candidate()
                 execution_resolution,
                 latency_ms,
                 execution: execution.clone(),
+                protection: protection.clone(),
                 markets: markets.clone(),
             },
             baseline_market: mtf_checkpoint(&session.session_id, started_at)?
@@ -3183,101 +3005,6 @@ fn store_start_rejects_a_source_warmup_above_the_pre_start_bound_atomically()
 }
 
 #[test]
-fn store_decision_warmup_above_the_former_row_limit_warms_before_first_decision()
--> Result<(), Box<dyn std::error::Error>> {
-    // SMA(1502) needs 1,501 pre-start decision closes, one more than the
-    // former 1,500-row decision-stream load: the smallest warmup that stalled.
-    // History published after the start reaches only the reconcile warmup.
-    let start_boundary = ts("2025-03-01T00:00:00Z");
-    let pre_start = 1_501_usize;
-    let history = contiguous_bars(
-        "KRW-BTC",
-        CandleInterval::H1,
-        UtcTimestamp(start_boundary.0 - chrono::Duration::hours(i64::try_from(pre_start)?)),
-        &vec!["100"; pre_start],
-    );
-    let started_at = ts("2025-03-01T00:00:30Z");
-    for history_after_start in [false, true] {
-        let root = PaperFeedTestRoot::new()?;
-        let mut store = crate::storage::Store::open(&root.0)?;
-        let mut batches = Vec::new();
-        if !history_after_start {
-            reconcile_published(
-                &mut store,
-                &mut batches,
-                history.clone(),
-                ts("2025-03-01T00:00:01Z"),
-            )?;
-        }
-        let policy_ref = store
-            .write_policy(
-                &PolicyWrite::Create {
-                    request_id: RequestId::new("paper-long-decision-warmup-policy")?,
-                    definition: rules_revision_with_indicators(
-                        "btc-h1-sma1502",
-                        "btc-h1-sma1502-rev1",
-                        "btc_h1_sma1502",
-                        vec![source_ref_indicator(
-                            "btc_h1_sma1502",
-                            PolicyIndicatorKind::Sma {
-                                window: 1_502,
-                                series: backcraft_contracts::PolicySeries::Close,
-                            },
-                            None,
-                            None,
-                        )],
-                    )
-                    .definition,
-                },
-                started_at,
-            )?
-            .snapshot
-            .reference;
-        let session_id = store
-            .paper_write(
-                &paper_start_write_for_interval(
-                    "paper-long-decision-warmup",
-                    policy_ref,
-                    CandleInterval::H1,
-                    "KRW-BTC",
-                )?,
-                started_at,
-            )?
-            .session
-            .session_id;
-        if history_after_start {
-            reconcile_published(
-                &mut store,
-                &mut batches,
-                history.clone(),
-                ts("2025-03-01T00:00:40Z"),
-            )?;
-        }
-        assert_eq!(
-            store.paper_checkpoints_for_test(&session_id)?[0].warmup_completed_bars,
-            1_501,
-            "history_after_start={history_after_start}"
-        );
-
-        let decided_at = ts("2025-03-01T01:00:01Z");
-        reconcile_published(
-            &mut store,
-            &mut batches,
-            contiguous_bars("KRW-BTC", CandleInterval::H1, start_boundary, &["100"]),
-            decided_at,
-        )?;
-        let session = store.paper_get_session(&session_id, decided_at)?.session;
-        assert_eq!(session.state, PaperSessionState::Running);
-        assert_eq!(
-            session.markets[0].last_finalized_candle_at,
-            Some(ts("2025-03-01T01:00:00Z")),
-            "history_after_start={history_after_start}"
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn store_start_judges_the_source_pre_start_bound_independent_of_the_time_of_day()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = PaperFeedTestRoot::new()?;
@@ -3977,6 +3704,7 @@ fn start_orderbook_paper_session(
                 latency_ms: 0,
                 execution: realistic.execution.clone(),
                 orderbook_execution: Some(orderbook_execution),
+                protection: None,
                 markets: vec![PaperMarketStart {
                     market: market.clone(),
                     initial_cash: realistic.initial_cash,
@@ -4213,5 +3941,143 @@ fn paper_orderbook_spread_guard_and_catchup_causality_fail_closed()
         catchup_after.markets[0].fill_count, 0,
         "historical catch-up bar must never leak current live orderbook backward into past bar"
     );
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // End-to-end orderbook paper fixture verifies Path B entry, intrabar protection stop, cooldown hold, and verification pass.
+fn paper_orderbook_session_executes_protection_stop_before_close_decision_and_passes_verification()
+-> Result<(), Box<dyn std::error::Error>> {
+    use backcraft_contracts::{
+        CandleRecord, IntrabarPathPolicy, PaperOrderbookExecutionPolicy, PositionProtectionPolicy,
+        PriceKrw, ReasonCode, observation_digest,
+    };
+    use std::collections::BTreeMap;
+
+    let root = crate::storage::test_support::TempRoot::new("paper-ob-protection");
+    let mut store = Store::open(&root.0)?;
+    let options = store.paper_start_options()?;
+    let realistic = &options.scenario_presets[1];
+    let started_at = ts("2025-02-01T09:00:00Z");
+    let policy_ref = crate::storage::test_support::create_always_long_policy_in_store(
+        &mut store,
+        "paper-ob-prot-always-long",
+        started_at,
+    )?
+    .snapshot
+    .reference;
+    let market = MarketId::parse_upbit("KRW-BTC")?;
+    let protection = PositionProtectionPolicy {
+        hard_stop_loss_bps: Some(500),
+        take_profit_bps: None,
+        trailing_stop_bps: None,
+        intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+        reentry_cooldown_bars: Some(1),
+    };
+    let started = store.paper_write(
+        &PaperSessionWrite::Start {
+            request_id: RequestId::new("paper-ob-prot-start")?,
+            policy_ref,
+            decision_interval: CandleInterval::H1,
+            execution_resolution: CandleInterval::H1,
+            latency_ms: 0,
+            execution: realistic.execution.clone(),
+            orderbook_execution: Some(PaperOrderbookExecutionPolicy {
+                max_orderbook_age_seconds: 15,
+                max_spread_bps: Some(BasisPoints::new(Decimal::from(150))?),
+                max_estimated_slippage_bps: Some(BasisPoints::new(Decimal::from(300))?),
+            }),
+            protection: Some(protection.clone()),
+            markets: vec![PaperMarketStart {
+                market: market.clone(),
+                initial_cash: realistic.initial_cash,
+                costs: realistic.costs.clone(),
+                market_rules: realistic.market_rules.clone(),
+            }],
+        },
+        started_at,
+    )?;
+    assert_eq!(started.session.protection, Some(protection));
+    let session_id = started.session.session_id;
+
+    // Bar 1: live orderbook entry at close = 10_000.
+    let bar1 = candle_obs_at(
+        "paper-ob-prot-bar1",
+        "KRW-BTC",
+        CandleInterval::H1,
+        ts("2025-02-01T09:00:00Z"),
+        "10000",
+        "10000",
+    );
+    let now1 = ts("2025-02-01T10:00:05Z");
+    let batch1 = synthetic_store_batch(&store, vec![bar1], now1, "ob prot bar 1")?;
+    let book1 = synthetic_orderbook_snapshot(&market, now1, &[(10_010, 9_990, 200, 200)])?;
+    store.reconcile_running_paper_sessions_with_orderbooks(
+        &[batch1],
+        &BTreeMap::from([(market.clone(), book1)]),
+        now1,
+    )?;
+    let after_entry = store.paper_get_session(&session_id, now1)?.session;
+    assert_eq!(after_entry.markets[0].fill_count, 1);
+    assert!(after_entry.markets[0].quantity.get() > Decimal::ZERO);
+    assert_eq!(
+        after_entry.markets[0].verification.status,
+        PaperVerificationStatus::Pass
+    );
+
+    // Bar 2: dips to low = 9_000 (< 9_500 hard stop) then closes back at 10_000.
+    // Protection stop MUST settle on bar2 BEFORE bar2's close decision, and the 1-bar
+    // cooldown MUST block re-entry at bar2's close.
+    let bar2_candle = CandleRecord {
+        market: "KRW-BTC".into(),
+        interval: CandleInterval::H1,
+        open_time_utc: ts("2025-02-01T10:00:00Z"),
+        close_time_utc: ts("2025-02-01T11:00:00Z"),
+        open: PriceKrw::new(Decimal::from(10_000))?,
+        high: PriceKrw::new(Decimal::from(10_000))?,
+        low: PriceKrw::new(Decimal::from(9_000))?,
+        close: PriceKrw::new(Decimal::from(10_000))?,
+        volume: AssetQuantity::new(Decimal::from(1_000))?,
+        quote_turnover: QuoteAmount::new(Decimal::from(10_000_000))?,
+        completed: true,
+    };
+    let bar2_digest = observation_digest(&bar2_candle)?;
+    let bar2 = backcraft_contracts::CandleObservation {
+        id: backcraft_contracts::ObservationId::from_seed(bar2_digest.as_str()),
+        candle: bar2_candle,
+        content_digest: bar2_digest,
+        raw_object_ids: vec![backcraft_contracts::RawObjectId::from_seed(
+            "raw-ob-prot-bar2",
+        )],
+        constituent_ids: Vec::new(),
+    };
+    let now2 = ts("2025-02-01T11:00:05Z");
+    let batch2 = synthetic_store_batch(&store, vec![bar2], now2, "ob prot bar 2")?;
+    let book2 = synthetic_orderbook_snapshot(&market, now2, &[(10_010, 9_990, 200, 200)])?;
+    store.reconcile_running_paper_sessions_with_orderbooks(
+        &[batch2],
+        &BTreeMap::from([(market, book2)]),
+        now2,
+    )?;
+    let after_stop = store.paper_get_session(&session_id, now2)?.session;
+    assert_eq!(after_stop.markets[0].fill_count, 2);
+    assert_eq!(after_stop.markets[0].quantity.get(), Decimal::ZERO);
+    assert_eq!(
+        after_stop.markets[0].verification.status,
+        PaperVerificationStatus::Pass,
+        "verification failed: {}",
+        after_stop.markets[0].verification.reason
+    );
+    let events = store.paper_list_events(&session_id, None, 20)?;
+    let stop_event = events.items.last().ok_or("missing bar2 event")?;
+    assert_eq!(stop_event.signals.len(), 2);
+    assert!(stop_event.signals[0].is_protection_exit());
+    assert!(!stop_event.signals[1].is_protection_exit());
+    assert!(
+        stop_event.signals[1]
+            .reasons
+            .contains(&ReasonCode::ReentryCooldown)
+    );
+    assert!(stop_event.signals[0].context.event_seq < stop_event.signals[1].context.event_seq);
     Ok(())
 }

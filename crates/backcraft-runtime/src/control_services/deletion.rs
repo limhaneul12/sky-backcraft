@@ -127,23 +127,6 @@ impl DeletionService {
             })
             .await
     }
-
-    /// Execute a previewed batch for the offline CLI, where no job runner is
-    /// admitting work.
-    ///
-    /// # Errors
-    /// The delete store's batch bounds and each resource's preview,
-    /// protection and journal checks.
-    pub async fn hard_delete_batch_offline(
-        &self,
-        requests: Vec<HardDeleteRequest>,
-    ) -> Result<Vec<DeleteOutcome>, LabError> {
-        self.database
-            .call("hard_delete_batch_cli", move |store| {
-                hard_delete_batch(requests)(store)
-            })
-            .await
-    }
 }
 
 /// The owner-thread work of a previewed batch, for callers that run it inside

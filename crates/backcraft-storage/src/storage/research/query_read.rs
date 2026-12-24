@@ -3,9 +3,10 @@
 use super::super::{Store, enum_text, json_error, sql_error};
 use super::ledger_seal::{RunLedgerState, read_run_ledger_state, visit_run_ledger_source_borrowed};
 use backcraft_contracts::{
-    AccountMark, ContentHash, FillRecord, JobStatus, LabError, LedgerSection, MAX_MODEL_EVENTS,
-    MAX_MODELS, MarkKind, MarketId, ModelId, ModelStatus, PlanId, PolicyId, PolicyRevisionId,
-    PolicyRevisionRef, QuoteAmount, RunId, Side, SignedAmount, StrategyKind, ValidationReport,
+    AccountMark, ContentHash, FillRecord, HARD_MAX_MODEL_EVENTS, JobStatus, LabError,
+    LedgerSection, MAX_MODELS, MarkKind, MarketId, ModelId, ModelStatus, PlanId, PolicyId,
+    PolicyRevisionId, PolicyRevisionRef, QuoteAmount, RunId, Side, SignedAmount, StrategyKind,
+    ValidationReport,
 };
 use rusqlite::{OptionalExtension, params};
 use schemars::JsonSchema;
@@ -903,7 +904,7 @@ fn fold_model_costs(fills: &[FillRecord]) -> Result<ModelCosts, LabError> {
             .fill_count
             .checked_add(1)
             .ok_or_else(|| LabError::ResourceLimit("fill count overflow".into()))?;
-        if costs.fill_count > MAX_MODEL_EVENTS {
+        if costs.fill_count > HARD_MAX_MODEL_EVENTS {
             return Err(LabError::DataCorrupt(
                 "model fill count exceeds event bound".into(),
             ));

@@ -40,6 +40,10 @@ impl JobService {
     /// # Errors
     /// Rejects invalid identities, unavailable capacity and oversized responses.
     pub async fn paper_review_query(&self, query: PaperReviewQuery) -> Result<Value, LabError> {
+        Box::pin(self.paper_review_query_inner(query)).await
+    }
+
+    async fn paper_review_query_inner(&self, query: PaperReviewQuery) -> Result<Value, LabError> {
         query.validate()?;
         let value = match query {
             PaperReviewQuery::Decision { selection } => {

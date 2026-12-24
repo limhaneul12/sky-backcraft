@@ -2,10 +2,10 @@
 
 use super::{
     AssetQuantity, AttemptId, BasisPoints, ContentHash, CostPolicy, ExecutionPolicy,
-    ExperimentSpec, FailureRecord, FrozenPolicyRevision, JobId, LabError, MAX_RUN_EVENTS, MarketId,
-    MetricValue, ModelId, ModelStatus, PlanId, PolicyRevisionRef, QuoteAmount, RequestId,
-    RuleProvenance, RuleSnapshotId, RunId, SignedAmount, SuiteCaseId, SuiteId, TickBand, UtcRange,
-    UtcTimestamp, Weight,
+    ExperimentSpec, FailureRecord, FrozenPolicyRevision, JobId, LabError, MarketId, MetricValue,
+    ModelId, ModelStatus, PlanId, PolicyRevisionRef, QuoteAmount, RequestId, RuleProvenance,
+    RuleSnapshotId, RunId, SignedAmount, SuiteCaseId, SuiteId, TickBand, UtcRange, UtcTimestamp,
+    Weight,
 };
 use chrono::Duration;
 use schemars::JsonSchema;
@@ -672,7 +672,7 @@ pub fn plan_suite_shape(
             .and_then(|value| value.checked_add(execution_bars))
             .ok_or_else(|| LabError::ResourceLimit("model event estimate overflow".into()))
     };
-    let event_limit = u64::try_from(MAX_RUN_EVENTS).unwrap_or(u64::MAX);
+    let event_limit = crate::active_limits().run_events;
     let event_result = match request.design {
         crate::ResearchDesign::Batch => {
             let models = checked_u64_product(&[candidates, markets, scenario_count.value]);
@@ -893,8 +893,9 @@ fn reduction_suggestions(
                 );
             }
             SuitePlanLimitKind::RunEvents => {
+                let allowed_run_events = crate::active_limits().run_events;
                 suggestions.push(format!(
-                    "shorten the evaluation range or coarsen decision/execution intervals; allowed aggregate events = {MAX_RUN_EVENTS}"
+                    "shorten the evaluation range or coarsen decision/execution intervals; allowed aggregate events = {allowed_run_events}"
                 ));
                 suggestions.push("reduce markets, candidates or cost scenarios".into());
             }

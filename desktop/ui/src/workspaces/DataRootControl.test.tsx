@@ -31,6 +31,8 @@ function renderSettings(runtime: Partial<RuntimeStatusDto> = {}, desktop = true)
     publicPort: 8130,
     tradingMcpEnabled: false,
     balancePrivacyMasked: true,
+    maxModelEvents: 100_000,
+    maxRunEvents: 400_000,
     runtime: {
       state: 'stopped',
       dataRoot: defaultRoot,
@@ -77,6 +79,7 @@ describe('데이터 루트 선택', () => {
     const next: DesktopBootstrapDto = {
       desktopBaseUrl: '', desktopToken: '', publicPort: 8130,
       tradingMcpEnabled: false, balancePrivacyMasked: true,
+      maxModelEvents: 100_000, maxRunEvents: 400_000,
       runtime: {
         state: 'stopped', dataRootBase: customBase, dataRoot: customBase + '/research',
       },

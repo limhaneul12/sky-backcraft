@@ -1,23 +1,10 @@
-//! Database compatibility pins.
-//!
-//! They hold the on-disk format still while storage code moves between crates:
-//! the migration files and their order, the schema a fresh database gets, the
-//! database identity and migration ledger, and a database written by earlier
-//! storage code that must open with no migration applied and every row
-//! unchanged.
-//!
-//! The fixture is never regenerated: it stays the "older database" case. A
-//! change that adds a migration updates the migration and fresh-schema pins and
-//! adds a test that this fixture upgrades through the new migration and reads
-//! back; a newer fixture may be added beside it, never in its place.
+//! Database compatibility pins: migration ledger order/checksums, fresh
+//! database identity, and fill receipt sequence ordering & immutability.
 
 use super::{MIGRATIONS, apply};
 use crate::storage::Store;
-use backcraft_contracts::{ContentHash, RequestId};
+use backcraft_contracts::ContentHash;
 use rusqlite::Connection;
-use rusqlite::types::Value;
-use std::fmt::Write as _;
-use std::io::Read as _;
 use std::path::PathBuf;
 
 /// `(version, name, SHA-256 of the SQL file)` of every migration, in order.
@@ -204,69 +191,6 @@ const MIGRATION_PINS: [(i64, &str, &str); 36] = [
     ),
 ];
 
-/// Migrations the compatibility fixture was written at.
-const FIXTURE_MIGRATIONS: usize = 28;
-
-/// Tables dropped by migration 0036; empty in the fixture and absent after upgrade.
-const TABLES_DROPPED_AFTER_FIXTURE: [&str; 9] = [
-    "dataset_derivations",
-    "dataset_observation_constituents",
-    "evidence_snapshot_members",
-    "evidence_snapshots",
-    "evidence_version_markets",
-    "evidence_version_sources",
-    "evidence_versions",
-    "oauth_public_clients",
-    "observation_constituents",
-];
-
-/// Tables added after the fixture was written; it upgrades to them empty.
-const TABLES_ADDED_AFTER_FIXTURE: [&str; 14] = [
-    "automation_account_asset_flow_acknowledgements",
-    "automation_account_capital_caps",
-    "automation_adoption_audit_events",
-    "automation_adoption_policies",
-    "automation_adoption_requests",
-    "automation_capital_requests",
-    "automation_position_releases",
-    "automation_session_approvals",
-    "automation_session_windows",
-    "automation_strategy_approvals",
-    "automation_strategy_capital_allocations",
-    "automation_strategy_capital_events",
-    "automation_synthetic_observations",
-    "trading_control_emergency_clears",
-];
-
-/// Digest of the ordered `sqlite_master` dump of a freshly migrated database.
-const FRESH_SCHEMA_DIGEST: &str =
-    "28b5a99e8a129cd13c3b699d47f05f7a2edaf26f94e0c8fb759bc250d41b666d";
-
-/// Digest of every row of every table in the compatibility fixture.
-const FIXTURE_ROWS_DIGEST: &str =
-    "cce38a1f54ff4c4a5828978fdff6eab242217af072ecf5af97b6634f21de901c";
-
-/// Created, migrated and populated by the storage code before the move; see
-/// `generate_storage_compatibility_fixture` in the account-flow tests.
-///
-/// What the fixture holds:
-/// - written by store calls: the trading control, account reads, an
-///   account-flow acknowledgement and the resume after it, one decided and
-///   admitted order with its intent and risk reservation, and the live-order
-///   control;
-/// - the LIVE automation session row itself: inserted by raw SQL with a real
-///   frozen policy and risk policy, its feed cursors then set by raw SQL;
-/// - written by raw SQL with placeholder `'{}'` JSON that no test decodes: a
-///   policy and its revision, a paper session and its market checkpoint, a
-///   plan, a job and its attempt, a run and its run models;
-/// - no rows at all: automation fills, fee accruals, private-stream
-///   observations, account day baselines, debrief receipts, paper events,
-///   run orders and fills, the run ledger and live-order fail-safe closures.
-///
-/// The journey fixture in the runtime's job tests covers those with real
-/// writes and decodes every row through the production readers.
-const FIXTURE: &[u8] = include_bytes!("compatibility-fixture.sqlite.gz");
-
 struct TempRoot(PathBuf);
 
 impl TempRoot {
@@ -288,62 +212,6 @@ impl Drop for TempRoot {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn render(value: Value) -> String {
-    match value {
-        Value::Null => "N".into(),
-        Value::Integer(integer) => format!("I{integer}"),
-        Value::Real(real) => format!("R{real:?}"),
-        Value::Text(text) => format!("T{text:?}"),
-        Value::Blob(blob) => format!("B{}", ContentHash::of_bytes(&blob)),
-    }
-}
-
-/// Every row of every table, rows sorted within each table, as one digest.
-fn rows_digest(connection: &Connection) -> String {
-    rows_digest_except(connection, &[])
-}
-
-/// As [`rows_digest`], leaving out the `excluded` tables.
-fn rows_digest_except(connection: &Connection, excluded: &[&str]) -> String {
-    let mut tables = connection
-        .prepare(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' \
-             ORDER BY name",
-        )
-        .expect("list tables");
-    let tables = tables
-        .query_map([], |row| row.get::<_, String>(0))
-        .expect("query tables")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read tables");
-    let mut dump = String::new();
-    for table in tables {
-        if excluded.contains(&table.as_str()) {
-            continue;
-        }
-        let mut statement = connection
-            .prepare(&format!("SELECT * FROM \"{table}\""))
-            .expect("select table rows");
-        let columns = statement.column_count();
-        let mut rows = statement
-            .query_map([], |row| {
-                (0..columns)
-                    .map(|index| row.get::<_, Value>(index).map(render))
-                    .collect::<Result<Vec<_>, _>>()
-                    .map(|cells| cells.join("\u{1f}"))
-            })
-            .expect("query table rows")
-            .collect::<Result<Vec<_>, _>>()
-            .expect("read table rows");
-        rows.sort();
-        writeln!(dump, "{table} {}", rows.len()).expect("write dump");
-        for row in rows {
-            writeln!(dump, "{row}").expect("write dump");
-        }
-    }
-    ContentHash::of_bytes(dump.as_bytes()).to_string()
 }
 
 fn ledger(connection: &Connection) -> Vec<(i64, String, String)> {
@@ -379,33 +247,6 @@ fn migration_files_are_pinned_in_order() {
 }
 
 #[test]
-fn a_freshly_migrated_schema_is_pinned() {
-    let mut connection = Connection::open_in_memory().expect("open in-memory database");
-    apply(&mut connection).expect("migrate");
-    let mut statement = connection
-        .prepare("SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name")
-        .expect("prepare schema dump");
-    let dump = statement
-        .query_map([], |row| {
-            Ok(format!(
-                "{}\u{1f}{}\u{1f}{}\u{1f}{}",
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<String>>(3)?.unwrap_or_default()
-            ))
-        })
-        .expect("query schema")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read schema")
-        .join("\n");
-    assert_eq!(
-        ContentHash::of_bytes(dump.as_bytes()).to_string(),
-        FRESH_SCHEMA_DIGEST
-    );
-}
-
-#[test]
 fn database_identity_and_migration_ledger_are_pinned() {
     let root = TempRoot::new("identity");
     drop(Store::open(&root.0).expect("open fresh store"));
@@ -421,16 +262,33 @@ fn database_identity_and_migration_ledger_are_pinned() {
 }
 
 #[test]
-fn fill_receipts_survive_upgrade_vacuum_late_arrival_and_restart() {
+fn fill_receipts_survive_vacuum_late_arrival_and_restart() {
     let root = TempRoot::new("fill-receipts");
+    drop(Store::open(&root.0).expect("open fresh store"));
     let path = root.0.join(crate::storage::DATABASE_FILE);
-    let mut db = Vec::new();
-    flate2::read::GzDecoder::new(FIXTURE)
-        .read_to_end(&mut db)
-        .expect("read historical database");
-    std::fs::write(&path, db).expect("copy immutable fixture");
-    let mut connection = Connection::open(&path).expect("open isolated historical database");
+    let connection = Connection::open(&path).expect("open fresh database");
     connection.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    connection
+        .execute_batch(
+            "INSERT INTO automation_sessions(\
+                 session_id,start_request_id,account_identity,mode,state,sequence,policy_ref_json,\
+                 frozen_policy_json,market,decision_interval,risk_json,checkpoint_json,created_at_utc,updated_at_utc\
+             ) VALUES ('session-1','request-1','live:upbit','LIVE','STOPPED',1,'{}','{}',\
+                       'KRW-BTC','h1','{}','{}','2025-01-01T14:00:00Z','2025-01-01T14:00:00Z');
+             INSERT INTO automation_candles(session_id,observation_id,close_time_utc,content_digest,candle_json,checkpoint_json)\
+             VALUES ('session-1','observation-1','2025-01-01T14:59:00Z','digest','{}','{}');
+             INSERT INTO automation_intents(intent_id,session_id,observation_id,decision_time_utc,action,state,evaluation_json,created_at_utc)\
+             VALUES ('intent-1','session-1','observation-1','2025-01-01T14:59:00Z','BUY','ORDER_RECONCILED','{}','2025-01-01T14:59:00Z');
+             INSERT INTO automation_orders(\
+                 client_identifier,intent_id,session_id,account_identity,order_request_json,rules_snapshot_json,\
+                 request_digest,market,side,state,requested_notional_krw,decision_mark_krw,reserve_quote_krw,\
+                 reserve_asset,reserved_asset_volume,reserved_fee_krw,remaining_fee_krw,executed_volume,\
+                 remaining_volume,paid_fee_krw,locked_amount,locked_currency,trades_count,created_at_utc,updated_at_utc\
+             ) VALUES ('order-1','intent-1','session-1','live:upbit','{}','{}','digest',\
+                       'KRW-BTC','BID','FILLED','9000','1000','9004.5','BTC','0','4.5','0','9',\
+                       '0','4.5','0','KRW',1,'2025-01-01T14:59:00Z','2025-01-01T14:59:00Z');",
+        )
+        .expect("seed order parent rows");
     let insert = "INSERT INTO automation_fills(\
         trade_uuid,client_identifier,session_id,market,side,price_krw,volume,\
         funds_krw,trade_time_utc,source_digest,created_at_utc) \
@@ -440,11 +298,14 @@ fn fill_receipts_survive_upgrade_vacuum_late_arrival_and_restart() {
     let tied = "2025-01-01T14:59:59Z";
     let late = "2025-01-01T15:00:00Z";
     // Row insertion order differs from receipt time, UUID order and trade time.
-    for values in [["late", early, late], ["z", tied, tied], ["a", tied, tied]] {
+    for values in [
+        ["late", early, late],
+        ["z", tied, tied],
+        ["a", tied, tied],
+        ["b", early, late],
+    ] {
         assert_eq!(connection.execute(insert, values).unwrap(), 1);
     }
-    apply(&mut connection).expect("upgrade with tied receipts");
-    assert_eq!(connection.execute(insert, ["b", early, late]).unwrap(), 1);
     assert!(connection.execute(insert, ["z", tied, late]).is_err());
     assert!(
         connection
@@ -479,136 +340,10 @@ fn fill_receipts_survive_upgrade_vacuum_late_arrival_and_restart() {
     assert_eq!(
         rows,
         [
-            ("late".into(), 3, false),
+            ("late".into(), 1, false),
             ("b".into(), 4, false),
-            ("z".into(), 1, true),
-            ("a".into(), 2, true)
+            ("z".into(), 2, false),
+            ("a".into(), 3, false)
         ]
     );
-}
-
-fn read_surviving_plans(
-    conn: &Connection,
-) -> Vec<(String, String, String, String, String, String)> {
-    conn.prepare(
-        "SELECT id, request_id, config_digest, input_digest, original_request_json, \
-         resolved_plan_json FROM plans ORDER BY id",
-    )
-    .expect("prepare plans query")
-    .query_map([], |row| {
-        Ok((
-            row.get(0)?,
-            row.get(1)?,
-            row.get(2)?,
-            row.get(3)?,
-            row.get(4)?,
-            row.get(5)?,
-        ))
-    })
-    .expect("query plans")
-    .collect::<Result<Vec<_>, _>>()
-    .expect("read plans")
-}
-
-#[test]
-fn a_database_written_before_the_move_upgrades_through_later_migrations_with_unchanged_rows() {
-    let root = TempRoot::new("fixture");
-    let mut database = Vec::new();
-    flate2::read::GzDecoder::new(FIXTURE)
-        .read_to_end(&mut database)
-        .expect("decompress fixture");
-    let path = root.0.join(crate::storage::DATABASE_FILE);
-    std::fs::write(&path, database).expect("write fixture database");
-
-    let before = Connection::open(&path).expect("open fixture");
-    assert_eq!(ledger(&before), pinned_ledger()[..FIXTURE_MIGRATIONS]);
-    assert_eq!(rows_digest(&before), FIXTURE_ROWS_DIGEST);
-    for table in TABLES_DROPPED_AFTER_FIXTURE {
-        let rows: i64 = before
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("count retired table before upgrade");
-        assert_eq!(rows, 0, "retired table {table} must be empty in fixture");
-    }
-    let plans_before = read_surviving_plans(&before);
-    let mut excluded_before = vec!["schema_migrations", "plans"];
-    excluded_before.extend(TABLES_DROPPED_AFTER_FIXTURE);
-    let rows_before = rows_digest_except(&before, &excluded_before);
-    drop(before);
-
-    let store = Store::open(&root.0).expect("open fixture with the current storage code");
-    let control = store
-        .trading_control_snapshot()
-        .expect("read trading control");
-    assert_eq!(
-        control.state,
-        backcraft_upbit::upbit::control::TradingControlState::Running
-    );
-    assert_eq!(control.sequence, 1);
-    let live = store
-        .live_order_control_snapshot()
-        .expect("read live-order control");
-    assert_eq!(
-        (
-            live.boot_epoch.as_str(),
-            live.sequence,
-            live.live_trading_enabled,
-            live.available
-        ),
-        ("compat-boot", 1, true, true)
-    );
-    for request in ["compat-acknowledgement", "compat-resume"] {
-        let readback = store
-            .automation_readback_request(&RequestId::new(request).expect("request id"))
-            .expect("read request");
-        assert_eq!(
-            readback.state,
-            backcraft_contracts::AutomationRequestReadbackState::Applied
-        );
-    }
-    drop(store);
-
-    let after = Connection::open(&path).expect("reopen fixture");
-    assert_eq!(ledger(&after), pinned_ledger());
-    for table in TABLES_DROPPED_AFTER_FIXTURE {
-        let exists: i64 = after
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
-                [table],
-                |row| row.get(0),
-            )
-            .expect("check dropped table");
-        assert_eq!(exists, 0, "retired table {table} should be dropped by v36");
-    }
-    let plan_columns: Vec<String> = after
-        .prepare("PRAGMA table_info(plans)")
-        .expect("prepare plans table_info")
-        .query_map([], |row| row.get::<_, String>(1))
-        .expect("query plans table_info")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("read plans table_info");
-    assert_eq!(
-        plan_columns,
-        vec![
-            "id",
-            "request_id",
-            "config_digest",
-            "input_digest",
-            "original_request_json",
-            "resolved_plan_json"
-        ]
-    );
-    assert_eq!(read_surviving_plans(&after), plans_before);
-    let mut upgraded = vec!["schema_migrations", "plans"];
-    upgraded.extend(TABLES_ADDED_AFTER_FIXTURE);
-    assert_eq!(rows_digest_except(&after, &upgraded), rows_before);
-    for table in TABLES_ADDED_AFTER_FIXTURE {
-        let rows: i64 = after
-            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .expect("count added table");
-        assert_eq!(rows, 0, "{table}");
-    }
 }

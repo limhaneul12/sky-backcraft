@@ -2480,6 +2480,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                             participation_cap: Weight::new(Decimal::ONE)?,
                         },
                         orderbook_execution: None,
+                        protection: None,
                         markets: vec![PaperMarketStart {
                             market: market.clone(),
                             initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,
@@ -2627,6 +2628,7 @@ async fn unbootstrapped_m1_paper_session_ignores_dormant_and_wedged_cursors_whil
                         participation_cap: Weight::new(Decimal::ONE)?,
                     },
                     orderbook_execution: None,
+                        protection: None,
                     markets: vec![PaperMarketStart {
                         market: market.clone(),
                         initial_cash: QuoteAmount::new(Decimal::from(10_000_000))?,

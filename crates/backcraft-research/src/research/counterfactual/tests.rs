@@ -146,6 +146,7 @@ fn paper_start(policy_ref: PolicyRevisionRef) -> PaperSessionStartRequest {
         execution: ExecutionPolicy::NextBarOpen {
             participation_cap: weight("1"),
         },
+        protection: None,
         markets: vec![PaperMarketStart {
             market: market(),
             initial_cash: quote("1000"),

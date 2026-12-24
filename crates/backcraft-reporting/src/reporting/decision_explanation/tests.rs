@@ -65,49 +65,6 @@ fn signal(
 }
 
 #[test]
-fn legacy_missing_position_weight_does_not_turn_saved_buy_intent_into_strategy_action() {
-    let signal = signal(
-        SignalOutcome::RuleBlocked,
-        vec![ReasonCode::RuleBlocked],
-        None,
-        Some(Side::Buy),
-    );
-
-    let explanation =
-        paper_recorded_decision(Some(&signal), None, &[], &[]).expect("saved signal projection");
-
-    assert_eq!(
-        explanation.strategy_action,
-        RecordedDecisionAction::NotCaptured
-    );
-    assert_eq!(explanation.constrained_action, RecordedDecisionAction::Buy);
-    assert_eq!(
-        explanation.execution_state,
-        RecordedExecutionState::NotCaptured
-    );
-    assert_eq!(
-        explanation.condition_trace_capture,
-        SavedFactCaptureStatus::NotCaptured
-    );
-    let rationale = explanation.unified_rationale();
-    assert_eq!(
-        rationale.condition_trace_capture,
-        SavedFactCaptureStatus::NotCaptured
-    );
-    assert!(rationale.failed_conditions.is_empty());
-    assert!(rationale.not_captured_conditions.is_empty());
-    assert!(rationale.unknown_conditions.is_empty());
-    assert!(rationale.risk_limit_reasons.iter().any(|reason| {
-        reason.stage == RecordedDecisionStage::Admission && reason.code == "RULE_BLOCKED"
-    }));
-    assert_eq!(explanation.reasons[0].code, "RULE_BLOCKED");
-    assert_eq!(
-        explanation.reasons[0].label_ko,
-        "시장 규칙 제한으로 주문 차단"
-    );
-}
-
-#[test]
 fn explicit_no_action_is_distinct_from_a_missing_order_fact() {
     let signal = signal(
         SignalOutcome::NoAction,

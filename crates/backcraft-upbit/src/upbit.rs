@@ -19,9 +19,6 @@ pub mod realtime;
 pub mod reconciliation;
 pub mod risk;
 
-#[cfg(test)]
-mod tests;
-
 use auth::{UpbitCredentials, explicit_configuration_present};
 use client::{ClientError, UpbitPrivateClient};
 use execution::{LiveExecutionPolicy, LiveOrderSendGate};

@@ -1,15 +1,23 @@
 //! Typed request-size ceilings and actionable limit rejection details.
 
 use super::{
-    ExperimentSpec, LabError, MAX_DATASET_ROWS, MAX_MODEL_EVENTS, MAX_RUN_EVENTS, ResolvedPlan,
+    ExperimentSpec, HARD_MAX_MODEL_EVENTS, HARD_MAX_RUN_EVENTS, LabError, MAX_DATASET_ROWS,
+    MAX_MODEL_EVENTS, MAX_RUN_EVENTS, ResolvedPlan,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::OnceLock;
 
 pub const MAX_COLLECTION_EVALUATION_DAYS: u64 = 366;
 const SECONDS_PER_DAY: u64 = 86_400;
 pub const MAX_COLLECTION_EVALUATION_SECONDS: u64 = MAX_COLLECTION_EVALUATION_DAYS * SECONDS_PER_DAY;
+pub const MIN_CONFIGURED_MODEL_EVENTS: u64 = MAX_MODEL_EVENTS as u64;
+pub const MAX_CONFIGURED_MODEL_EVENTS: u64 = HARD_MAX_MODEL_EVENTS as u64;
+pub const MIN_CONFIGURED_RUN_EVENTS: u64 = MAX_RUN_EVENTS as u64;
+pub const MAX_CONFIGURED_RUN_EVENTS: u64 = HARD_MAX_RUN_EVENTS as u64;
+
+static CONFIGURED_LIMITS: OnceLock<ActiveLimits> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -112,7 +120,7 @@ impl fmt::Display for LimitReport {
 }
 
 #[must_use]
-pub fn active_limits() -> ActiveLimits {
+pub fn default_active_limits() -> ActiveLimits {
     ActiveLimits {
         collection_evaluation_days: MAX_COLLECTION_EVALUATION_DAYS,
         collection_evaluation_seconds: MAX_COLLECTION_EVALUATION_SECONDS,
@@ -120,6 +128,67 @@ pub fn active_limits() -> ActiveLimits {
         model_events: usize_limit(MAX_MODEL_EVENTS),
         run_events: usize_limit(MAX_RUN_EVENTS),
     }
+}
+
+/// Validate process-configured backtest event admission ceilings.
+///
+/// # Errors
+/// Rejects values outside `[100_000, 1_000_000]` for `model_events`,
+/// `[400_000, 1_000_000]` for `run_events`, or `run_events < model_events`.
+pub fn validate_configured_event_limits(
+    model_events: u64,
+    run_events: u64,
+) -> Result<(), LabError> {
+    if !(MIN_CONFIGURED_MODEL_EVENTS..=MAX_CONFIGURED_MODEL_EVENTS).contains(&model_events) {
+        return Err(LabError::InvalidConfig(format!(
+            "max_model_events must be in {MIN_CONFIGURED_MODEL_EVENTS}..={MAX_CONFIGURED_MODEL_EVENTS}, got {model_events}"
+        )));
+    }
+    if !(MIN_CONFIGURED_RUN_EVENTS..=MAX_CONFIGURED_RUN_EVENTS).contains(&run_events) {
+        return Err(LabError::InvalidConfig(format!(
+            "max_run_events must be in {MIN_CONFIGURED_RUN_EVENTS}..={MAX_CONFIGURED_RUN_EVENTS}, got {run_events}"
+        )));
+    }
+    if run_events < model_events {
+        return Err(LabError::InvalidConfig(format!(
+            "max_run_events ({run_events}) must be >= max_model_events ({model_events})"
+        )));
+    }
+    Ok(())
+}
+
+/// Install process-wide admission event limits once at server startup.
+///
+/// # Errors
+/// Rejects out-of-range limits or conflicting re-installation with different values.
+pub fn install_configured_event_limits(
+    model_events: u64,
+    run_events: u64,
+) -> Result<ActiveLimits, LabError> {
+    validate_configured_event_limits(model_events, run_events)?;
+    let mut configured = default_active_limits();
+    configured.model_events = model_events;
+    configured.run_events = run_events;
+    if CONFIGURED_LIMITS.set(configured).is_ok() {
+        Ok(configured)
+    } else {
+        let existing = active_limits();
+        if existing == configured {
+            Ok(existing)
+        } else {
+            Err(LabError::Conflict(
+                "configured event limits were already installed with different values".into(),
+            ))
+        }
+    }
+}
+
+#[must_use]
+pub fn active_limits() -> ActiveLimits {
+    CONFIGURED_LIMITS
+        .get()
+        .copied()
+        .unwrap_or_else(default_active_limits)
 }
 
 /// Convert a positive request duration to whole billed/request-size days.
@@ -202,34 +271,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limit_report_preserves_size_threshold_excess_and_reduction_conditions() {
-        assert_eq!(evaluation_days_ceil(366 * SECONDS_PER_DAY), 366);
-        assert_eq!(evaluation_days_ceil(366 * SECONDS_PER_DAY + 60), 367);
-        let limits = active_limits();
-        assert_eq!(limits.collection_rows, 200_000);
-        assert_eq!(limits.model_events, 100_000);
-        assert_eq!(limits.run_events, 400_000);
-        let size = RequestSize {
-            evaluation_days: Some(367),
-            evaluation_seconds: Some(MAX_COLLECTION_EVALUATION_SECONDS + 60),
-            collection_rows: Some(200_001),
-            ..RequestSize::default()
-        };
-        let report = LimitReport::exceeded(
-            size,
-            LimitItem::CollectionEvaluationSeconds,
-            MAX_COLLECTION_EVALUATION_SECONDS + 60,
-            active_limits().collection_evaluation_seconds,
-            &["shorten the evaluation range"],
-        );
-        assert_eq!(report.exceeded.excess, 60);
-        assert_eq!(report.request_size, size);
-        assert!(report.to_string().contains("COLLECTION_EVALUATION_SECONDS"));
-        assert!(
-            serde_json::to_value(report)
-                .expect("limit report serializes")
-                .get("active_limits")
-                .is_some()
-        );
+    fn configured_event_limit_bounds_are_enforced() {
+        assert!(validate_configured_event_limits(100_000, 400_000).is_ok());
+        assert!(validate_configured_event_limits(1_000_000, 1_000_000).is_ok());
+        assert!(validate_configured_event_limits(99_999, 400_000).is_err());
+        assert!(validate_configured_event_limits(1_000_001, 1_000_000).is_err());
+        assert!(validate_configured_event_limits(100_000, 399_999).is_err());
+        assert!(validate_configured_event_limits(100_000, 1_000_001).is_err());
+        assert!(validate_configured_event_limits(500_000, 400_000).is_err());
     }
 }

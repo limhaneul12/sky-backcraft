@@ -3,11 +3,11 @@
 use super::{Inner, JobService, collection_reason};
 use crate::contracts::{
     AdmissionStatus, ArtifactId, AttemptId, AttemptState, ContentHash, DatasetSnapshot,
-    DatasetStatus, ENGINE_VERSION, FailureRecord, INDICATOR_VERSION, JobAttempt, JobOutput,
-    JobPayload, JobProgress, JobRecord, JobStatus, LabError, MAX_RUN_EVENTS, MarketDataOrigin,
-    ModelAdmission, ModelLedger, ModelStatus, ProgressCountUnit, ROUNDING_VERSION, ResolvedPlan,
-    RunBundle, RunHeader, RunId, RunManifest, RunRequest, SCHEMA_VERSION, UtcTimestamp,
-    ValidationStatus,
+    DatasetStatus, ENGINE_VERSION, FailureRecord, HARD_MAX_RUN_EVENTS, INDICATOR_VERSION,
+    JobAttempt, JobOutput, JobPayload, JobProgress, JobRecord, JobStatus, LabError,
+    MarketDataOrigin, ModelAdmission, ModelLedger, ModelStatus, ProgressCountUnit,
+    ROUNDING_VERSION, ResolvedPlan, RunBundle, RunHeader, RunId, RunManifest, RunRequest,
+    SCHEMA_VERSION, UtcTimestamp, ValidationStatus,
 };
 use backcraft_storage::storage::{AttemptPublication, ModelFactSlices, RootReservation};
 use std::sync::Arc;
@@ -645,7 +645,7 @@ impl JobService {
                         + model.episodes.len(),
                 )
                 .ok_or_else(|| LabError::ResourceLimit("run records overflow".into()))?;
-            if total_records > MAX_RUN_EVENTS {
+            if total_records > HARD_MAX_RUN_EVENTS {
                 return Err(LabError::ResourceLimit("run record budget exceeded".into()));
             }
             next_seq = model

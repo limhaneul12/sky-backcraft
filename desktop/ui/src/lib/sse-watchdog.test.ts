@@ -283,6 +283,8 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
         publicPort: 49200,
         tradingMcpEnabled: true,
         balancePrivacyMasked: true,
+        maxModelEvents: 100_000,
+        maxRunEvents: 400_000,
       };
     });
 
@@ -447,6 +449,8 @@ describe('W1 WorkbenchProvider lifecycle — fallback polling, 4-guard auth retr
         publicPort: 49200,
         tradingMcpEnabled: true,
         balancePrivacyMasked: true,
+        maxModelEvents: 100_000,
+        maxRunEvents: 400_000,
       });
       await p1;
     });

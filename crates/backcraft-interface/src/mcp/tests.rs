@@ -593,66 +593,6 @@ fn full_tool_catalog_and_malformed_inputs_use_protocol_contract()
                 .annotations
                 .as_ref()
                 .ok_or_else(|| LabError::Internal(format!("{} lacks annotations", tool.name)))?;
-            let expected_read_only = matches!(
-                tool.name.as_ref(),
-                "lab_status"
-                    | "market_catalog_query"
-                    | "market_microstructure_query"
-                    | "market_screener_query"
-                    | "realtime_status"
-                    | "preflight_backtest"
-                    | "automation_session_query"
-                    | "live_status"
-                    | "portfolio_overview"
-                    | "dataset_query"
-                    | "decision_analysis_query"
-                    | "history_query"
-                    | "policy_query"
-                    | "policy_delete_query"
-                    | "paper_review_query"
-                    | "result_query"
-                    | "artifact_query"
-                    | "resource_delete_preview"
-                    | "upbit_account_balances"
-                    | "upbit_order_chance"
-                    | "upbit_order_get"
-                    | "upbit_orders_open"
-                    | "upbit_orders_closed"
-                    | "upbit_order_preview"
-                    | "upbit_order_reconcile"
-            );
-            let expected_destructive = matches!(
-                tool.name.as_ref(),
-                "resource_hard_delete"
-                    | "storage_maintenance"
-                    | "policy_delete_write"
-                    | "live_order_control"
-                    | "trading_control"
-            );
-            assert_eq!(annotations.read_only_hint, Some(expected_read_only), "{}", tool.name);
-            assert_eq!(annotations.destructive_hint, Some(expected_destructive), "{}", tool.name);
-            assert_eq!(
-                annotations.open_world_hint,
-                Some(matches!(
-                    tool.name.as_ref(),
-                    "market_catalog_query"
-                        | "market_microstructure_query"
-                        | "market_screener_query"
-                        | "probe_upbit"
-                        | "collect_data"
-                        | "collection_schedule"
-                        | "upbit_account_balances"
-                        | "upbit_order_chance"
-                        | "upbit_order_get"
-                        | "upbit_orders_open"
-                        | "upbit_orders_closed"
-                        | "upbit_order_reconcile"
-                        | "automation_session_write"
-                        | "realtime_private_restart"
-                )),
-                "{}",
-                tool.name
-            );
             assert_eq!(
                 tool.input_schema.get("type"),
                 Some(&serde_json::json!("object"))

@@ -428,6 +428,7 @@ async fn shared_public_feed_drives_paper_and_mock_from_one_confirmed_candle()
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(1_000_000))?,
@@ -805,6 +806,7 @@ async fn coordinator_bootstraps_cold_mtf_feed_keys_when_durable_candles_are_alre
             participation_cap: Weight::new(Decimal::ONE)?,
         },
         orderbook_execution: None,
+        protection: None,
         markets: vec![PaperMarketStart {
             market: market.clone(),
             initial_cash: QuoteAmount::new(Decimal::from(100_000))?,

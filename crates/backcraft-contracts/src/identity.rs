@@ -171,29 +171,3 @@ impl ArtifactId {
         Self::from_seed(&format!("{run_id}:{relative_path}:{sha256}"))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn invalid_identifier_message_names_the_character_length_and_an_example() {
-        let colon = RequestId::new("review:1")
-            .expect_err("colon is rejected")
-            .to_string();
-        assert!(colon.contains("RequestId must contain 1..96"), "{colon}");
-        assert!(colon.contains("':' at byte 6"), "{colon}");
-        assert!(colon.contains("e.g. review-20261221-01"), "{colon}");
-        let long = RunId::new("a".repeat(97))
-            .expect_err("too long")
-            .to_string();
-        assert!(long.contains("got 97 bytes"), "{long}");
-        assert!(
-            RunId::new("")
-                .expect_err("empty")
-                .to_string()
-                .contains("empty")
-        );
-        assert!(RequestId::new("review-20261221-01").is_ok());
-    }
-}

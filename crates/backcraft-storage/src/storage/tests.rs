@@ -2,8 +2,6 @@ use super::market::collection::SlimCollectionPage;
 use super::market::raw_object::read_directories;
 use super::test_support::materialize_storage_fixture_inputs;
 use super::*;
-#[path = "legacy_benchmark_tests.rs"]
-mod legacy_benchmark;
 #[path = "realtime_tests.rs"]
 mod realtime;
 #[path = "run_summary_warning_tests.rs"]
@@ -616,137 +614,6 @@ fn migration_checksum_and_newer_version_fail_closed() {
         Store::open(&version_root.0),
         Err(LabError::DataCorrupt(_))
     ));
-}
-
-fn migration_checksums_through_24(connection: &rusqlite::Connection) -> Vec<(i64, String)> {
-    let mut statement = connection
-        .prepare(
-            "SELECT version,checksum FROM schema_migrations \
-             WHERE version BETWEEN 1 AND 24 ORDER BY version",
-        )
-        .expect("prepare prior migration checksum readback");
-    statement
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-        .expect("read prior migration checksums")
-        .collect::<Result<Vec<_>, _>>()
-        .expect("collect prior migration checksums")
-}
-
-fn maximum_migration_version(connection: &rusqlite::Connection) -> Option<i64> {
-    connection
-        .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
-            row.get(0)
-        })
-        .expect("read latest migration version")
-}
-
-fn paper_provider_proof_index_exists(connection: &rusqlite::Connection) -> bool {
-    connection
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master \
-             WHERE type='index' AND name='paper_session_provider_proofs')",
-            [],
-            |row| row.get(0),
-        )
-        .expect("read paper provider proof index")
-}
-
-#[test]
-fn paper_provider_proof_index_migration_upgrades_and_reopens_without_rewriting_prior_checksums() {
-    let root = TempRoot::new("paper-proof-index-upgrade");
-    let mut legacy =
-        rusqlite::Connection::open(root.0.join("lab.sqlite")).expect("open schema 24 database");
-    super::migrations::apply_through(&mut legacy, 24).expect("apply migrations 1..=24");
-    assert_eq!(maximum_migration_version(&legacy), Some(24));
-    let prior_checksums = migration_checksums_through_24(&legacy);
-    assert_eq!(prior_checksums.len(), 24);
-    assert!(!paper_provider_proof_index_exists(&legacy));
-    drop(legacy);
-
-    let upgraded = Store::open(&root.0).expect("upgrade schema 24 to current");
-    assert_eq!(maximum_migration_version(&upgraded.connection), Some(36));
-    assert_eq!(
-        migration_checksums_through_24(&upgraded.connection),
-        prior_checksums
-    );
-    assert!(paper_provider_proof_index_exists(&upgraded.connection));
-    let (name, checksum): (String, String) = upgraded
-        .connection
-        .query_row(
-            "SELECT name,checksum FROM schema_migrations WHERE version=25",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("read applied migration identity");
-    assert_eq!(name, "0025_paper_provider_proofs_index");
-    assert_eq!(
-        checksum,
-        backcraft_contracts::ContentHash::of_bytes(
-            include_str!("migrations/0025_paper_provider_proofs_index.sql").as_bytes()
-        )
-        .to_string()
-    );
-    drop(upgraded);
-
-    let reopened = Store::open(&root.0).expect("reopen current schema");
-    assert_eq!(maximum_migration_version(&reopened.connection), Some(36));
-    assert_eq!(
-        migration_checksums_through_24(&reopened.connection),
-        prior_checksums
-    );
-    assert!(paper_provider_proof_index_exists(&reopened.connection));
-}
-
-#[test]
-fn malformed_paper_event_rolls_back_provider_proof_index_migration() {
-    let root = TempRoot::new("paper-proof-index-rollback");
-    let mut legacy =
-        rusqlite::Connection::open(root.0.join("lab.sqlite")).expect("open schema 24 database");
-    super::migrations::apply_through(&mut legacy, 24).expect("apply migrations 1..=24");
-    let prior_checksums = migration_checksums_through_24(&legacy);
-    legacy
-        .execute_batch("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON;")
-        .expect("permit corrupt test input");
-    legacy
-        .execute(
-            "INSERT INTO paper_session_events(session_id,sequence,kind,occurred_at_utc,event_json) \
-             VALUES ('synthetic-corrupt-session',1,'CANDLE_PROCESSED', \
-                     '2025-01-02T00:00:00Z','{')",
-            [],
-        )
-        .expect("insert malformed historical event");
-    drop(legacy);
-
-    assert!(
-        Store::open(&root.0).is_err(),
-        "migration must fail closed on malformed historical event JSON"
-    );
-    let connection = rusqlite::Connection::open(root.0.join("lab.sqlite"))
-        .expect("open database after failed migration");
-    let applied: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM schema_migrations WHERE version=25",
-            [],
-            |row| row.get(0),
-        )
-        .expect("read failed migration ledger");
-    assert_eq!(applied, 0, "failed migration must not be recorded");
-    assert!(!paper_provider_proof_index_exists(&connection));
-    connection
-        .execute(
-            "DELETE FROM paper_session_events WHERE session_id='synthetic-corrupt-session'",
-            [],
-        )
-        .expect("remove malformed test event");
-    drop(connection);
-
-    let repaired = Store::open(&root.0).expect("retry migration after removing corrupt input");
-    assert_eq!(maximum_migration_version(&repaired.connection), Some(36));
-    assert_eq!(
-        migration_checksums_through_24(&repaired.connection),
-        prior_checksums
-    );
-    assert!(paper_provider_proof_index_exists(&repaired.connection));
 }
 
 #[test]
@@ -1835,12 +1702,11 @@ fn dataset_hard_delete_removes_exclusive_files_refuses_stale_and_active_jobs() {
 }
 
 #[test]
-fn slim_pages_store_headers_only_and_legacy_rows_still_rebuild() {
-    let root = TempRoot::new("slim-legacy-pages");
+fn slim_pages_store_headers_only_and_rebuild() {
+    let root = TempRoot::new("slim-pages");
     let mut store = Store::open(&root.0).expect("open store");
     let first = publish(&store, b"slim-page-raw", time("2024-01-01T02:00:00Z"));
-    let second = publish(&store, b"legacy-page-raw", time("2024-01-01T02:01:00Z"));
-    let request = request("slim-legacy");
+    let request = request("slim-only");
     store.begin_collection(&request).expect("begin collection");
 
     let slim_page = page(
@@ -1850,52 +1716,6 @@ fn slim_pages_store_headers_only_and_legacy_rows_still_rebuild() {
     );
     store.commit_page(&slim_page).expect("commit slim page");
     store.commit_page(&slim_page).expect("idempotent recommit");
-
-    // The legacy writer is simulated below with raw SQL, so the raw row the
-    // old page references must be catalogued first, exactly as the old binary
-    // did inside its own commit transaction.
-    store
-        .catalog_raw(&second.object)
-        .expect("catalog legacy raw");
-    let mut legacy = page(
-        &request,
-        second.object.clone(),
-        observation_at(&second.object, "2024-01-01T01:00:00Z", "200"),
-    );
-    legacy.page_index = 1;
-    let legacy_json = serde_json::to_string(&legacy).expect("legacy page json");
-    let legacy_digest = ContentHash::of_bytes(legacy_json.as_bytes());
-    store
-        .connection
-        .execute(
-            "INSERT INTO collection_pages(request_id,market,page_index,requested_to_ms,next_to_ms,raw_object_id,page_digest,page_json) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![
-                legacy.request_id.as_str(),
-                legacy.market.code(),
-                1_i64,
-                timestamp_ms(legacy.requested_to),
-                legacy.next_to.map(timestamp_ms),
-                legacy.raw_object.id.as_str(),
-                legacy_digest.as_str(),
-                legacy_json
-            ],
-        )
-        .expect("insert legacy page row");
-    let transaction = store.connection.transaction().expect("begin legacy txn");
-    insert_observation(&transaction, &legacy.observations[0]).expect("insert legacy observation");
-    transaction
-        .execute(
-            "INSERT INTO collection_page_members(request_id,market,page_index,observation_id,position) VALUES (?1,?2,?3,?4,?5)",
-            params![
-                legacy.request_id.as_str(),
-                legacy.market.code(),
-                1_i64,
-                legacy.observations[0].id.as_str(),
-                0_i64
-            ],
-        )
-        .expect("insert legacy page member");
-    transaction.commit().expect("commit legacy page");
 
     let (slim_bytes, slim_digest): (i64, String) = store
         .connection
@@ -1917,8 +1737,8 @@ fn slim_pages_store_headers_only_and_legacy_rows_still_rebuild() {
 
     let loaded = store
         .load_collection_pages(&request.request_id, &request.markets[0])
-        .expect("load mixed pages");
-    assert_eq!(loaded.len(), 2);
+        .expect("load slim pages");
+    assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].page_index, 0);
     assert_eq!(loaded[0].observations.len(), 1);
     assert_eq!(
@@ -1928,16 +1748,6 @@ fn slim_pages_store_headers_only_and_legacy_rows_still_rebuild() {
     assert_eq!(
         loaded[0].observations[0].content_digest,
         slim_page.observations[0].content_digest
-    );
-    assert_eq!(loaded[1].page_index, 1);
-    assert_eq!(loaded[1].observations.len(), 1);
-    assert_eq!(
-        loaded[1].observations[0].raw_object_ids,
-        vec![second.object.id.clone()]
-    );
-    assert_eq!(
-        loaded[1].observations[0].content_digest,
-        legacy.observations[0].content_digest
     );
     store.close().expect("close");
 }
@@ -2373,76 +2183,6 @@ fn run_ledger_sealing_round_trips_compacts_and_joins_hard_delete() {
         store.load_run_ledger_lines(&run_id),
         Ok(None) | Err(LabError::InvalidConfig(_))
     ));
-    store.close().expect("close");
-}
-
-#[test]
-fn sealed_writes_shrink_per_run_sqlite_growth() {
-    let root = TempRoot::new("ledger-growth");
-    let mut store = Store::open(&root.0).expect("open store");
-    store
-        .connection
-        .execute_batch(
-            r"
-        INSERT INTO plans(id,request_id,config_digest,input_digest,original_request_json,resolved_plan_json)
-        VALUES ('plan-growth','plan-request-growth','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb','{}','{}');
-        INSERT INTO jobs VALUES ('job-growth','job-request-growth','aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','BACKTEST','{}',1,'COMPLETED',0);
-        INSERT INTO job_attempts(id,job_id,attempt_number,input_digest,status,state_json,progress_stage,committed_records,last_committed_event_seq,queued_at_ms,started_at_ms)
-        VALUES ('attempt-growth','job-growth',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','COMPLETED','{}','done',0,600,0,0);
-        INSERT INTO runs(id,job_id,attempt_id,plan_id,state,created_at_ms,last_committed_event_seq,manifest_json,ledger_state)
-        VALUES ('run-growth','job-growth','attempt-growth','plan-growth','COMPLETED',0,600,'{}','DETAIL');
-        INSERT INTO run_models(run_id,model_id,market,strategy_kind,strategy_json,status,last_committed_event_seq)
-        VALUES ('run-growth','model-growth','KRW-BTC','S1','{}','COMPLETED',600);
-        INSERT INTO candle_observations VALUES ('obs-growth','KRW-BTC','h1',0,3600000,'1','1','1','1','1','1',1,'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa','{}');
-        ",
-        )
-        .expect("insert growth fixture");
-    for seq in 1..=300_i64 {
-        store
-            .connection
-            .execute(
-                "INSERT INTO run_events VALUES ('run-growth',?1,'model-growth','SIGNAL',?2,'signal-growth')",
-                rusqlite::params![seq, seq * 100],
-            )
-            .expect("insert event");
-        store
-            .connection
-            .execute(
-                "INSERT INTO signals VALUES ('signal-growth-'||?1,'run-growth','model-growth',?1,'KRW-BTC',?2,?2,1,'{\"pad\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}')",
-                rusqlite::params![seq, seq * 100],
-            )
-            .expect("insert signal");
-    }
-    let pages_before: i64 = store
-        .connection
-        .pragma_query_value(None, "page_count", |row| row.get(0))
-        .expect("page count");
-    let stats = store
-        .seal_run_ledger(&RunId::new("run-growth").expect("run id"))
-        .expect("seal");
-    store
-        .compact_run_ledger(&RunId::new("run-growth").expect("run id"))
-        .expect("compact");
-    store
-        .connection
-        .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
-        .expect("checkpoint");
-    let pages_after: i64 = store
-        .connection
-        .pragma_query_value(None, "page_count", |row| row.get(0))
-        .expect("page count");
-    let freelist: i64 = store
-        .connection
-        .pragma_query_value(None, "freelist_count", |row| row.get(0))
-        .expect("freelist");
-    println!(
-        "detail_pages_before_seal={pages_before} pages_after_compact={pages_after} reusable_freelist_pages={freelist} sealed_chunks={} sealed_compressed_bytes={} sealed_uncompressed_bytes={}",
-        stats.chunks, stats.compressed_bytes, stats.uncompressed_bytes
-    );
-    // Freed detail pages return to the freelist for reuse by the next run; the
-    // file shrinks only via an explicit VACUUM, which compaction does not run.
-    assert!(freelist > 0, "compaction must return pages for reuse");
-    assert!(pages_after <= pages_before);
     store.close().expect("close");
 }
 

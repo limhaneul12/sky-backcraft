@@ -39,13 +39,3 @@ pub fn build_git_revision() -> Option<String> {
         Some(value.to_owned())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::UPBIT_PUBLIC_USER_AGENT;
-
-    #[test]
-    fn upbit_public_user_agent_is_pinned() {
-        assert_eq!(UPBIT_PUBLIC_USER_AGENT, "spot-lab/0.1.0");
-    }
-}

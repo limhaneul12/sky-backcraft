@@ -115,6 +115,7 @@ fn verify_configuration_invariants(store: &ConfigurationStore) -> Result<(), Hos
         port: 8130,
         trading_mcp_enabled: true,
         balance_privacy_masked: true,
+        ..AppConfiguration::default()
     };
     let saved = store.save(&trading_cfg)?;
     if store.load()? != saved {

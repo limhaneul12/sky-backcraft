@@ -94,6 +94,7 @@ impl Store {
                         participation_cap: backcraft_contracts::Weight::new(Decimal::ONE)?,
                     },
                     orderbook_execution: None,
+                    protection: None,
                     markets: vec![
                         analysis_paper_market_start(market.clone())?,
                         analysis_paper_market_start(backcraft_contracts::MarketId::parse_upbit(

@@ -149,6 +149,7 @@ fn build_store_fixture() -> Result<
             latency_ms: 0,
             execution: execution.clone(),
             orderbook_execution: None,
+            protection: None,
             markets: vec![PaperMarketStart {
                 market: market(),
                 initial_cash: amount("1000"),

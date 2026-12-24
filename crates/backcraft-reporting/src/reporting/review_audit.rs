@@ -60,31 +60,6 @@ pub fn insufficient_evidence_report(
     })
 }
 
-/// Build an explicit unsupported result for a saved shape outside the audit's
-/// declared independent implementation scope.
-///
-/// # Errors
-/// Returns a serialization error only when computing the immutable result digest.
-pub fn unsupported_audit_report(
-    kind: ReviewAuditKind,
-    basis: ReviewAuditBasis,
-    evidence_digest: ContentHash,
-    evidence_digests: Vec<ContentHash>,
-    diagnostics: Vec<ReviewAuditDiagnostic>,
-) -> Result<ReviewAuditReport, LabError> {
-    build_report(ReportDraft {
-        kind,
-        basis,
-        status: ReviewAuditStatus::Unsupported,
-        evidence_digest,
-        evidence_digests,
-        diagnostics,
-        residuals: Vec::new(),
-        exact_residuals: Vec::new(),
-        approval_evidence_origin: None,
-    })
-}
-
 pub(crate) fn build_report(mut draft: ReportDraft) -> Result<ReviewAuditReport, LabError> {
     draft.evidence_digests.sort();
     draft

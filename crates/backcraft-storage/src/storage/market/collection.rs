@@ -11,7 +11,6 @@ use backcraft_contracts::{
     MarketId, RawObjectRef, RequestId, UtcTimestamp, normalized_request_digest,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
-use serde::Deserialize;
 use std::collections::BTreeMap;
 
 /// Storage format marker for slim collection page rows.
@@ -246,10 +245,8 @@ impl Store {
         transaction.commit().map_err(sql_error)
     }
 
-    /// Read committed pages in page-index order to rebuild collection state after restart.
-    ///
-    /// Slim `slim_v1` pages rebuild their candle bodies through one batched
-    /// members join; legacy full-body rows are read exactly as stored.
+    /// Read committed slim `slim_v1` pages in page-index order to rebuild collection
+    /// state after restart through one batched members join.
     ///
     /// # Errors
     /// Returns an error for corrupt/oversized persisted pages, raw evidence, or SQLite failure.
@@ -258,11 +255,6 @@ impl Store {
         request: &RequestId,
         market: &MarketId,
     ) -> Result<Vec<CollectionPage>, LabError> {
-        #[derive(Deserialize)]
-        struct StoredPageFormatProbe {
-            #[serde(default)]
-            format: Option<String>,
-        }
         let mut statement = self.connection.prepare(
             "SELECT page_index,page_json FROM collection_pages WHERE request_id=?1 AND market=?2 ORDER BY page_index LIMIT ?3",
         ).map_err(sql_error)?;
@@ -276,40 +268,24 @@ impl Store {
                 |row| Ok((row.get::<_, u32>(0)?, row.get::<_, String>(1)?)),
             )
             .map_err(sql_error)?;
-        let mut pages = Vec::new();
         let mut slim_pages = Vec::new();
         for row in rows {
             let (page_index, page_json) = row.map_err(sql_error)?;
-            let probe: StoredPageFormatProbe =
-                serde_json::from_str(&page_json).map_err(json_error)?;
-            if probe.format.as_deref() == Some("slim_v1") {
-                let slim: SlimCollectionPage =
-                    serde_json::from_str(&page_json).map_err(json_error)?;
-                if page_index != slim.page_index {
-                    return Err(LabError::DataCorrupt(
-                        "slim collection page index disagrees with its row".into(),
-                    ));
-                }
-                self.raw.verify(&slim.raw_object)?;
-                slim_pages.push((page_index, slim));
-            } else {
-                let page: CollectionPage = serde_json::from_str(&page_json).map_err(json_error)?;
-                if page.page_index != page_index {
-                    return Err(LabError::DataCorrupt(
-                        "collection page index disagrees with its row".into(),
-                    ));
-                }
-                self.raw.verify(&page.raw_object)?;
-                for observation in &page.observations {
-                    validate_observation_identity(observation)?;
-                }
-                pages.push(page);
+            let slim: SlimCollectionPage = serde_json::from_str(&page_json).map_err(json_error)?;
+            if page_index != slim.page_index {
+                return Err(LabError::DataCorrupt(
+                    "slim collection page index disagrees with its row".into(),
+                ));
             }
+            self.raw.verify(&slim.raw_object)?;
+            slim_pages.push((page_index, slim));
         }
         drop(statement);
-        if !slim_pages.is_empty() {
-            pages.extend(self.rebuild_slim_pages(request, market, &slim_pages)?);
-        }
+        let mut pages = if slim_pages.is_empty() {
+            Vec::new()
+        } else {
+            self.rebuild_slim_pages(request, market, &slim_pages)?
+        };
         pages.sort_by_key(|page| page.page_index);
         let page_limit = usize::try_from(MAX_COLLECTION_CALLS)
             .map_err(|_| LabError::ResourceLimit("page limit exceeds platform capacity".into()))?;

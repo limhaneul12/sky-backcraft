@@ -663,6 +663,34 @@ impl PaperMarketCheckpoint {
         Ok(self)
     }
 
+    /// Attach and validate an optional intrabar OCO position protection policy
+    /// (hard stop-loss, trailing stop, take-profit, re-entry cooldown) on this
+    /// checkpoint. Passing `None` leaves the checkpoint and its digests
+    /// byte-identical.
+    ///
+    /// # Errors
+    /// Rejects invalid protection bounds.
+    pub fn with_protection(
+        mut self,
+        protection: Option<backcraft_contracts::PositionProtectionPolicy>,
+    ) -> Result<Self, LabError> {
+        let Some(policy) = protection else {
+            return Ok(self);
+        };
+        self.plan.spec.protection = Some(policy);
+        self.plan.spec.validate()?;
+        self.plan.config_digest = semantic_digest("paper_plan_config_v1", &self.plan.spec)?;
+        self.plan.input_digest = semantic_digest(
+            "paper_plan_input_v1",
+            &(
+                self.session_id.as_str(),
+                self.market.code(),
+                &self.plan.config_digest,
+            ),
+        )?;
+        Ok(self)
+    }
+
     /// Compute the deterministic digest of this checkpoint for CAS and corruption detection.
     ///
     /// # Errors
@@ -744,7 +772,8 @@ impl PaperMarketCheckpoint {
     /// # Errors
     /// Rejects incomplete, future, or out-of-order observations and transitions to
     /// `RecoveryRequired` on conflicting bar digests or non-contiguous gaps.
-    pub fn step_bar(
+    #[cfg(test)]
+    pub(crate) fn step_bar(
         &mut self,
         bar: &CandleObservation,
         source_bars: &PaperSourceBars,
@@ -976,7 +1005,9 @@ impl PaperMarketCheckpoint {
                         u32::try_from(self.evaluator.completed_bars_seen()).unwrap_or(u32::MAX);
                     self.warmup_completed_bars = seen.min(self.warmup_required_bars);
 
-                    if let Some(evaluation) = evaluation {
+                    if let Some(mut evaluation) = evaluation {
+                        self.engine_state
+                            .hold_entry_during_cooldown(&mut evaluation, position.actual_weight);
                         let expiry = self.evaluator.signal_expiry(
                             now,
                             self.plan.spec.decision_interval,
@@ -988,6 +1019,9 @@ impl PaperMarketCheckpoint {
                             position.actual_weight,
                             expiry,
                         )?;
+                        if self.plan.spec.protection.is_some() {
+                            self.engine_state.remember_strategy_decision(signal_index);
+                        }
                         let target = evaluation.constrained_target_weight;
                         if self
                             .pending
@@ -1087,6 +1121,32 @@ impl PaperMarketCheckpoint {
             }
         }
 
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|order| order.order.expires_at < bar.candle.close_time_utc)
+        {
+            let expired = self
+                .pending
+                .take()
+                .ok_or_else(|| LabError::Internal("pending order disappeared".into()))?;
+            self.engine_state
+                .expire_pending(&expired, bar.candle.close_time_utc)?;
+        }
+        if self.plan.spec.protection.is_some() && self.engine_state.account.qty() > Decimal::ZERO {
+            let prior_liquidity = self.prior_execution_bar.as_ref().ok_or_else(|| {
+                LabError::InsufficientWarmup(
+                    "protection execution needs a prior completed liquidity bar".into(),
+                )
+            })?;
+            self.engine_state.process_protection_on_bar(
+                &mut self.pending,
+                bar,
+                prior_liquidity,
+                &self.plan,
+            )?;
+        }
+
         // Determine whether `bar` itself is a pre-evaluation warmup bar, an
         // immediate live-orderbook decision bar, or awaits the next execution bar.
         let next_seen = self.evaluator.completed_bars_seen().saturating_add(1);
@@ -1137,7 +1197,9 @@ impl PaperMarketCheckpoint {
                 )?;
                 let seen = u32::try_from(self.evaluator.completed_bars_seen()).unwrap_or(u32::MAX);
                 self.warmup_completed_bars = seen.min(self.warmup_required_bars);
-                if let Some(evaluation) = evaluation {
+                if let Some(mut evaluation) = evaluation {
+                    self.engine_state
+                        .hold_entry_during_cooldown(&mut evaluation, position.actual_weight);
                     let expiry = self.evaluator.signal_expiry(
                         close_now,
                         self.plan.spec.decision_interval,
@@ -1149,6 +1211,9 @@ impl PaperMarketCheckpoint {
                         position.actual_weight,
                         expiry,
                     )?;
+                    if self.plan.spec.protection.is_some() {
+                        self.engine_state.remember_strategy_decision(signal_index);
+                    }
                     let target = evaluation.constrained_target_weight;
                     if self.pending.is_none() && target != position.actual_weight {
                         let tradable = self.plan.spec.rules_at(close_now)?.tradable_at(close_now);

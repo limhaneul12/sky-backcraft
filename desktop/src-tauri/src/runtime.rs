@@ -92,6 +92,8 @@ pub struct DesktopBootstrapDto {
     pub public_port: u16,
     pub trading_mcp_enabled: bool,
     pub balance_privacy_masked: bool,
+    pub max_model_events: u64,
+    pub max_run_events: u64,
     pub runtime: RuntimeStatusDto,
 }
 
@@ -147,6 +149,8 @@ impl RuntimeState {
             public_port: self.config.port,
             trading_mcp_enabled: self.config.trading_mcp_enabled,
             balance_privacy_masked: self.config.balance_privacy_masked,
+            max_model_events: self.config.max_model_events,
+            max_run_events: self.config.max_run_events,
             runtime: self.status_dto(),
         }
     }
@@ -1006,6 +1010,10 @@ pub fn build_backend_arguments(
         desktop_port.to_string(),
         "--data-root".to_string(),
         data_directory.to_string_lossy().into_owned(),
+        "--max-model-events".to_string(),
+        config.max_model_events.to_string(),
+        "--max-run-events".to_string(),
+        config.max_run_events.to_string(),
     ];
     if has_upbit_keys {
         args.push("--live-order-control".to_string());

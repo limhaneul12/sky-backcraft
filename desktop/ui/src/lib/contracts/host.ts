@@ -19,6 +19,8 @@ export interface DesktopBootstrapDto {
   publicPort: number;
   tradingMcpEnabled: boolean;
   balancePrivacyMasked: boolean;
+  maxModelEvents: number;
+  maxRunEvents: number;
   runtime: RuntimeStatusDto;
 }
 
@@ -26,6 +28,8 @@ export interface AppConfigDto {
   publicPort: number;
   tradingMcpEnabled: boolean;
   balancePrivacyMasked: boolean;
+  maxModelEvents?: number;
+  maxRunEvents?: number;
 }
 
 export interface RuntimeLogsDto {

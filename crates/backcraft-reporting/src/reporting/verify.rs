@@ -706,14 +706,7 @@ impl<'a> Verifier<'a> {
 }
 
 fn is_protection_signal(signal: &crate::contracts::SignalRecord) -> bool {
-    signal.reasons.iter().any(|reason| {
-        matches!(
-            reason,
-            crate::contracts::ReasonCode::ProtectionStopLoss
-                | crate::contracts::ReasonCode::ProtectionTakeProfit
-                | crate::contracts::ReasonCode::ProtectionTrailingStop
-        )
-    })
+    signal.is_protection_exit()
 }
 
 fn within_numeric_tolerance(left: Decimal, right: Decimal) -> bool {

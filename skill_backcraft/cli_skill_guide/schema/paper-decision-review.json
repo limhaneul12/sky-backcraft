@@ -1206,6 +1206,20 @@
         "completed_bars_seen"
       ]
     },
+    "IntrabarPathPolicy": {
+      "oneOf": [
+        {
+          "description": "For a Long position, visits Open -> Low -> High -> Close so adverse\nstop triggers before optimistic take-profit on ambiguous bars.",
+          "type": "string",
+          "const": "PESSIMISTIC_FIRST"
+        },
+        {
+          "description": "Visits whichever of High or Low is closer to Open first, breaking\nties conservatively toward Low first.",
+          "type": "string",
+          "const": "ADAPTIVE_OPEN_PROXIMITY"
+        }
+      ]
+    },
     "MarkKind": {
       "type": "string",
       "enum": [
@@ -2606,6 +2620,16 @@
         "policy_ref": {
           "$ref": "#/$defs/PolicyRevisionRef"
         },
+        "protection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PositionProtectionPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "request_id": {
           "type": "string"
         }
@@ -3999,6 +4023,49 @@
         "state_before",
         "state_after"
       ]
+    },
+    "PositionProtectionPolicy": {
+      "type": "object",
+      "properties": {
+        "hard_stop_loss_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "intrabar_path": {
+          "$ref": "#/$defs/IntrabarPathPolicy",
+          "default": "PESSIMISTIC_FIRST"
+        },
+        "reentry_cooldown_bars": {
+          "description": "Decision bars after a hard-stop exit during which no entry is made, at\nmost 1440; absent or 0: no cooldown. Requires `hard_stop_loss_bps`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "take_profit_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "trailing_stop_bps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
     },
     "PositionState": {
       "type": "string",

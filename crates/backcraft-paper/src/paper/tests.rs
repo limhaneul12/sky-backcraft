@@ -2156,6 +2156,292 @@ fn paper_fills_match_backtest_fills_for_a_stateful_hold_exit_policy()
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // One fixture compares paper and engine fills, signals, orders and marks across same-bar stop, cooldown and checkpoint round-trip.
+fn paper_protection_matches_engine_one_for_one_including_same_bar_stop_cooldown_and_checkpoint_roundtrip()
+-> Result<(), Box<dyn std::error::Error>> {
+    use backcraft_contracts::{
+        CollectRequest, DatasetManifest, DatasetSnapshot, DatasetStatus, IntrabarPathPolicy,
+        MarketDataOrigin, PositionProtectionPolicy, ReasonCode,
+    };
+
+    let btc = MarketId::parse_upbit("KRW-BTC")?;
+    let revision = backcraft_engine::engine::test_support::always_long_policy("paper-prot-parity");
+    let first_open = ts("2025-01-01T01:45:00Z");
+    let ohlc = [
+        ("1000", "1010", "990", "1000"), // bar0: warmup (01:45..02:00)
+        ("1000", "1005", "900", "960"),  // bar1: open entry 1000 + same-bar hard stop at 950
+        ("1000", "1010", "990", "1000"), // bar2: cooldown bar 1 (held)
+        ("1000", "1010", "990", "1000"), // bar3: cooldown bar 2 (held)
+        ("1000", "1010", "990", "1000"), // bar4: re-entry at open 1000 (mid-position round-trip)
+        ("1000", "1005", "920", "980"),  // bar5: second hard stop at 950 after round-trip
+        ("1000", "1010", "990", "1000"), // bar6: cooldown bar 1 after second stop
+    ];
+    let bars: Vec<CandleObservation> = ohlc
+        .iter()
+        .enumerate()
+        .map(|(index, (open, high, low, close))| {
+            let open_at = UtcTimestamp(
+                first_open.0
+                    + CandleInterval::M15.duration() * i32::try_from(index).expect("small index"),
+            );
+            let close_at = UtcTimestamp(open_at.0 + CandleInterval::M15.duration());
+            let candle = backcraft_contracts::CandleRecord {
+                market: "KRW-BTC".into(),
+                interval: CandleInterval::M15,
+                open_time_utc: open_at,
+                close_time_utc: close_at,
+                open: PriceKrw::new(dec(open)).expect("open"),
+                high: PriceKrw::new(dec(high)).expect("high"),
+                low: PriceKrw::new(dec(low)).expect("low"),
+                close: PriceKrw::new(dec(close)).expect("close"),
+                volume: AssetQuantity::new(dec("10000")).expect("volume"),
+                quote_turnover: QuoteAmount::new(dec("10000000")).expect("turnover"),
+                completed: true,
+            };
+            let digest = observation_digest(&candle).expect("digest");
+            CandleObservation {
+                id: ObservationId::from_seed(digest.as_str()),
+                candle,
+                content_digest: digest,
+                raw_object_ids: vec![backcraft_contracts::RawObjectId::from_seed(&format!(
+                    "raw-prot-parity-{index}"
+                ))],
+                constituent_ids: Vec::new(),
+            }
+        })
+        .collect();
+
+    let bps = |value: i64| BasisPoints::new(Decimal::from(value));
+    let costs = CostPolicy {
+        buy_fee_bps: bps(5)?,
+        sell_fee_bps: bps(7)?,
+        slippage_bps: bps(10)?,
+        assumption_label: "protection parity fee and slippage".into(),
+        ..zero_cost_policy()
+    };
+    let protection = PositionProtectionPolicy {
+        hard_stop_loss_bps: Some(500),
+        take_profit_bps: None,
+        trailing_stop_bps: None,
+        intrabar_path: IntrabarPathPolicy::PessimisticFirst,
+        reentry_cooldown_bars: Some(2),
+    };
+    let eval_start = ts("2025-01-01T02:00:00Z");
+    let eval_end = bars.last().expect("bars").candle.close_time_utc;
+    let mut checkpoint = PaperMarketCheckpoint::new(
+        &PaperSessionId::new("paper-prot-parity")?,
+        btc.clone(),
+        &revision,
+        CandleInterval::M15,
+        CandleInterval::M15,
+        0,
+        ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        QuoteAmount::new(Decimal::from(100_000))?,
+        costs.clone(),
+        simple_rules(),
+        eval_start,
+    )?
+    .with_protection(Some(protection.clone()))?;
+
+    let mut paper_fills = Vec::new();
+    let mut paper_signals = Vec::new();
+    let mut paper_orders = Vec::new();
+    let mut paper_marks = Vec::new();
+    for (index, bar) in bars.iter().enumerate() {
+        let outcome = checkpoint.step_bar(bar, &BTreeMap::new(), bar.candle.close_time_utc)?;
+        for event in outcome.events {
+            paper_fills.extend(event.fills);
+            paper_signals.extend(event.signals);
+            paper_orders.extend(event.order_events);
+            paper_marks.extend(event.account_marks);
+        }
+        // Round-trip the checkpoint JSON mid-position (after re-entry on bar4) to prove
+        // carried decision, running peak, and cooldown state survive restarts.
+        if index == 4 {
+            assert!(checkpoint.engine_state.account.qty() > Decimal::ZERO);
+            let encoded = serde_json::to_string(&checkpoint)?;
+            checkpoint = serde_json::from_str(&encoded)?;
+        }
+    }
+
+    let eval_range = UtcRange::new(eval_start, eval_end)?;
+    let coverage = UtcRange::new(bars[0].candle.open_time_utc, eval_end)?;
+    let dataset = DatasetSnapshot {
+        manifest: DatasetManifest {
+            schema_version: "1.0".into(),
+            id: DatasetId::new("ds-btc-m15-prot")?,
+            request: CollectRequest {
+                request_id: RequestId::new("req-ds-btc-m15-prot")?,
+                markets: vec![btc.clone()],
+                range: coverage,
+                data_resolution: CandleInterval::M15,
+                warmup_bars: 0,
+                completed_only: true,
+            },
+            coverage,
+            status: DatasetStatus::Ready,
+            row_count: u64::try_from(bars.len())?,
+            normalizer_version: "fixture-v1".into(),
+            gap_policy: "FAIL_CLOSED".into(),
+            semantic_digest: ContentHash::of_value(&bars)?,
+            provenance_digest: ContentHash::of_bytes(b"ds-btc-m15-prot"),
+            raw_objects: Vec::new(),
+            quality_issues: Vec::new(),
+            reuse: None,
+            origin: MarketDataOrigin::SyntheticTestOnly,
+        },
+        observations: bars,
+    };
+    let datasets = vec![dataset];
+    let spec = ExperimentSpec {
+        schema_version: "3.0".into(),
+        dataset_ids: vec![datasets[0].manifest.id.clone()],
+        markets: vec![btc],
+        range: eval_range,
+        policy_selections: vec![revision.reference.clone()],
+        causal_execution: Some(CausalExecutionPolicy::DeclaredPolicyWarmup),
+        capital_mode: None,
+        decision_interval: CandleInterval::M15,
+        execution_resolution: CandleInterval::M15,
+        latency_ms: 0,
+        initial_cash: QuoteAmount::new(Decimal::from(100_000))?,
+        costs,
+        execution: ExecutionPolicy::NextBarOpen {
+            participation_cap: Weight::new(Decimal::ONE)?,
+        },
+        protection: Some(protection),
+        market_rules: MarketRuleSnapshot {
+            id: RuleSnapshotId::new("prot-parity-rules")?,
+            provenance: RuleProvenance::ExplicitScenario,
+            valid_range: eval_range,
+            observed_at: eval_start,
+            source_refs: vec!["synthetic://prot-parity".into()],
+            assumption_label: "fixture".into(),
+            min_notional: QuoteAmount::new(Decimal::from(10))?,
+            quantity_step: AssetQuantity::new(Decimal::new(1, 1))?,
+            ticks: vec![TickBand {
+                lower_bound: QuoteAmount::new(Decimal::ZERO)?,
+                tick: PriceKrw::new(Decimal::ONE)?,
+            }],
+            fee_schedule: None,
+            trading_state: None,
+            maintenance_windows: Vec::new(),
+        },
+        market_rules_history: Vec::new(),
+        terminal_policy: TerminalPolicy::MarkToMarket,
+        report_clock: ReportClock {
+            timezone: "UTC".into(),
+            min_annualization_days: 1,
+            risk_free_annual: 0.0,
+        },
+        seed: 7,
+    };
+    let plan = backcraft_research::planning::resolve_with_policies(
+        &spec,
+        &datasets,
+        std::slice::from_ref(&revision),
+    )?;
+    assert_eq!(plan.admissions[0].status, AdmissionStatus::Eligible);
+    let ledger = backcraft_engine::engine::run_model_with_cache(
+        &plan,
+        &datasets,
+        &RunId::new("paper-prot-parity-backtest")?,
+        &plan.admissions[0],
+        0,
+        &|| false,
+        None,
+    )?;
+
+    let fill_key = |fill: &FillRecord| {
+        (
+            fill.context.accounting_event_time,
+            fill.side,
+            fill.qty.get(),
+            fill.price.get(),
+            fill.fee.get(),
+            fill.timing.clone(),
+        )
+    };
+    let signal_key = |signal: &SignalRecord| {
+        (
+            signal.signal_time,
+            signal.constrained_target_weight.get(),
+            signal.reasons.clone(),
+        )
+    };
+    let order_key = |order: &OrderRecord| {
+        (
+            order.context.accounting_event_time,
+            order.side,
+            order.order_type,
+            order.status,
+            order.requested_price,
+            order.requested_qty.get(),
+            order.reason,
+        )
+    };
+    let mark_key = |mark: &AccountMark| {
+        (
+            mark.context.accounting_event_time,
+            mark.kind,
+            mark.mark_price.get(),
+            mark.equity.get(),
+        )
+    };
+
+    assert_eq!(paper_fills.len(), 4, "expected 2 entries and 2 hard stops");
+    assert_eq!(
+        paper_fills.iter().map(fill_key).collect::<Vec<_>>(),
+        ledger.fills.iter().map(fill_key).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        paper_signals.iter().map(signal_key).collect::<Vec<_>>(),
+        ledger.signals.iter().map(signal_key).collect::<Vec<_>>()
+    );
+    assert!(
+        paper_signals
+            .iter()
+            .filter(|s| s.reasons.contains(&ReasonCode::ReentryCooldown))
+            .count()
+            >= 3
+    );
+    assert_eq!(
+        paper_orders.iter().map(order_key).collect::<Vec<_>>(),
+        ledger
+            .order_events
+            .iter()
+            .map(order_key)
+            .collect::<Vec<_>>()
+    );
+    // Compare all AfterFill marks 1-for-1 and all interior ExecutionClose marks
+    // (paper does not emit a pre-open warmup close mark at eval_start or flush
+    // the final open bar until the next bar arrives in Path A).
+    let comparable_marks = |marks: &[AccountMark]| -> Vec<_> {
+        marks
+            .iter()
+            .filter(|m| {
+                m.kind == MarkKind::AfterFill
+                    || (m.kind == MarkKind::ExecutionClose
+                        && m.context.accounting_event_time > eval_start
+                        && m.context.accounting_event_time < eval_end)
+            })
+            .map(mark_key)
+            .collect()
+    };
+    assert_eq!(
+        comparable_marks(&paper_marks),
+        comparable_marks(&ledger.account_marks)
+    );
+    assert_eq!(
+        paper_marks.last().map(|m| m.equity),
+        ledger.account_marks.last().map(|m| m.equity)
+    );
+    Ok(())
+}
+
+#[test]
 fn paper_defers_on_late_external_bar_then_evaluates_the_decision_once()
 -> Result<(), Box<dyn std::error::Error>> {
     let btc = MarketId::parse_upbit("KRW-BTC")?;

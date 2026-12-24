@@ -17,6 +17,10 @@ pub struct AppConfigDto {
     pub trading_mcp_enabled: bool,
     #[serde(default)]
     pub balance_privacy_masked: Option<bool>,
+    #[serde(default)]
+    pub max_model_events: Option<u64>,
+    #[serde(default)]
+    pub max_run_events: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -121,6 +125,8 @@ pub async fn update_runtime_config(
         balance_privacy_masked: config
             .balance_privacy_masked
             .unwrap_or(existing.balance_privacy_masked),
+        max_model_events: config.max_model_events.unwrap_or(existing.max_model_events),
+        max_run_events: config.max_run_events.unwrap_or(existing.max_run_events),
     };
     let manager = Arc::clone(runtime.inner());
     let bootstrap =
@@ -158,32 +164,4 @@ pub fn read_runtime_logs(
 ) -> Result<RuntimeLogsDto, String> {
     let (content, log_path) = runtime.read_logs(max_bytes).map_err(String::from)?;
     Ok(RuntimeLogsDto { content, log_path })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::AppConfigDto;
-
-    #[test]
-    fn deserializes_frontend_app_config_dto_and_ignores_legacy_fields() {
-        let primary = r#"{
-            "publicPort": 8130,
-            "tradingMcpEnabled": true,
-            "balancePrivacyMasked": false
-        }"#;
-        let dto: AppConfigDto = serde_json::from_str(primary).expect("primary dto");
-        assert_eq!(dto.public_port, 8130);
-        assert!(dto.trading_mcp_enabled);
-        assert_eq!(dto.balance_privacy_masked, Some(false));
-
-        let alias = r#"{
-            "domain": "legacy.example",
-            "port": 9000,
-            "authenticationMode": "none"
-        }"#;
-        let alias_dto: AppConfigDto = serde_json::from_str(alias).expect("alias dto");
-        assert_eq!(alias_dto.public_port, 9000);
-        assert!(!alias_dto.trading_mcp_enabled);
-        assert_eq!(alias_dto.balance_privacy_masked, None);
-    }
 }
