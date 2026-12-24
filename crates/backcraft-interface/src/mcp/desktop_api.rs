@@ -43,6 +43,14 @@ pub(super) struct DesktopApiState {
     pub(super) approval:
         Option<std::sync::Arc<backcraft_runtime::control_services::OperatorApprovalIssuer>>,
     pub(super) mcp_connections: crate::mcp_connections::McpConnectionRegistry,
+    pub(super) direct_account_cache: std::sync::Arc<
+        std::sync::Mutex<
+            Option<(
+                std::time::Instant,
+                desktop_liveops::DirectUpbitAccountReadDto,
+            )>,
+        >,
+    >,
 }
 
 /// Request payload for `POST /desktop/ui/storage-prune`.
@@ -114,6 +122,7 @@ pub fn router(database: DatabaseHandle) -> Router {
         exchange: None,
         approval: None,
         mcp_connections: crate::mcp_connections::McpConnectionRegistry::new(),
+        direct_account_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
     };
     build_router(state)
 }
@@ -156,6 +165,7 @@ pub fn router_with_runtime_and_connections(
         exchange: Some(exchange),
         approval: Some(approval),
         mcp_connections,
+        direct_account_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
     };
     build_router(state)
 }

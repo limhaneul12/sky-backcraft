@@ -27,7 +27,7 @@ import {
   isLiveOpsBundle,
   type AckTarget,
 } from '../liveops/liveWorkspaceHelpers';
-import { CapitalPanel, CashPanel, FlowTotals, HoldingsPanel, Money, Panel, Qty } from './AccountPanels';
+import { CapitalPanel, CashPanel, DirectCashPanel, FlowTotals, HoldingsPanel, Money, Panel, Qty } from './AccountPanels';
 import { AccountCapDialog } from './AccountCapDialog';
 import { ApprovalConfirmDialog, PendingApprovalsPanel } from './ApprovalConfirmDialog';
 import { readCapital, unexplainedKind } from './capitalView';
@@ -160,18 +160,32 @@ export function AccountWorkspace() {
                 <span className="text-[var(--muted-foreground)]">
                   {risk?.balance.observed_at_utc
                     ? `저장된 마지막 읽기 ${formatClock(risk.balance.observed_at_utc, { zone: true })}`
-                    : '동기화하기 전에는 저장된 값만 보입니다'}
+                    : bundle?.direct_account_read?.observed_at_utc
+                      ? `업비트 직접 읽기 ${formatClock(bundle.direct_account_read.observed_at_utc, { zone: true })}`
+                      : '동기화하기 전에는 저장된 값만 보입니다'}
                 </span>
               )}
             </span>
             <button
               type="button"
               className={BUTTON}
-              disabled={reading || !session}
-              title={session ? '업비트 계좌를 지금 새로 읽습니다' : '읽을 LIVE 세션이 없습니다'}
-              onClick={() => void accountRead.run()}
+              disabled={reading || (!session && (!liveAccountIdentity || bundleQuery.isFetching))}
+              title={
+                session
+                  ? '업비트 계좌를 지금 새로 읽습니다'
+                  : liveAccountIdentity
+                    ? '연결된 업비트 계좌 잔고를 지금 새로 읽습니다'
+                    : '연결된 실거래 계좌가 없습니다'
+              }
+              onClick={() => {
+                if (session) {
+                  void accountRead.run();
+                } else {
+                  void refetchBundle();
+                }
+              }}
             >
-              {reading ? '동기화 중' : '동기화'}
+              {reading || (!session && bundleQuery.isFetching) ? '동기화 중' : '동기화'}
             </button>
           </div>
         </header>
@@ -261,12 +275,16 @@ export function AccountWorkspace() {
             </div>
           ) : (
             <div className="space-y-3">
-              <Panel title="실거래 계좌">
-                <StatusGlyph kind="unknown" label="읽을 LIVE 세션이 없어 계좌 값을 확인하지 못했습니다" />
-                <p className="mt-1 text-caption text-[var(--muted-foreground)]">
-                  세션이 없는 동안은 잔고, 한도, 보유 수량이 비어 있는 것이 아니라 읽지 못한 상태입니다.
-                </p>
-              </Panel>
+              {bundle?.direct_account_read ? (
+                <DirectCashPanel direct={bundle.direct_account_read} />
+              ) : (
+                <Panel title="실거래 계좌">
+                  <StatusGlyph kind="unknown" label="읽을 LIVE 세션이 없어 계좌 값을 확인하지 못했습니다" />
+                  <p className="mt-1 text-caption text-[var(--muted-foreground)]">
+                    세션이 없는 동안은 잔고, 한도, 보유 수량이 비어 있는 것이 아니라 읽지 못한 상태입니다.
+                  </p>
+                </Panel>
+              )}
               {liveAccountIdentity ? (
                 <CapitalPanel
                   risk={null}

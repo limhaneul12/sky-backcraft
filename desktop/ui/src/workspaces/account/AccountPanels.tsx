@@ -9,6 +9,7 @@ import type {
   AutomationLossReferenceBasis,
   AutomationRiskPolicy,
   DecimalString,
+  DirectUpbitAccountReadDto,
 } from '@/lib/contracts';
 import type { LiveHoldingsFacts } from '@/lib/contracts/live-status';
 import { formatAge, refreshedAgo, useNow } from '@/components/ui/RelativeTime';
@@ -153,6 +154,51 @@ export function CashPanel({ balance }: { balance: AutomationAccountRiskProjectio
         </Facts>
       </div>
     </Panel>
+  );
+}
+
+/** Direct Upbit balance view shown when Upbit keys are live and zero LIVE sessions exist yet. */
+export function DirectCashPanel({ direct }: { direct: DirectUpbitAccountReadDto }) {
+  return (
+    <div className="space-y-3" data-testid="direct-upbit-account">
+      <Panel
+        title="계좌 원화"
+        note={
+          <span className="inline-flex flex-wrap items-center gap-x-3">
+            <StatusGlyph kind="ok" label="업비트 연결됨" />
+            <span>세션 시작 전 직접 조회</span>
+            <span>
+              기준 <Clock iso={direct.observed_at_utc} age />
+            </span>
+          </span>
+        }
+      >
+        <Facts>
+          <Fact label="전체"><Money value={direct.quote_total_krw} /></Fact>
+          <Fact label="사용 가능"><Money value={direct.quote_free_krw} /></Fact>
+          <Fact label="거래소 주문 잠금"><Money value={direct.quote_locked_krw} /></Fact>
+        </Facts>
+      </Panel>
+      <Panel title="보유 코인">
+        {direct.assets.length > 0 ? (
+          <Facts>
+            {direct.assets.map((asset) => (
+              <Fact
+                key={asset.currency}
+                label={asset.currency}
+                hint={`주문 잠금 ${asset.locked} · 평균매수가 ₩${asset.avg_buy_price_krw}`}
+              >
+                <Qty value={asset.total} unit={asset.currency} />
+              </Fact>
+            ))}
+          </Facts>
+        ) : (
+          <p className="text-caption text-[var(--muted-foreground)]">
+            보유 중인 코인이 없습니다 (원화 100% · 실거래 전용 계좌 조건 충족).
+          </p>
+        )}
+      </Panel>
+    </div>
   );
 }
 

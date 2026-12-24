@@ -215,6 +215,7 @@ mod tests {
             exchange: None,
             approval: Some(std::sync::Arc::new(issuer)),
             mcp_connections: crate::mcp_connections::McpConnectionRegistry::new(),
+            direct_account_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
         });
         let attested = app.clone().layer(axum::middleware::from_fn(
             |mut request: axum::extract::Request, next: axum::middleware::Next| async move {

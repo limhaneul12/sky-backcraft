@@ -45,6 +45,28 @@ use live_status_builder::{LiveStatusFacts, project_live_status_with_management};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Non-KRW Upbit asset balance row returned in `LiveOpsBundleResponse::direct_account_read`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectUpbitAssetHoldingDto {
+    pub currency: String,
+    pub total: String,
+    pub free: String,
+    pub locked: String,
+    pub avg_buy_price_krw: String,
+}
+
+/// Direct Upbit live balance snapshot shown on the `계좌` tab even when zero LIVE sessions exist.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DirectUpbitAccountReadDto {
+    pub observed_at_utc: String,
+    pub quote_total_krw: String,
+    pub quote_free_krw: String,
+    pub quote_locked_krw: String,
+    pub assets: Vec<DirectUpbitAssetHoldingDto>,
+}
+
+const DIRECT_ACCOUNT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// LIVE sessions the roster lists, newest first, before reporting
 /// `roster_truncated`.
 const LIVEOPS_LIVE_SESSION_LIMIT: usize = 100;
@@ -439,6 +461,9 @@ pub struct LiveOpsBundleResponse {
     /// owner confirmation in the native desktop app.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejected_adoption_requests: Option<AutomationRejectedAdoptionRequestPage>,
+    /// Direct live Upbit balance read used on the Account tab when zero LIVE sessions exist.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct_account_read: Option<DirectUpbitAccountReadDto>,
 }
 
 struct SessionDetailBundle {
@@ -687,6 +712,7 @@ struct BundleAssemblyContext<'a> {
     live_account_identity: Option<String>,
     account_capital_summary: Option<AutomationAccountCapitalSummaryView>,
     rejected_adoption_requests: Option<AutomationRejectedAdoptionRequestPage>,
+    direct_account_read: Option<DirectUpbitAccountReadDto>,
 }
 
 fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleResponse {
@@ -705,6 +731,7 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         live_account_identity,
         account_capital_summary,
         rejected_adoption_requests,
+        direct_account_read,
     } = ctx;
     let live_send_state = resolve_live_send(
         control_live_send,
@@ -773,6 +800,7 @@ fn assemble_live_ops_response(ctx: BundleAssemblyContext<'_>) -> LiveOpsBundleRe
         live_account_identity,
         account_capital_summary,
         rejected_adoption_requests,
+        direct_account_read,
     }
 }
 
@@ -849,6 +877,11 @@ pub(super) async fn live_ops_bundle(
         });
     let (account_capital_summary, rejected_adoption_requests) =
         load_account_governance_bundle(&state, live_account_identity.as_deref(), now).await;
+    let direct_account_read = if selected_payload.active_session.is_none() {
+        load_direct_upbit_account_read(&state, now).await
+    } else {
+        None
+    };
 
     let response = assemble_live_ops_response(BundleAssemblyContext {
         now,
@@ -865,9 +898,61 @@ pub(super) async fn live_ops_bundle(
         live_account_identity,
         account_capital_summary,
         rejected_adoption_requests,
+        direct_account_read,
     });
 
     super::json_response(StatusCode::OK, &response)
+}
+
+async fn load_direct_upbit_account_read(
+    state: &super::DesktopApiState,
+    now: UtcTimestamp,
+) -> Option<DirectUpbitAccountReadDto> {
+    let exchange = state.exchange.as_ref().filter(|ex| ex.client().is_live())?;
+    {
+        let cache = state
+            .direct_account_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((fetched_at, snapshot)) = cache.as_ref()
+            && fetched_at.elapsed() < DIRECT_ACCOUNT_CACHE_TTL
+        {
+            return Some(snapshot.clone());
+        }
+    }
+    let accounts = exchange.client().get_accounts().await.ok()?;
+    let mut quote_free = rust_decimal::Decimal::ZERO;
+    let mut quote_locked = rust_decimal::Decimal::ZERO;
+    let mut assets = Vec::new();
+    for row in accounts {
+        let total = row.balance.checked_add(row.locked).unwrap_or(row.balance);
+        if row.currency.eq_ignore_ascii_case("KRW") {
+            quote_free = quote_free.checked_add(row.balance).unwrap_or(quote_free);
+            quote_locked = quote_locked.checked_add(row.locked).unwrap_or(quote_locked);
+        } else if total > rust_decimal::Decimal::ZERO {
+            assets.push(DirectUpbitAssetHoldingDto {
+                currency: row.currency,
+                total: total.normalize().to_string(),
+                free: row.balance.normalize().to_string(),
+                locked: row.locked.normalize().to_string(),
+                avg_buy_price_krw: row.avg_buy_price.normalize().to_string(),
+            });
+        }
+    }
+    let quote_total = quote_free.checked_add(quote_locked).unwrap_or(quote_free);
+    let snapshot = DirectUpbitAccountReadDto {
+        observed_at_utc: now.0.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        quote_total_krw: quote_total.normalize().to_string(),
+        quote_free_krw: quote_free.normalize().to_string(),
+        quote_locked_krw: quote_locked.normalize().to_string(),
+        assets,
+    };
+    let mut cache = state
+        .direct_account_cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *cache = Some((std::time::Instant::now(), snapshot.clone()));
+    Some(snapshot)
 }
 
 async fn load_account_governance_bundle(

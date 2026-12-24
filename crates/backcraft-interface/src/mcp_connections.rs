@@ -14,19 +14,22 @@ use axum::{
     middleware::{self, Next},
     response::{IntoResponse as _, Response},
 };
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     fmt::Write as _,
     sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
 /// Upper bound on concurrently tracked active MCP sessions.
 pub const MAX_TRACKED_MCP_SESSIONS: usize = 64;
 const MAX_LABEL_CHARS: usize = 64;
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
+const STDIO_SCAN_CACHE_TTL: Duration = Duration::from_secs(3);
+const MAX_PS_ROWS: usize = 4_096;
 
 /// Authenticated loopback lane on which an MCP client connected.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -89,6 +92,7 @@ struct RegistryInner {
     cli_last_seen_at: Option<DateTime<Utc>>,
     cli_last_tool: Option<String>,
     cli_last_client_name: Option<String>,
+    cached_stdio_scan: Option<(Instant, Vec<McpConnectedSessionDto>)>,
 }
 
 #[derive(Deserialize)]
@@ -134,35 +138,83 @@ impl McpConnectionRegistry {
     #[must_use]
     pub fn snapshot(&self) -> McpConnectionsSnapshotDto {
         let now = Utc::now();
-        let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut ordered: Vec<&TrackedSession> = guard.sessions.values().collect();
-        ordered.sort_by(|left, right| {
-            right
-                .last_seen_at
-                .cmp(&left.last_seen_at)
-                .then_with(|| left.session_tag.cmp(&right.session_tag))
-        });
-        let sessions = ordered
-            .into_iter()
-            .map(|entry| McpConnectedSessionDto {
-                session_tag: entry.session_tag.clone(),
-                client_name: entry.client_name.clone(),
-                client_version: entry.client_version.clone(),
-                lane: entry.lane,
-                connected_at_utc: format_utc(entry.connected_at),
-                last_seen_at_utc: format_utc(entry.last_seen_at),
-                last_method: entry.last_method.clone(),
-                last_tool: entry.last_tool.clone(),
-                tool_call_count: entry.tool_call_count,
-            })
-            .collect();
-        let cli_activity = McpCliActivityDto {
-            total_tool_calls: guard.cli_total_tool_calls,
-            last_seen_at_utc: guard.cli_last_seen_at.map(format_utc),
-            last_tool: guard.cli_last_tool.clone(),
-            last_client_name: guard.cli_last_client_name.clone(),
+        let (mut sessions, cli_activity, needs_scan, cli_last_seen, cli_last_tool, cli_calls) = {
+            let guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut ordered: Vec<&TrackedSession> = guard.sessions.values().collect();
+            ordered.sort_by(|left, right| {
+                right
+                    .last_seen_at
+                    .cmp(&left.last_seen_at)
+                    .then_with(|| left.session_tag.cmp(&right.session_tag))
+            });
+            let http_sessions: Vec<McpConnectedSessionDto> = ordered
+                .into_iter()
+                .map(|entry| McpConnectedSessionDto {
+                    session_tag: entry.session_tag.clone(),
+                    client_name: entry.client_name.clone(),
+                    client_version: entry.client_version.clone(),
+                    lane: entry.lane,
+                    connected_at_utc: format_utc(entry.connected_at),
+                    last_seen_at_utc: format_utc(entry.last_seen_at),
+                    last_method: entry.last_method.clone(),
+                    last_tool: entry.last_tool.clone(),
+                    tool_call_count: entry.tool_call_count,
+                })
+                .collect();
+            let cli_activity = McpCliActivityDto {
+                total_tool_calls: guard.cli_total_tool_calls,
+                last_seen_at_utc: guard.cli_last_seen_at.map(format_utc),
+                last_tool: guard.cli_last_tool.clone(),
+                last_client_name: guard.cli_last_client_name.clone(),
+            };
+            let cached = guard
+                .cached_stdio_scan
+                .as_ref()
+                .filter(|(scanned_at, _)| scanned_at.elapsed() < STDIO_SCAN_CACHE_TTL)
+                .map(|(_, entries)| entries.clone());
+            let cli_last_seen = guard.cli_last_seen_at;
+            let cli_last_tool = guard.cli_last_tool.clone();
+            let cli_calls = guard.cli_total_tool_calls;
+            drop(guard);
+            (
+                http_sessions,
+                cli_activity,
+                cached,
+                cli_last_seen,
+                cli_last_tool,
+                cli_calls,
+            )
         };
-        drop(guard);
+
+        let stdio_bridges = if let Some(cached) = needs_scan {
+            cached
+        } else {
+            let scanned = discover_attached_stdio_bridges(
+                now,
+                cli_last_seen,
+                cli_last_tool.as_deref(),
+                cli_calls,
+            );
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.cached_stdio_scan = Some((Instant::now(), scanned.clone()));
+            drop(guard);
+            scanned
+        };
+
+        for bridge in stdio_bridges {
+            if sessions.len() >= MAX_TRACKED_MCP_SESSIONS {
+                break;
+            }
+            let covered_by_http = bridge.lane != McpLaneKind::Cli
+                && sessions.iter().any(|active| {
+                    active.lane == bridge.lane
+                        && agent_family(&active.client_name) == agent_family(&bridge.client_name)
+                });
+            if !covered_by_http {
+                sessions.push(bridge);
+            }
+        }
+
         McpConnectionsSnapshotDto {
             as_of_utc: format_utc(now),
             sessions,
@@ -398,4 +450,186 @@ fn session_display_tag(session_id: &str) -> String {
 
 fn format_utc(ts: DateTime<Utc>) -> String {
     ts.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn agent_family(name: &str) -> &'static str {
+    let lower = name.to_ascii_lowercase();
+    if lower.contains("antigravity") || lower.contains("gemini") {
+        "gemini"
+    } else if lower.contains("claude") {
+        "claude"
+    } else if lower.contains("codex") {
+        "codex"
+    } else if lower.contains("heterarchy") {
+        "heterarchy"
+    } else {
+        "other"
+    }
+}
+
+#[cfg(unix)]
+fn discover_attached_stdio_bridges(
+    now: DateTime<Utc>,
+    cli_last_seen: Option<DateTime<Utc>>,
+    cli_last_tool: Option<&str>,
+    cli_calls: u64,
+) -> Vec<McpConnectedSessionDto> {
+    let Ok(output) = std::process::Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid=,etime=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut table: BTreeMap<u32, (u32, String, String)> = BTreeMap::new();
+    for line in text.lines().take(MAX_PS_ROWS) {
+        let mut parts = line.split_whitespace();
+        let (Some(proc_raw), Some(parent_raw), Some(etime_raw)) =
+            (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(proc_id), Ok(parent_id)) = (proc_raw.parse::<u32>(), parent_raw.parse::<u32>())
+        else {
+            continue;
+        };
+        let cmd = parts.collect::<Vec<_>>().join(" ");
+        if cmd.is_empty() {
+            continue;
+        }
+        table.insert(proc_id, (parent_id, etime_raw.to_owned(), cmd));
+    }
+
+    let self_pid = std::process::id();
+    let mut bridges = Vec::new();
+    for (&proc_id, (parent_id, etime, cmd)) in &table {
+        if proc_id == self_pid {
+            continue;
+        }
+        let Some(lane) = classify_bridge_command(cmd) else {
+            continue;
+        };
+        let host_name = resolve_host_agent_name(*parent_id, &table);
+        let elapsed_secs = parse_ps_etime(etime).unwrap_or(0);
+        let connected_at = now - ChronoDuration::seconds(elapsed_secs);
+        let last_seen = if lane == McpLaneKind::Cli {
+            cli_last_seen.map_or(connected_at, |ts| ts.max(connected_at))
+        } else {
+            connected_at
+        };
+        bridges.push(McpConnectedSessionDto {
+            session_tag: format!("pid-{proc_id}"),
+            client_name: host_name,
+            client_version: None,
+            lane,
+            connected_at_utc: format_utc(connected_at),
+            last_seen_at_utc: format_utc(last_seen),
+            last_method: "stdio 브리지 연결됨".to_owned(),
+            last_tool: if lane == McpLaneKind::Cli {
+                cli_last_tool.map(ToOwned::to_owned)
+            } else {
+                None
+            },
+            tool_call_count: if lane == McpLaneKind::Cli {
+                cli_calls
+            } else {
+                0
+            },
+        });
+    }
+    bridges
+}
+
+#[cfg(not(unix))]
+fn discover_attached_stdio_bridges(
+    _now: DateTime<Utc>,
+    _cli_last_seen: Option<DateTime<Utc>>,
+    _cli_last_tool: Option<&str>,
+    _cli_calls: u64,
+) -> Vec<McpConnectedSessionDto> {
+    Vec::new()
+}
+
+fn classify_bridge_command(cmd: &str) -> Option<McpLaneKind> {
+    let lower = cmd.to_ascii_lowercase();
+    if lower.starts_with("grep ") || lower.starts_with("/bin/ps") || lower.starts_with("ps ") {
+        return None;
+    }
+    if lower.contains("backcraft") && lower.contains("mcp-stdio") {
+        if lower.contains("--role control") || lower.contains("--role=control") {
+            return Some(McpLaneKind::TradingControl);
+        }
+        if lower.contains("--role read") || lower.contains("--role=read") {
+            return Some(McpLaneKind::TradingRead);
+        }
+        return Some(McpLaneKind::LocalPublic);
+    }
+    if lower.contains("sky-backcraft-mcp") {
+        return Some(McpLaneKind::Cli);
+    }
+    None
+}
+
+fn resolve_host_agent_name(
+    start_ppid: u32,
+    table: &BTreeMap<u32, (u32, String, String)>,
+) -> String {
+    let mut current = start_ppid;
+    let mut fallback: Option<String> = None;
+    for _ in 0..6 {
+        let Some((next_ppid, _, cmd)) = table.get(&current) else {
+            break;
+        };
+        let lower = cmd.to_ascii_lowercase();
+        if lower.contains("antigravity") {
+            return "antigravity".to_owned();
+        }
+        if lower.contains("heterarchy") {
+            return "heterarchy".to_owned();
+        }
+        if lower.contains("codex") {
+            return "codex".to_owned();
+        }
+        if lower.contains("claude") {
+            return "claude-code".to_owned();
+        }
+        if lower.contains("gemini") {
+            return "gemini-cli".to_owned();
+        }
+        if fallback.is_none()
+            && let Some(first_token) = cmd.split_whitespace().next()
+            && let Some(base) = std::path::Path::new(first_token)
+                .file_name()
+                .and_then(|name| name.to_str())
+            && !matches!(base, "sh" | "zsh" | "bash" | "node" | "Python" | "python3")
+        {
+            fallback = bounded_non_empty(base);
+        }
+        if *next_ppid == 0 || *next_ppid == current {
+            break;
+        }
+        current = *next_ppid;
+    }
+    fallback.unwrap_or_else(|| "mcp-stdio".to_owned())
+}
+
+fn parse_ps_etime(raw: &str) -> Option<i64> {
+    let (days, rest) = match raw.trim().split_once('-') {
+        Some((d, r)) => (d.parse::<i64>().ok()?, r),
+        None => (0, raw.trim()),
+    };
+    let mut segs = rest.split(':');
+    let first = segs.next()?.parse::<i64>().ok()?;
+    let second = segs.next()?.parse::<i64>().ok()?;
+    let (hours, minutes, seconds) = match segs.next() {
+        Some(third) => (first, second, third.parse::<i64>().ok()?),
+        None => (0, first, second),
+    };
+    days.checked_mul(86_400)?
+        .checked_add(hours.checked_mul(3_600)?)?
+        .checked_add(minutes.checked_mul(60)?)?
+        .checked_add(seconds)
 }

@@ -17,6 +17,7 @@ function formatAgentDisplayName(clientName: string): string {
   if (lower.includes('claude')) return 'Claude';
   if (lower.includes('codex')) return 'Codex';
   if (lower.includes('antigravity') || lower.includes('gemini')) return 'Gemini · Antigravity';
+  if (lower.includes('heterarchy')) return 'Heterarchy';
   if (lower === 'backcraft-cli') return 'Backcraft CLI';
   return clientName;
 }
@@ -30,7 +31,7 @@ function laneBadgeSpec(lane: McpLaneKind): { tone: BadgeTone; label: string } {
     case 'LOCAL_PUBLIC':
       return { tone: 'muted', label: '기본 루프백' };
     case 'CLI':
-      return { tone: 'info', label: 'CLI 레인' };
+      return { tone: 'info', label: '연구 · CLI 브리지' };
   }
 }
 
@@ -313,7 +314,11 @@ export const RuntimeAndLoopbackSection = memo(function RuntimeAndLoopbackSection
                         {rawMeta}
                       </span>
                     ) : null}
-                    <span className="num text-[var(--muted-foreground)]">#{sess.session_tag}</span>
+                    <span className="num text-[var(--muted-foreground)]">
+                      {sess.session_tag.startsWith('pid-')
+                        ? `PID ${sess.session_tag.slice(4)}`
+                        : `#${sess.session_tag}`}
+                    </span>
                     <StatusBadge tone={badge.tone} mono={false}>
                       {badge.label}
                     </StatusBadge>

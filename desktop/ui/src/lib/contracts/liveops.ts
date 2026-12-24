@@ -138,6 +138,22 @@ export interface LiveSendStatus {
   observed_at_utc?: string | null;
 }
 
+export interface DirectUpbitAssetHoldingDto {
+  currency: string;
+  total: DecimalString;
+  free: DecimalString;
+  locked: DecimalString;
+  avg_buy_price_krw: DecimalString;
+}
+
+export interface DirectUpbitAccountReadDto {
+  observed_at_utc: string;
+  quote_total_krw: DecimalString;
+  quote_free_krw: DecimalString;
+  quote_locked_krw: DecimalString;
+  assets: DirectUpbitAssetHoldingDto[];
+}
+
 export interface LiveOpsBundleResponse {
   server_kst_date: string;
   server_utc_date: string;
@@ -176,4 +192,6 @@ export interface LiveOpsBundleResponse {
   account_capital_summary?: AutomationAccountCapitalSummaryView | null;
   /** Pending rejected `register_approval` requests (`DESKTOP_APPROVAL_REQUIRED`) awaiting owner confirmation. */
   rejected_adoption_requests?: AutomationRejectedAdoptionRequestPage | null;
+  /** Direct live Upbit balance read shown on the Account tab when zero LIVE sessions exist. */
+  direct_account_read?: DirectUpbitAccountReadDto | null;
 }
